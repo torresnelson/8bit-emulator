@@ -9,9 +9,10 @@
 //!
 //! Automation mode starts at `$C000` with `SP = $FD`, `P = $24` and the
 //! cycle counter at 7. Each log line is compared on PC, A, X, Y, P, SP and
-//! CYC; the PPU column and the disassembly are ignored. At the end, `$02`
-//! and `$03` hold the official and unofficial opcode result codes (0 = all
-//! passed).
+//! CYC, and on the PPU position (`PPU: scanline, dot`), which checks that
+//! the PPU runs 3 dots per CPU cycle; the disassembly is ignored. At the
+//! end, `$02` and `$03` hold the official and unofficial opcode result
+//! codes (0 = all passed).
 
 use std::fs;
 use std::path::PathBuf;
@@ -46,6 +47,14 @@ fn parse_line(line: &str) -> Option<Registers> {
     })
 }
 
+/// Parses the `PPU:sss,ddd` field (scanline, dot) of a nestest line.
+fn parse_ppu(line: &str) -> Option<(u16, u16)> {
+    let start = line.find("PPU:")? + 4;
+    let end = start + line[start..].find(" CYC:")?;
+    let (scanline, dot) = line[start..end].split_once(',')?;
+    Some((scanline.trim().parse().ok()?, dot.trim().parse().ok()?))
+}
+
 fn format(r: &Registers) -> String {
     format!(
         "{:04X}  A:{:02X} X:{:02X} Y:{:02X} P:{:02X} SP:{:02X} CYC:{}",
@@ -70,6 +79,8 @@ fn parse_line_reads_register_columns() {
             cycles: 112
         }
     );
+    assert_eq!(parse_ppu(line), Some((1, 20)));
+    assert_eq!(parse_ppu("A:00 PPU:241,330 CYC:1"), Some((241, 330)));
 }
 
 #[test]
@@ -105,6 +116,15 @@ fn nestest_matches_golden_log() {
             "nestest.log line {number} mismatch\n  expected: {}\n  actual:   {}\n  log line: {}",
             format(&expected),
             format(&actual),
+            line.trim_end()
+        );
+        let expected_ppu = parse_ppu(line)
+            .unwrap_or_else(|| panic!("cannot parse PPU column of line {number}: {line}"));
+        let actual_ppu = (nes.bus.ppu.scanline(), nes.bus.ppu.dot());
+        assert_eq!(
+            actual_ppu,
+            expected_ppu,
+            "nestest.log line {number} PPU (scanline, dot) mismatch\n  log line: {}",
             line.trim_end()
         );
         if let Err(e) = nes.step() {

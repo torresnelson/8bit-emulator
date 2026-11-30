@@ -25,6 +25,8 @@ workspace; there is no Python code or pytest here.
 - `testdata/nestest/nestest.nes` and `testdata/nestest/nestest.log` (8991
   lines) feed `crates/nes-core/tests/nestest.rs`. Download commands are in
   `README.md` ("NES CPU: nestest"); CI fetches them before the Test step.
+  `crates/nes-core/tests/render.rs` also uses `nestest.nes` (headless PPU
+  rendering from the reset vector).
 - 6502 suites (README "6502 test suites"), fetched by
   `scripts/fetch-6502-testdata.sh`: `testdata/klaus/` (Klaus Dormann
   functional test and the assembled decimal test, `decimal` target needs
@@ -49,7 +51,10 @@ workspace; there is no Python code or pytest here.
 | SingleStepTests, some opcodes, all cases | `SST_OPCODE=6b,a9 SST_LIMIT=0 cargo test -p mos6502 --test single_step -- --nocapture` |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Frontend build | `cargo build -p chip8-frontend` |
+| Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
+| NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
+| NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
+| NES frontend smoke (Xvfb) | `nix develop --command nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY xvfb-run -a timeout 5 cargo run --release -p nes-frontend -- testdata/nestest/nestest.nes` (expect exit 124) |
 
 A change is verified only when the format check, lint and full suite all
 pass. Also run `bash scripts/check-repo.sh` when touching `.claude/` or any
@@ -66,6 +71,8 @@ frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`);
 | `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest), then the full suite |
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
+| `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
+| `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
 | `flake.nix` | `nix-instantiate --parse flake.nix > /dev/null` |
@@ -82,11 +89,18 @@ frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`);
   per file: about 7 s per variant on 4 cores; `SST_LIMIT=0`: 2,440,000
   cases per variant, about 5 s each on 12 cores). The `JAM` opcodes are
   skipped by design. Without data each prints `skipping ...` and passes.
-- `nes-core`: 19 unit tests plus 2 integration tests in `tests/nestest.rs`,
-  all passing. With the data present, `nestest_matches_golden_log` matches
-  all 8991 lines and ends with `$02 = $03 = $00` (about 0.01 s); without it,
-  it prints `skipping nestest: ...` and passes. Run with `--nocapture` to
-  tell the two apart.
+- `nes-core`: 64 unit tests plus 2 integration tests in `tests/nestest.rs`
+  and 1 in `tests/render.rs`, all passing. With the data present,
+  `nestest_matches_golden_log` matches all 8991 lines (registers, cycles
+  and the PPU scanline/dot column) and ends with `$02 = $03 = $00` (about
+  0.02 s); without it, it prints `skipping nestest: ...` and passes.
+  `nestest_menu_and_all_tests_pass_on_screen` renders 300 frames (about
+  2 s in debug) and compares two recorded frame hashes; without the ROM it
+  prints `skipping render test: ...`. Run with `--nocapture` to tell the
+  cases apart.
+- `nes-frontend`: 2 unit tests (key mapping, 3x scaling). The Xvfb smoke
+  run exits 124 (still running after the timeout) when the window opens
+  and frames run; exit 1 with a message means a load or window error.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 
@@ -95,3 +109,5 @@ frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`);
 Unit tests run in milliseconds. A hang usually means an emulation loop
 without an instruction cap (for example waiting on `FX0A`, or a ROM's
 infinite success loop); always bound test loops by instruction count.
+NES tests should bound loops by frames: `Nes::run_frame` always returns
+(the PPU advances even while the CPU spins), unless the CPU errors.

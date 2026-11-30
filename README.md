@@ -7,7 +7,9 @@ machine at a time, each with its own well-tested core:
 2. **NES CPU** (in progress): an NMOS 6502 core (`mos6502`) and the CPU side
    of the NES (`nes-core`: iNES loader, mapper 0, memory map) that runs
    `nestest.nes` in automation mode and matches its golden log on every
-   line. No PPU, APU or frontend yet.
+   line. Milestone 3 added the PPU, controllers and the `nes` frontend, so
+   mapper 0 (NROM) games are playable (see "NES: playing NROM games"); there
+   is no APU (sound) yet.
 3. Next: Klaus Dormann's functional tests and Tom Harte's SingleStepTests
    for the 6502, then the PPU.
 
@@ -30,8 +32,13 @@ crates/
   nes-core/                NES: no_std + alloc, depends on mos6502
     src/lib.rs             Nes, CPU memory map (NesBus), errors
     src/cartridge.rs       iNES / NES 2.0 header, NROM cartridge
+    src/ppu.rs             2C02 PPU: registers, VRAM, OAM, dot renderer
+    src/controller.rs      standard controller shift register
     tests/nestest.rs       nestest golden-log runner
+    tests/render.rs        headless nestest menu rendering (frame hashes)
     examples/nestest.rs    run any .nes in nestest automation mode
+    examples/screenshot.rs render N frames headlessly to a PPM image
+  nes-frontend/            `nes` binary: window, keyboard, pacing (minifb)
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -46,8 +53,8 @@ official opcodes and the unofficial ones nestest uses (`LAX`, `SAX`, `DCP`,
 `ISB`, `SLO`, `RLA`, `SRE`, `RRA`, unofficial `NOP`s, `SBC $EB`); other
 unofficial opcodes return `Error::IllegalOpcode` instead of panicking.
 `Config::RP2A03` disables decimal mode, as on the NES. `nes_core::Nes` wires
-the CPU to 2K of mirrored RAM, stubbed PPU/APU registers (open bus reads,
-ignored writes) and an NROM cartridge.
+the CPU to 2K of mirrored RAM, the PPU, OAM DMA, two controllers, stubbed APU
+registers (open bus reads, ignored writes) and an NROM cartridge.
 
 ## Development environment
 
@@ -193,7 +200,84 @@ PRG/CHR sizes, mirroring) and reports a clear error for mappers other than 0.
 
 Limitations: cycles are counted per instruction, not per bus access; most
 dummy reads are not performed; interrupt polling has no one-instruction
-delay after `CLI`/`SEI`/`PLP`; there is no PPU, APU, controller or DMA yet.
+delay after `CLI`/`SEI`/`PLP`. The PPU position column of the log is checked
+too (3 PPU dots per CPU cycle); see the next section for the PPU itself.
+
+## NES: playing NROM games
+
+`nes-core` emulates the 2C02 PPU, OAM DMA and two standard controllers, and
+`nes-frontend` (binary `nes`) shows the picture in a window:
+
+```sh
+cargo run --release -p nes-frontend -- roms/some-game.nes
+# or
+./target/release/nes roms/some-game.nes
+```
+
+The window is 256x240 scaled 3x. The console runs at the NTSC frame rate
+(about 60.1 Hz), paced by wall-clock time. There is no audio.
+
+| NES button | Key                          |
+|------------|------------------------------|
+| D-pad      | arrow keys                   |
+| B          | `Z`                          |
+| A          | `X`                          |
+| Start      | `Enter`                      |
+| Select     | `Right Shift` or `Backspace` |
+| (quit)     | `Esc` or close the window    |
+
+Supported cartridges: mapper 0 (NROM-128 and NROM-256) with CHR ROM or 8K
+CHR RAM, horizontal, vertical or four-screen mirroring, and 8K of PRG RAM at
+`$6000-$7FFF`. Any other mapper is rejected with a message such as
+`mapper 1 is not supported (only mapper 0, NROM)`. Many early games are NROM
+(for example the first-generation sports and arcade ports); no game ROMs are
+included or linked here.
+
+Headless rendering, handy for debugging and for recording test hashes:
+
+```sh
+# Run 300 frames and save the last one as a PPM, holding Start on frames
+# 61-63; the hold argument is optional.
+cargo run --release -p nes-core --example screenshot -- \
+    testdata/nestest/nestest.nes 300 out.ppm start@61-63
+```
+
+`crates/nes-core/tests/render.rs` runs `nestest.nes` from its reset vector
+this way: it checks that the menu is drawn and stable, presses Start, and
+compares the frame hashes of the menu and of the "all OK" result screen. It
+uses the nestest data above and skips when it is missing.
+
+How it works: `Nes::step` runs one CPU instruction (plus an OAM DMA stall of
+513 or 514 cycles if it wrote `$4014`), then runs the PPU 3 dots per CPU
+cycle and forwards a vblank NMI to the CPU. `Nes::run_frame` steps until the
+next vblank. The PPU renders dot by dot: 341 dots x 262 scanlines, vblank
+and NMI at scanline 241 dot 1, the odd-frame skipped dot, background through
+the loopy `v`/`t`/`x`/`w` scroll registers and shift registers, 8x8 and 8x16
+sprites, sprite 0 hit, sprite overflow and left-column masking. The frame
+buffer holds palette indices, mapped to RGB through `nes_core::NES_PALETTE`.
+
+Also checked by hand with test ROMs from the
+[nes-test-roms](https://github.com/christopherpow/nes-test-roms) collection
+(not committed; put them in the gitignored `roms/` and run them with the
+`screenshot` example or the frontend). Passing: blargg's `palette_ram`,
+`sprite_ram`, `vram_access`, `sprite_hit_tests_2005.10.05` 01-11,
+`sprite_overflow_tests` 1-2, `vbl_nmi_timing` 1 and 4, and `oam_read`. The
+failures are listed under limitations.
+
+Limitations:
+
+- The CPU is instruction-stepped, so CPU/PPU interactions are resolved to an
+  instruction, not a cycle. Register reads see the PPU as of the end of the
+  previous instruction. Tests of exact vblank/NMI timing fail
+  (`vbl_nmi_timing` 2, 3 and 5-7, blargg's `vbl_clear_time`), and
+  mid-scanline `PPUMASK` effects can be a few pixels off (`scanline.nes`).
+- Sprite evaluation happens at once on dot 257 instead of over dots 65-256,
+  and the sprite overflow flag does not reproduce the hardware's buggy
+  diagonal OAM scan.
+- Not modeled: PPU open-bus decay (`ppu_open_bus` fails), the power-up
+  register warm-up period, color emphasis bits, writes to
+  `OAMDATA`/`PPUDATA` during rendering, the `$2002` read race that
+  suppresses NMI, the APU (sound and frame IRQ) and PAL timing.
 
 ## 6502 test suites
 
@@ -269,7 +353,7 @@ What the suites changed in `mos6502`:
 ## Dependencies
 
 `chip8-core` and `mos6502` have no dependencies; `nes-core` depends only on
-`mos6502`. The frontend uses only
+`mos6502`. Both frontends use only
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a
 64x32 monochrome display needs. It is much lighter than a `winit` + `pixels`

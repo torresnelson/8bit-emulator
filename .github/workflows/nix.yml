@@ -1,0 +1,41 @@
+name: Nix
+
+# The dev shell only changes with the flake, so check it only then.
+on:
+  push:
+    branches: [master]
+    paths:
+      - flake.nix
+      - flake.lock
+      - .github/workflows/nix.yml
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - .github/workflows/nix.yml
+  workflow_dispatch:
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    name: Nix dev shell
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - name: Flake check
+        run: nix flake check --no-build
+      - name: Toolchain works inside the dev shell
+        # chip8-core has no dependencies, so this proves the shell can
+        # build and test Rust without recompiling the whole workspace.
+        run: |
+          nix develop --command bash -c '
+            cargo --version && rustc --version &&
+            cargo clippy --version && rustfmt --version &&
+            cargo test --locked -p chip8-core'

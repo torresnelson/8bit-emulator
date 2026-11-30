@@ -82,14 +82,17 @@ Claude agent and skill definitions in `.claude/` are well formed.
 ### Continuous integration
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to
-`master`:
+`master`; its jobs run in parallel:
 
 | Job | What it checks |
 |-----|----------------|
 | Repo checks | `scripts/check-repo.sh` |
-| Rust | `cargo fmt --check`, clippy with `-D warnings`, fetches nestest data, tests, release build |
-| Frontend smoke test | runs the release `chip8` binary on a tiny ROM for 3 s under Xvfb |
-| Nix dev shell | `nix flake check` and the test suite inside `nix develop` |
+| Lint | `cargo fmt --check`, clippy with `-D warnings` |
+| Test | fetches (and caches) nestest data, `cargo test --workspace`, then runs `chip8` on a tiny ROM for 3 s under Xvfb via `scripts/smoke-frontend.sh` |
+
+`.github/workflows/nix.yml` checks the Nix dev shell (`nix flake check`, the
+toolchain and `chip8-core` tests inside `nix develop`) only when
+`flake.nix` or `flake.lock` change.
 
 ## Run
 

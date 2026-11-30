@@ -42,8 +42,9 @@ workspace; there is no Python code or pytest here.
 
 A change is verified only when the format check, lint and full suite all
 pass. Also run `bash scripts/check-repo.sh` when touching `.claude/` or any
-docs. CI (`.github/workflows/ci.yml`) runs all of these plus a release
-build, an Xvfb frontend smoke test and the suite inside `nix develop`.
+docs. CI (`.github/workflows/ci.yml`) runs all of these plus an Xvfb
+frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`);
+`.github/workflows/nix.yml` checks the dev shell when the flake changes.
 
 ## Change-To-Test Mapping
 

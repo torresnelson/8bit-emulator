@@ -66,6 +66,10 @@ workspace; there is no Python code or pytest here.
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
+| nes-web unit tests | `cargo test -p nes-web` |
+| nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
+| Web site build | `bash scripts/build-web.sh` (-> `target/web`) |
+| Web end to end (Node + Chromium) | `bash scripts/web-check.sh <rom.nes> [out-dir]` (outside `scripts/dev`; screenshots in `target/web-check`) |
 | NES frontend smoke (Xvfb) | `nix develop --command nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY xvfb-run -a timeout 5 cargo run --release -p nes-frontend -- testdata/nestest/nestest.nes` (expect exit 124; add `--mute` to skip audio) |
 
 A change is verified only when the format check, lint and full suite all
@@ -91,6 +95,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
+| `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
 | `flake.nix` | `nix-instantiate --parse flake.nix > /dev/null`, `nix flake check --no-build`, then any `scripts/dev` command (re-evaluates the shell) |
@@ -127,6 +132,10 @@ case weekly and when `crates/mos6502` changes.
   frames run; exit 1 with a message means a load or window error. Without
   an audio device it prints one `warning: no audio output (...)` line
   (plus any ALSA library messages) and still exits 124.
+- `nes-web`: 3 unit tests (RGBA palette byte order, rendering and audio
+  of a generated NROM image, C ABI round trip). `scripts/web-check.sh`
+  with SMB3: about 2.2 ms per frame, about 799 samples per frame at
+  48 kHz, then `desktop.png` and `phone.png` with the title screen.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

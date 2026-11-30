@@ -61,11 +61,14 @@ fails on the first problem:
    and keeps a 256:240 canvas. Then `snes-*.png` and `gb-phone.png`
    force those machines' aspect and buttons on the running page (the
    NES picture looks stretched there; only the layout matters), and a
-   `.sfc` file must show "not supported yet". With
-   `testdata/acid2/` fetched (`scripts/fetch-gb-testdata.sh acid2`),
-   `gb-dmg-acid2*.png` and `gbc-cgb-acid2.png` run the real ROMs
-   (160x144 canvas; compare with the `*-reference.png` next to them)
-   and the Node smoke runs them too. Then
+   broken `.sfc` file must show the core's load error. With
+   `testdata/acid2/` (`scripts/fetch-gb-testdata.sh acid2`) and
+   `testdata/snes-peterlemon/` (`scripts/fetch-snes-testdata.sh`)
+   fetched, `gb-dmg-acid2*.png`, `gbc-cgb-acid2.png` (160x144; compare
+   with the `*-reference.png` next to them) and `snes-helloworld.png`,
+   `snes-mode7-*.png` (256x224, X/Y/L/R shown) run the real ROMs, and
+   the Node smoke runs them too: SNES wasm is about 3 ms per frame,
+   which must stay well under 16.6 ms. Then
    `dark-preference.png`
    and `force-dark.png` (full Chromium with `WebContentsForceDark`,
    checked active on a white probe page): the shell must keep its light

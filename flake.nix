@@ -41,6 +41,8 @@
               rustfmt
               rust-analyzer
               pkg-config
+              # wasm32 linker for the browser build (scripts/build-web.sh).
+              lld
             ];
             buildInputs = runtimeLibs;
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;

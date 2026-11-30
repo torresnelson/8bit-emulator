@@ -1,0 +1,12 @@
+[package]
+name = "nes-web"
+description = "NES core for the browser: a C ABI over nes-core, built for wasm32-unknown-unknown"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+# `cdylib` is the `.wasm` the page loads; `rlib` keeps the native tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nes-core = { path = "../nes-core" }

@@ -71,10 +71,10 @@ fn blargg_sound() {
     for (kind, model) in [("dmg", Model::Dmg), ("cgb", Model::Cgb)] {
         let roms = common::roms_in(&root.join(kind));
         if roms.is_empty() {
-            eprintln!(
+            common::skip(&format!(
                 "skipping {kind}_sound: no ROMs in {} (run scripts/fetch-gb-testdata.sh sound)",
                 root.join(kind).display()
-            );
+            ));
             continue;
         }
         for path in &roms {

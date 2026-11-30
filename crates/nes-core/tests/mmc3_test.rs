@@ -64,11 +64,26 @@ fn run(rom: &[u8]) -> Result<(u8, String), String> {
     Err(format!("no result after {MAX_FRAMES} frames"))
 }
 
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
+}
+
 #[test]
 fn mmc3_test_2() {
     let dir = data_dir();
     if !dir.is_dir() {
-        eprintln!("skipping: {} not found (see README)", dir.display());
+        skip(&format!(
+            "skipping mmc3_test_2: {} not found (run scripts/fetch-nes-testdata.sh mmc3)",
+            dir.display()
+        ));
         return;
     }
     let expected = [

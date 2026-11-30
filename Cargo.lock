@@ -1049,6 +1049,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "snes-dsp1"
+version = "0.1.0"
+
+[[package]]
 name = "spc700"
 version = "0.1.0"
 dependencies = [

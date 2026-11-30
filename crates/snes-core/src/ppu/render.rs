@@ -5,12 +5,13 @@
 //! line buffer of [`Px`] (color, priority, flags), then for every pixel
 //! the front-most opaque layer of the main and the sub screen is picked
 //! by the mode's priority table, then color math and brightness give the
-//! output color.
+//! output color. Hi-res lines (modes 5 and 6, pseudo hi-res) come out
+//! 512 pixels wide, sub screen on even and main screen on odd pixels;
+//! in modes 5 and 6 the BGs are fetched at 512 pixels (even ones go to
+//! the sub screen) and, with interlace, at `2 * V + field` lines. OBJ
+//! interlace (`SETINI` bit 1) draws every other sprite row per field.
 //!
-//! Known simplifications: OBJ interlace and field-based interlace
-//! rendering are not drawn (every frame shows the same 224/239 lines);
-//! hi-res pixels are averaged in pairs instead of alternating sub/main;
-//! the 34-tile limit drops tiles of the lowest-numbered sprites in range
+//! Known simplifications: the 34-tile limit drops tiles of the lowest-numbered sprites in range
 //! (the hardware fetch order is the reverse list order, but the exact
 //! dropped tiles are not verified against hardware); mid-line register
 //! changes are not visible (one render per line at HBlank).
@@ -40,6 +41,8 @@ pub(crate) struct LineBuffers {
     /// Per pixel, bit `n` set when layer `n` (BG1-4, OBJ, color) is
     /// inside its combined window.
     pub window: [u8; SCREEN_WIDTH],
+    /// The finished line: 256 pixels, or 512 when hi-res.
+    pub out: [u32; BG_LINE],
 }
 
 impl LineBuffers {
@@ -48,6 +51,7 @@ impl LineBuffers {
             bg: [[Px::default(); BG_LINE]; 4],
             obj: [Px::default(); SCREEN_WIDTH],
             window: [0; SCREEN_WIDTH],
+            out: [0; BG_LINE],
         }
     }
 }
@@ -171,18 +175,20 @@ pub(crate) fn blend(a: u16, b: u16, subtract: bool, half: bool) -> u16 {
 }
 
 impl Ppu {
-    fn hires(&self) -> bool {
-        matches!(self.bgmode & 7, 5 | 6) || self.setini & 0x08 != 0
+    /// BG modes 5 and 6: BGs are fetched at 512 pixels per line.
+    fn bg_hires(&self) -> bool {
+        matches!(self.bgmode & 7, 5 | 6)
     }
 
-    pub(super) fn render_scanline(&mut self, v: u16, row: usize) {
-        let out = row * SCREEN_WIDTH;
+    /// Renders display line `v` into `lines.out`; returns true when the
+    /// line is hi-res (512 pixels).
+    pub(super) fn render_scanline(&mut self, v: u16) -> bool {
         if self.force_blank() {
-            self.frame_mut()[out..out + SCREEN_WIDTH].fill(0);
-            return;
+            self.lines.out[..SCREEN_WIDTH].fill(0);
+            return false;
         }
         let mode = self.bgmode & 7;
-        let hires = self.hires();
+        let hires = self.bg_hires();
         let width = if hires { 512 } else { 256 };
         let used = self.tm | self.ts;
         for l in 0..4 {
@@ -208,11 +214,9 @@ impl Ppu {
             self.render_obj(v);
         }
         self.compute_windows();
-        self.compose(row, width, hires);
-    }
-
-    pub(super) fn frame_mut(&mut self) -> &mut [u32] {
-        &mut self.frame
+        let out_hires = hires || self.setini & 0x08 != 0;
+        self.compose(hires, out_hires);
+        out_hires
     }
 
     /// Tilemap entry of BG `l` at tile coordinates `(tx, ty)` (in tiles
@@ -259,7 +263,14 @@ impl Ppu {
         } else {
             1
         };
-        let y = v - (v.max(1) - 1) % mosaic;
+        let mosaic_v = (v.max(1) - 1) % mosaic;
+        // Interlaced modes 5/6 fetch line `2V + field` (the field bit is
+        // dropped under mosaic, bsnes `fetchNameTable`).
+        let y = if hires && self.interlace() {
+            (v << 1 | u16::from(self.field && mosaic == 1)) - (mosaic_v << 1)
+        } else {
+            v - mosaic_v
+        };
         let opt = matches!(mode, 2 | 4 | 6) && l < 2;
         let scale = if hires { 2 } else { 1 };
         for x in 0..width {
@@ -421,13 +432,16 @@ impl Ppu {
         } else {
             0
         };
+        // OBJ interlace: sprites are half as tall on screen, each field
+        // shows every other row.
+        let interlace = self.setini & 0x02 != 0;
         let mut list = [0usize; 32];
         let mut n = 0;
         for k in 0..128 {
             let i = (first + k) & 127;
             let (x, y, _, _, (w, h)) = self.sprite(i, &sizes);
             let dy = (v as u8).wrapping_sub(y);
-            if dy >= h || x <= -i16::from(w) || x >= 256 {
+            if dy >= h >> u8::from(interlace) || x <= -i16::from(w) || x >= 256 {
                 continue;
             }
             if n == 32 {
@@ -440,7 +454,10 @@ impl Ppu {
         let mut tiles = 0;
         'sprites: for &i in list[..n].iter().rev() {
             let (x, y, tile, attr, (w, h)) = self.sprite(i, &sizes);
-            let dy = (v as u8).wrapping_sub(y);
+            let mut dy = (v as u8).wrapping_sub(y);
+            if interlace {
+                dy = dy << 1 | u8::from(self.field);
+            }
             let row = if attr & 0x80 != 0 { h - 1 - dy } else { dy };
             let pal = (attr >> 1) & 7;
             let prio = (attr >> 4) & 3;
@@ -530,10 +547,10 @@ impl Ppu {
         }
     }
 
-    /// Front-most visible layer pixel at `x` for a screen with layer
-    /// enable `enable` and window mask enable `wmask`.
-    fn pick(&self, x: usize, hires: bool, enable: u8, wmask: u8) -> Option<(u8, Px)> {
-        let lx = if hires { x / 2 } else { x };
+    /// Front-most visible layer pixel at screen pixel `lx` (BG buffer
+    /// index `x`) for a screen with layer enable `enable` and window mask
+    /// enable `wmask`.
+    fn pick(&self, x: usize, lx: usize, enable: u8, wmask: u8) -> Option<(u8, Px)> {
         let win = self.lines.window[lx] & wmask;
         let order = priority_order(self.bgmode & 7, self.bgmode & 0x08 != 0);
         for &(l, p) in order {
@@ -552,18 +569,24 @@ impl Ppu {
         None
     }
 
-    fn compose(&mut self, row: usize, width: usize, hires: bool) {
-        let mut prev = 0u16;
-        for x in 0..width {
-            let lx = if hires { x / 2 } else { x };
-            let (ml, mp) = self.pick(x, hires, self.tm, self.tmw).unwrap_or((
-                COLOR,
-                Px {
-                    color: self.cgram[0],
-                    prio: 0,
-                    flags: 0,
-                },
-            ));
+    /// Picks, blends and stores every pixel of the line in `lines.out`.
+    /// `bg_hires`: BG buffers hold 512 pixels (even ones for the sub
+    /// screen); `out_hires`: emit 512 pixels, sub screen then main.
+    fn compose(&mut self, bg_hires: bool, out_hires: bool) {
+        let backdrop = Px {
+            color: self.cgram[0],
+            prio: 0,
+            flags: 0,
+        };
+        for lx in 0..SCREEN_WIDTH {
+            let (main_x, sub_x) = if bg_hires {
+                (2 * lx + 1, 2 * lx)
+            } else {
+                (lx, lx)
+            };
+            let (ml, mp) = self
+                .pick(main_x, lx, self.tm, self.tmw)
+                .unwrap_or((COLOR, backdrop));
             let in_cw = self.lines.window[lx] & (1 << COLOR) != 0;
             let black = match (self.cgwsel >> 6) & 3 {
                 0 => false,
@@ -577,29 +600,50 @@ impl Ppu {
                 2 => !in_cw,
                 _ => false,
             };
-            let layer_math = self.cgadsub & (1 << ml) != 0 && mp.flags & NO_MATH == 0;
+            let math = region && self.cgadsub & (1 << ml) != 0 && mp.flags & NO_MATH == 0;
+            let use_sub = self.cgwsel & 2 != 0;
+            let subtract = self.cgadsub & 0x80 != 0;
+            // Sub screen pixel, `None` for its backdrop; only looked up
+            // when something uses it.
+            let sub = if out_hires || (math && use_sub) {
+                self.pick(sub_x, lx, self.ts, self.tsw)
+            } else {
+                None
+            };
             let mut c = if black { 0 } else { mp.color };
-            if region && layer_math {
-                let use_sub = self.cgwsel & 2 != 0;
+            let mut half = false;
+            if math {
                 let (addend, sub_backdrop) = if use_sub {
-                    match self.pick(x, hires, self.ts, self.tsw) {
+                    match sub {
                         Some((_, sp)) => (sp.color, false),
                         None => (self.fixed_color, true),
                     }
                 } else {
                     (self.fixed_color, false)
                 };
-                let half = self.cgadsub & 0x40 != 0 && !black && !sub_backdrop;
-                c = blend(c, addend, self.cgadsub & 0x80 != 0, half);
+                half = self.cgadsub & 0x40 != 0 && !black && !sub_backdrop;
+                c = blend(c, addend, subtract, half);
             }
-            if hires {
-                if x & 1 == 0 {
-                    prev = c;
-                    continue;
-                }
-                c = blend(prev, c, false, true);
+            if out_hires {
+                // The sub screen half: its own pixel (backdrop color 0)
+                // with the same math, the main pixel as the addend
+                // (bsnes `Screen::below`).
+                let sc = if black {
+                    0
+                } else {
+                    sub.map_or(self.cgram[0], |(_, sp)| sp.color)
+                };
+                let sc = if math {
+                    let addend = if use_sub { mp.color } else { self.fixed_color };
+                    blend(sc, addend, subtract, half)
+                } else {
+                    sc
+                };
+                self.lines.out[2 * lx] = self.apply_brightness(bgr555_to_rgb(sc));
+                self.lines.out[2 * lx + 1] = self.apply_brightness(bgr555_to_rgb(c));
+            } else {
+                self.lines.out[lx] = self.apply_brightness(bgr555_to_rgb(c));
             }
-            self.frame[row * SCREEN_WIDTH + lx] = self.apply_brightness(bgr555_to_rgb(c));
         }
     }
 }

@@ -61,8 +61,8 @@ pub use cartridge::{
 pub use dma::{DmaChannel, TRANSFER_PATTERNS, dmap};
 pub use joypad::{Joypad, buttons};
 pub use ppu::{
-    OAM_SIZE, Ppu, SCREEN_HEIGHT, SCREEN_HEIGHT_OVERSCAN, SCREEN_WIDTH, VRAM_WORDS, bgr555_to_rgb,
-    inidisp,
+    MAX_HEIGHT, MAX_WIDTH, OAM_SIZE, Ppu, SCREEN_HEIGHT, SCREEN_HEIGHT_OVERSCAN, SCREEN_WIDTH,
+    VRAM_WORDS, bgr555_to_rgb, inidisp,
 };
 pub use snes_apu::SnesApu;
 pub use system::{FRAME_RATE_NTSC, FRAME_RATE_PAL, IDLE_CYCLE, Snes, SnesApuPort};

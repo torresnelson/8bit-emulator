@@ -1,0 +1,7 @@
+[package]
+name = "chip8-core"
+description = "CHIP-8 interpreter core: no I/O, no dependencies"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

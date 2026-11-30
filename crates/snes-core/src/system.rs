@@ -164,7 +164,8 @@ impl Snes {
 
     /// Parses a ROM image (`.sfc` / `.smc`, with or without a copier
     /// header) and powers on. Boards with a coprocessor (Super FX, SA-1,
-    /// DSP-n, ...) are rejected with [`Error::UnsupportedCoprocessor`].
+    /// DSP-2/3/4, ...) are rejected with [`Error::UnsupportedCoprocessor`];
+    /// DSP-1 boards run with the `snes-dsp1` high-level emulation.
     pub fn new(rom: &[u8]) -> Result<Self, Error> {
         let cart = Cartridge::from_bytes(rom)?;
         cart.require_supported()?;

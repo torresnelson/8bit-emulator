@@ -1047,6 +1047,7 @@ name = "snes-core"
 version = "0.1.0"
 dependencies = [
  "snes-apu",
+ "snes-dsp1",
  "wdc65816",
 ]
 

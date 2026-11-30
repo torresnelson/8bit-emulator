@@ -62,7 +62,7 @@ web/                       browser frontend (HTML, CSS, JS, audio worklet)
     src/spc.rs             .spc v0.30 snapshot parser/writer
     tests/system.rs        IPL boot/upload, BRR voice, SPC load/save
     examples/spc_play.rs   render an .spc to a WAV file
-  snes-core/               SNES: no_std + alloc, depends on wdc65816 and snes-apu
+  snes-core/               SNES: no_std + alloc, depends on wdc65816, snes-apu, snes-dsp1
     src/system.rs          Snes: 65816 bus adapter (master clock per cycle), APU port
     src/bus.rs             SnesBus: memory map, CPU I/O, H/V timing, NMI/IRQ
     src/ppu/               PPU registers and scanline renderer
@@ -702,8 +702,9 @@ rendered for one second each.
 joypads). It mirrors `Nes` and `GameBoy`:
 
 - `Snes::new(rom)` loads a `.sfc`/`.smc` image (copier header optional)
-  and rejects coprocessor boards (Super FX, SA-1, DSP-n, ...) with
-  `Error::UnsupportedCoprocessor`.
+  and rejects coprocessor boards (Super FX, SA-1, DSP-2/3/4, ...) with
+  `Error::UnsupportedCoprocessor`. DSP-1 boards run with `snes-dsp1`
+  (see below).
 - `run_frame()` runs to the next VBlank (capped at two frame times),
   `framebuffer()` is `width()` x `height()` (256 x 224, or 239 with
   overscan) `0x00RRGGBB` pixels, `frame_rate()` is 60.0988 (NTSC) or
@@ -753,15 +754,21 @@ square roots, four constants) are rebuilt from formulas.
   on the LoROM (`$30-$3F:$8000-$FFFF`, or `$60-$6F:$0000-$7FFF` above
   1M) and HiROM (`$00-$1F:$6000-$7FFF`) boards.
 
+`snes-core` uses it when the header's chipset says DSP: `SnesBus::dsp1`
+holds the chip, `read`/`write`/DMA reach it at the decoded addresses,
+and the reset button resets it. The header cannot tell DSP-1 from
+DSP-2/3/4, so the single DSP-2/3/4 games (Dungeon Master, SD Gundam
+GX, Top Gear 3000) are still rejected by title.
+
 Results are ready immediately (no execution time) and the DSP-1/1A bug
 of command `$28` is not modeled (the DSP-1B routine is used). Tests:
-`cargo test -p snes-dsp1`.
+`cargo test -p snes-dsp1`, plus the `dsp1_*` tests of `snes-core`.
 
 ## Dependencies
 
 `chip8-core`, `mos6502`, `snes-dsp1`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
-`mos6502`, `snes-apu` only on `spc700`, `snes-core` on `wdc65816` and
-`snes-apu`. Both frontends use
+`mos6502`, `snes-apu` only on `spc700`, `snes-core` on `wdc65816`,
+`snes-apu` and `snes-dsp1`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a
 64x32 monochrome display needs. It is much lighter than a `winit` + `pixels`

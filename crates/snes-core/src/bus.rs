@@ -28,6 +28,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use snes_dsp1::{Dsp1, Dsp1Map, Dsp1Port};
+
 use crate::apu_port::{ApuLatches, ApuPort};
 use crate::cartridge::{Cartridge, Region};
 use crate::dma::DmaChannel;
@@ -78,12 +80,30 @@ pub fn dot_at(hm: u32) -> u16 {
     d as u16
 }
 
+/// A DSP-1 on the cartridge board and the layout it is decoded with.
+#[derive(Debug, Clone)]
+pub struct Dsp1Board {
+    pub chip: Dsp1,
+    pub map: Dsp1Map,
+    /// ROM image size, which selects the LoROM layout.
+    pub rom_size: usize,
+}
+
+impl Dsp1Board {
+    /// The DSP-1 port at `addr`, if the chip answers there.
+    pub fn port(&self, addr: u32) -> Option<Dsp1Port> {
+        snes_dsp1::decode(self.map, self.rom_size, addr)
+    }
+}
+
 /// The system bus. `A` is the sound side of `$2140-$2143` (default:
 /// plain latches).
 #[derive(Debug, Clone)]
 pub struct SnesBus<A: ApuPort = ApuLatches> {
     pub wram: Vec<u8>,
     pub cart: Cartridge,
+    /// DSP-1 coprocessor on DSP boards ([`Cartridge::dsp1_map`]).
+    pub dsp1: Option<Dsp1Board>,
     pub ppu: Ppu,
     pub joypads: [Joypad; 2],
     pub apu: A,
@@ -133,9 +153,15 @@ impl<A: ApuPort> SnesBus<A> {
         let region = cart.header.region;
         let mut ppu = Ppu::new();
         ppu.pal = region == Region::Pal;
+        let dsp1 = cart.dsp1_map().map(|map| Dsp1Board {
+            chip: Dsp1::new(),
+            map,
+            rom_size: cart.rom().len(),
+        });
         SnesBus {
             wram: vec![0; WRAM_SIZE],
             cart,
+            dsp1,
             ppu,
             joypads: [Joypad::new(); 2],
             apu,
@@ -373,6 +399,14 @@ impl<A: ApuPort> SnesBus<A> {
         if bank & 0xFE == 0x7E {
             return Some(self.wram[(addr & 0x1FFFF) as usize]);
         }
+        if let Some(dsp) = &mut self.dsp1
+            && let Some(port) = dsp.port(addr)
+        {
+            return Some(match port {
+                Dsp1Port::Data => dsp.chip.read_data(),
+                Dsp1Port::Status => dsp.chip.read_status(),
+            });
+        }
         if bank & 0x40 != 0 {
             return self.cart.read(addr);
         }
@@ -397,6 +431,14 @@ impl<A: ApuPort> SnesBus<A> {
         let off = addr as u16;
         if bank & 0xFE == 0x7E {
             self.wram[(addr & 0x1FFFF) as usize] = value;
+            return;
+        }
+        if let Some(dsp) = &mut self.dsp1
+            && let Some(port) = dsp.port(addr)
+        {
+            if port == Dsp1Port::Data {
+                dsp.chip.write_data(value);
+            }
             return;
         }
         if bank & 0x40 != 0 {
@@ -426,6 +468,14 @@ impl<A: ApuPort> SnesBus<A> {
         let off = addr as u16;
         if bank & 0xFE == 0x7E {
             return self.wram[(addr & 0x1FFFF) as usize];
+        }
+        if let Some(dsp) = &self.dsp1 {
+            match dsp.port(addr) {
+                Some(Dsp1Port::Status) => return dsp.chip.read_status(),
+                // DR reads advance the chip; show open bus instead.
+                Some(Dsp1Port::Data) => return self.mdr,
+                None => {}
+            }
         }
         if bank & 0x40 == 0 {
             match off {
@@ -560,8 +610,12 @@ impl<A: ApuPort> SnesBus<A> {
     /// return to their power-on values, pending NMI/IRQ and DMA are
     /// dropped and the PPU enters forced blank. WRAM, VRAM, the DMA
     /// channel registers, the cartridge and the clock are kept, as on
-    /// hardware. The sound side is reset by the caller.
+    /// hardware; a DSP-1 resets (its RESET pin follows the console's).
+    /// The sound side is reset by the caller.
     pub fn reset_io(&mut self) {
+        if let Some(dsp) = &mut self.dsp1 {
+            dsp.chip.reset();
+        }
         self.nmitimen = 0;
         self.wrio = 0xFF;
         self.htime = 0x1FF;

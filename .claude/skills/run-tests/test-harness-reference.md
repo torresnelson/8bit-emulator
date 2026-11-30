@@ -141,7 +141,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `crates/snes-apu/**` | `cargo test -p snes-apu`, then `cargo test --release -p snes-core` (the APU drives `Snes`), then the full suite |
-| `crates/snes-dsp1/**` | `cargo test -p snes-dsp1`, then `cargo test --release -p snes-core` once `snes-core` uses it, then the full suite |
+| `crates/snes-dsp1/**` | `cargo test -p snes-dsp1`, then `cargo test --release -p snes-core` (its `dsp1_*` tests drive the chip through `SnesBus`), then the full suite |
 | `crates/snes-core/**`, `crates/wdc65816/**`, `scripts/fetch-snes-testdata.sh` | `cargo test --release -p snes-core -- --nocapture` with `testdata/snes-peterlemon/` present (23 CPU tests PASS), screenshots of changed PPU areas, then the full suite |
 | `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |

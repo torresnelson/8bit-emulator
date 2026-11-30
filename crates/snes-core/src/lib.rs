@@ -50,8 +50,8 @@ use core::fmt;
 
 pub use apu_port::{ApuLatches, ApuPort};
 pub use bus::{
-    AUTO_JOYPAD_CYCLES, DOTS_PER_LINE, LINES_NTSC, LINES_PAL, MASTER_CLOCK_NTSC, MASTER_CLOCK_PAL,
-    MASTER_CYCLES_PER_LINE, SnesBus, WRAM_SIZE, dot_at, nmitimen,
+    AUTO_JOYPAD_CYCLES, DOTS_PER_LINE, Dsp1Board, LINES_NTSC, LINES_PAL, MASTER_CLOCK_NTSC,
+    MASTER_CLOCK_PAL, MASTER_CYCLES_PER_LINE, SnesBus, WRAM_SIZE, dot_at, nmitimen,
 };
 pub use cartridge::{
     COPIER_HEADER_SIZE, CartAddr, Cartridge, Coprocessor, EXHIROM_HEADER, HIROM_HEADER, Header,
@@ -65,6 +65,7 @@ pub use ppu::{
     VRAM_WORDS, bgr555_to_rgb, inidisp,
 };
 pub use snes_apu::SnesApu;
+pub use snes_dsp1::{Dsp1, Dsp1Map, Dsp1Port};
 pub use system::{FRAME_RATE_NTSC, FRAME_RATE_PAL, IDLE_CYCLE, Snes, SnesApuPort};
 pub use wdc65816::{Cpu, RunState};
 

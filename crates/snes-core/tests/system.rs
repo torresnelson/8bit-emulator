@@ -37,6 +37,8 @@ fn rejects_coprocessor_boards() {
     let err = Snes::new(&rom_with(&[0x78], &[0x40], 0x13, 0x01)).unwrap_err();
     assert_eq!(err, Error::UnsupportedCoprocessor(Coprocessor::SuperFx));
     assert!(err.to_string().contains("SuperFx"));
+    // Chipset $03: DSP (DSP-1, emulated).
+    assert!(Snes::new(&rom_with(&[0x78], &[0x40], 0x03, 0x01)).is_ok());
     assert!(matches!(
         Snes::new(&[0; 100]),
         Err(Error::RomTooSmall { .. })

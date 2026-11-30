@@ -13,6 +13,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use snes_dsp1::Dsp1Map;
+
 use crate::Error;
 
 /// Size of the optional copier header in front of some dumps.
@@ -49,7 +51,8 @@ pub enum Region {
 }
 
 /// Coprocessor declared by the chipset byte (`$FFD6`, high nibble), when
-/// its low nibble says one is present. None of them is emulated.
+/// its low nibble says one is present. Only DSP-1 boards are emulated
+/// (see [`Cartridge::dsp1_map`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coprocessor {
     /// DSP-1/2/3/4 (NEC uPD77C25).
@@ -333,12 +336,37 @@ impl Cartridge {
         })
     }
 
-    /// Errors when the board needs a coprocessor this core lacks.
+    /// Errors when the board needs a coprocessor this core lacks. DSP
+    /// boards are accepted unless the title is a known DSP-2/3/4 game.
     pub fn require_supported(&self) -> Result<(), Error> {
         match self.header.coprocessor {
-            Some(c) => Err(Error::UnsupportedCoprocessor(c)),
             None => Ok(()),
+            Some(Coprocessor::Dsp) if self.dsp1_map().is_some() => Ok(()),
+            Some(c) => Err(Error::UnsupportedCoprocessor(c)),
         }
+    }
+
+    /// The DSP-1 layout when the board has one: chipset says DSP and
+    /// the title is not one of the single DSP-2/3/4 games (the header
+    /// cannot tell the DSP-n chips apart; fullsnes lists the games).
+    pub fn dsp1_map(&self) -> Option<Dsp1Map> {
+        if self.header.coprocessor != Some(Coprocessor::Dsp) {
+            return None;
+        }
+        let title = self.header.title_str();
+        // DSP-2: Dungeon Master. DSP-3: SD Gundam GX (katakana title,
+        // non-ASCII bytes read as `?`). DSP-4: Top Gear 3000.
+        let other_dsp = title.starts_with("DUNGEON MASTER")
+            || (title.starts_with("SD") && title.ends_with("GX"))
+            || title.starts_with("TOP GEAR 3000")
+            || title.starts_with("PLANETS CHAMP TG3000");
+        if other_dsp {
+            return None;
+        }
+        Some(match self.header.map_mode {
+            MapMode::LoRom => Dsp1Map::LoRom,
+            MapMode::HiRom | MapMode::ExHiRom => Dsp1Map::HiRom,
+        })
     }
 
     pub fn rom(&self) -> &[u8] {

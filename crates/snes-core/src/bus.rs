@@ -1,0 +1,565 @@
+//! The 24-bit A-bus, the B-bus, the CPU I/O registers and the master
+//! clock timing (H/V counters, NMI, IRQ, auto-joypad, HDMA triggers).
+//!
+//! References: fullsnes ("SNES Memory Map", "SNES I/O Map", "SNES Timings"),
+//! anomie's timing doc, SNESdev wiki ("Timing", "MMIO registers").
+//!
+//! Timing model: the caller (the 65816 in wave 2) advances the bus with
+//! [`SnesBus::step`] by the master cycles each access costs
+//! ([`SnesBus::memory_speed`]). [`SnesBus::read`] and [`SnesBus::write`]
+//! do not move the clock. Events inside a line, at master cycle `hm`
+//! (0-1363):
+//!
+//! | `hm`  | Event                                                     |
+//! |-------|-----------------------------------------------------------|
+//! | 2     | VBlank start line: VBlank and `RDNMI` flags, NMI          |
+//! | 10    | V IRQ (`NMITIMEN` bits 5-4 = `10`)                        |
+//! | 12    | line 0: HDMA init                                         |
+//! | 130   | VBlank start line: auto-joypad read (busy 4224 cycles)    |
+//! | `HTIME * 4 + 14` | H IRQ (`01`, or `11` on line `VTIME`)          |
+//! | 1096  | HBlank start (`HVBJOY` bit 6 until `hm` 4)                |
+//! | 1104  | visible line: render; lines before VBlank: HDMA transfer  |
+//!
+//! A line is 1364 master cycles (340 dots, dots 323 and 327 are 6
+//! cycles long), except line 240 of odd NTSC non-interlaced frames (1360).
+//! A frame is 262 lines (NTSC) or 312 (PAL); VBlank starts at line 225
+//! (240 with overscan) and ends at line 0.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::apu_port::{ApuLatches, ApuPort};
+use crate::cartridge::{Cartridge, Region};
+use crate::dma::DmaChannel;
+use crate::joypad::Joypad;
+use crate::ppu::Ppu;
+
+/// Size of the work RAM.
+pub const WRAM_SIZE: usize = 128 * 1024;
+/// Master cycles per scanline.
+pub const MASTER_CYCLES_PER_LINE: u32 = 1364;
+/// Dots (H counter values) per scanline.
+pub const DOTS_PER_LINE: u16 = 340;
+/// Scanlines per NTSC frame.
+pub const LINES_NTSC: u16 = 262;
+/// Scanlines per PAL frame.
+pub const LINES_PAL: u16 = 312;
+/// NTSC master clock in Hz.
+pub const MASTER_CLOCK_NTSC: u32 = 21_477_272;
+/// PAL master clock in Hz.
+pub const MASTER_CLOCK_PAL: u32 = 21_281_370;
+/// Master cycles the auto-joypad read keeps `HVBJOY` bit 0 set.
+pub const AUTO_JOYPAD_CYCLES: u64 = 4224;
+
+const HM_VBLANK: u32 = 2;
+const HM_VIRQ: u32 = 10;
+const HM_HDMA_INIT: u32 = 12;
+const HM_AUTO_JOYPAD: u32 = 130;
+const HM_HBLANK: u32 = 1096;
+const HM_HDMA: u32 = 1104;
+
+/// `NMITIMEN` ($4200) bits.
+pub mod nmitimen {
+    pub const AUTO_JOYPAD: u8 = 0x01;
+    pub const H_IRQ: u8 = 0x10;
+    pub const V_IRQ: u8 = 0x20;
+    pub const NMI: u8 = 0x80;
+}
+
+/// H counter (dot) at master cycle `hm` of a line.
+pub fn dot_at(hm: u32) -> u16 {
+    let d = match hm {
+        0..1292 => hm / 4,
+        1292..1298 => 323,
+        1298..1310 => 324 + (hm - 1298) / 4,
+        1310..1316 => 327,
+        _ => 328 + (hm.min(1363) - 1316) / 4,
+    };
+    d as u16
+}
+
+/// The system bus. `A` is the sound side of `$2140-$2143` (default:
+/// plain latches).
+#[derive(Debug, Clone)]
+pub struct SnesBus<A: ApuPort = ApuLatches> {
+    pub wram: Vec<u8>,
+    pub cart: Cartridge,
+    pub ppu: Ppu,
+    pub joypads: [Joypad; 2],
+    pub apu: A,
+    pub dma: [DmaChannel; 8],
+    pub region: Region,
+
+    /// Last value on the CPU data bus (open bus).
+    pub(crate) mdr: u8,
+    wmadd: u32,
+    nmitimen: u8,
+    wrio: u8,
+    wrmpya: u8,
+    wrdiv: u16,
+    rddiv: u16,
+    rdmpy: u16,
+    htime: u16,
+    vtime: u16,
+    /// `MDMAEN` channels waiting for [`SnesBus::run_pending_dma`].
+    pub(crate) mdmaen: u8,
+    pub(crate) hdmaen: u8,
+    memsel: u8,
+    rdnmi: bool,
+    timeup: bool,
+    nmi_pending: bool,
+    in_vblank: bool,
+    joy_auto: [u16; 4],
+    auto_joy_busy_until: u64,
+
+    master: u64,
+    hm: u32,
+    v: u16,
+    /// Master cycles taken by HDMA that the CPU has not yet paid for.
+    pub(crate) stall: u32,
+}
+
+impl SnesBus<ApuLatches> {
+    /// A bus with the default APU port latches.
+    pub fn new(cart: Cartridge) -> Self {
+        Self::with_apu(cart, ApuLatches::new())
+    }
+}
+
+impl<A: ApuPort> SnesBus<A> {
+    /// A bus with a custom sound side. The region comes from the
+    /// cartridge header.
+    pub fn with_apu(cart: Cartridge, apu: A) -> Self {
+        let region = cart.header.region;
+        let mut ppu = Ppu::new();
+        ppu.pal = region == Region::Pal;
+        SnesBus {
+            wram: vec![0; WRAM_SIZE],
+            cart,
+            ppu,
+            joypads: [Joypad::new(); 2],
+            apu,
+            dma: [DmaChannel::new(); 8],
+            region,
+            mdr: 0,
+            wmadd: 0,
+            nmitimen: 0,
+            wrio: 0xFF,
+            wrmpya: 0xFF,
+            wrdiv: 0xFFFF,
+            rddiv: 0,
+            rdmpy: 0,
+            htime: 0x1FF,
+            vtime: 0x1FF,
+            mdmaen: 0,
+            hdmaen: 0,
+            memsel: 0,
+            rdnmi: false,
+            timeup: false,
+            nmi_pending: false,
+            in_vblank: false,
+            joy_auto: [0; 4],
+            auto_joy_busy_until: 0,
+            master: 0,
+            hm: 0,
+            v: 0,
+            stall: 0,
+        }
+    }
+
+    // ---- Timing --------------------------------------------------------
+
+    /// Master cycles since power on.
+    pub fn master_clock(&self) -> u64 {
+        self.master
+    }
+
+    /// V counter (scanline).
+    pub fn v_counter(&self) -> u16 {
+        self.v
+    }
+
+    /// H counter (dot, 0-339).
+    pub fn h_counter(&self) -> u16 {
+        dot_at(self.hm)
+    }
+
+    /// Master cycle within the current line (0-1363).
+    pub fn h_master(&self) -> u32 {
+        self.hm
+    }
+
+    pub fn lines_per_frame(&self) -> u16 {
+        match self.region {
+            Region::Ntsc => LINES_NTSC,
+            Region::Pal => LINES_PAL,
+        }
+    }
+
+    /// First VBlank line: 225, or 240 with overscan.
+    pub fn vblank_line(&self) -> u16 {
+        if self.ppu.overscan() { 240 } else { 225 }
+    }
+
+    pub fn in_vblank(&self) -> bool {
+        self.in_vblank
+    }
+
+    fn line_length(&self) -> u32 {
+        if self.region == Region::Ntsc && !self.ppu.interlace() && self.ppu.field && self.v == 240 {
+            MASTER_CYCLES_PER_LINE - 4
+        } else {
+            MASTER_CYCLES_PER_LINE
+        }
+    }
+
+    fn h_irq_pos(&self) -> Option<u32> {
+        let pos = u32::from(self.htime) * 4 + 14;
+        (self.htime < DOTS_PER_LINE && pos < self.line_length()).then_some(pos)
+    }
+
+    /// Advances the clock by `cycles` master cycles, firing every line
+    /// event on the way (rendering, HDMA, NMI, IRQ, auto-joypad).
+    pub fn step(&mut self, cycles: u32) {
+        let mut left = cycles;
+        while left > 0 {
+            let len = self.line_length();
+            if self.hm >= len {
+                self.hm = 0;
+                self.next_line();
+                continue;
+            }
+            let chunk = left.min(len - self.hm);
+            let (old, new) = (self.hm, self.hm + chunk);
+            self.master += u64::from(chunk);
+            self.hm = new;
+            left -= chunk;
+            self.line_events(old, new);
+            if self.hm >= len {
+                self.hm = 0;
+                self.next_line();
+            }
+        }
+    }
+
+    /// Fires events with positions in `(old, new]`.
+    fn line_events(&mut self, old: u32, new: u32) {
+        let hit = |pos: u32| old < pos && pos <= new;
+        let vblank = self.vblank_line();
+        if self.v == vblank && hit(HM_VBLANK) {
+            self.in_vblank = true;
+            self.rdnmi = true;
+            if self.nmitimen & nmitimen::NMI != 0 {
+                self.nmi_pending = true;
+            }
+            self.ppu.vblank_start();
+        }
+        let irq_mode = (self.nmitimen >> 4) & 3;
+        if irq_mode == 2 && self.v == self.vtime && hit(HM_VIRQ) {
+            self.timeup = true;
+        }
+        let h_line = irq_mode == 1 || (irq_mode == 3 && self.v == self.vtime);
+        if h_line && self.h_irq_pos().is_some_and(hit) {
+            self.timeup = true;
+        }
+        if self.v == 0 && hit(HM_HDMA_INIT) {
+            self.hdma_init();
+        }
+        if self.v == vblank && hit(HM_AUTO_JOYPAD) && self.nmitimen & nmitimen::AUTO_JOYPAD != 0 {
+            self.auto_joypad_read();
+        }
+        if self.v < vblank && hit(HM_HDMA) {
+            if self.v >= 1 {
+                self.ppu.render_line(self.v);
+            }
+            self.hdma_run_line();
+        }
+    }
+
+    fn next_line(&mut self) {
+        self.v += 1;
+        if self.v >= self.lines_per_frame() {
+            self.v = 0;
+            self.in_vblank = false;
+            self.rdnmi = false;
+            self.ppu.frame_start();
+        }
+    }
+
+    /// Latches both pads and fills `$4218-$421F`.
+    fn auto_joypad_read(&mut self) {
+        for (i, pad) in self.joypads.iter_mut().enumerate() {
+            pad.set_latch(true);
+            pad.set_latch(false);
+            let mut bits = 0u16;
+            for _ in 0..16 {
+                bits = (bits << 1) | u16::from(pad.read_bit());
+            }
+            self.joy_auto[i] = bits;
+        }
+        self.joy_auto[2] = 0;
+        self.joy_auto[3] = 0;
+        self.auto_joy_busy_until = self.master + AUTO_JOYPAD_CYCLES;
+    }
+
+    /// Takes a pending NMI (edge: VBlank start with `NMITIMEN` bit 7, or
+    /// bit 7 set while the `RDNMI` flag is up).
+    pub fn take_nmi(&mut self) -> bool {
+        core::mem::take(&mut self.nmi_pending)
+    }
+
+    pub fn nmi_pending(&self) -> bool {
+        self.nmi_pending
+    }
+
+    /// IRQ line level: the H/V timer flag (`TIMEUP`), held until `$4211`
+    /// is read or the timer IRQs are disabled.
+    pub fn irq_line(&self) -> bool {
+        self.timeup
+    }
+
+    /// Master cycles HDMA took since the last call; the CPU should be
+    /// stalled (and [`SnesBus::step`]ped) by this much.
+    pub fn take_stall_cycles(&mut self) -> u32 {
+        core::mem::take(&mut self.stall)
+    }
+
+    /// Master cycles a CPU access to `addr` takes: 6 (fast), 8 (slow) or
+    /// 12 (`$4000-$41FF` joypad serial ports). Banks `$80-$FF` ROM is
+    /// fast when `MEMSEL` bit 0 is set.
+    pub fn memory_speed(&self, addr: u32) -> u32 {
+        let bank = (addr >> 16) as u8;
+        let off = addr as u16;
+        let fast_rom = self.memsel & 1 != 0;
+        if bank & 0x40 != 0 {
+            return if bank & 0x80 != 0 && fast_rom { 6 } else { 8 };
+        }
+        match off {
+            0x0000..=0x1FFF => 8,
+            0x2000..=0x3FFF => 6,
+            0x4000..=0x41FF => 12,
+            0x4200..=0x5FFF => 6,
+            0x6000..=0x7FFF => 8,
+            _ => {
+                if bank & 0x80 != 0 && fast_rom {
+                    6
+                } else {
+                    8
+                }
+            }
+        }
+    }
+
+    /// Current `HVBJOY` value without open bus bits.
+    fn hvbjoy(&self) -> u8 {
+        let hblank = self.hm >= HM_HBLANK || self.hm < 4;
+        (u8::from(self.in_vblank) << 7)
+            | (u8::from(hblank) << 6)
+            | u8::from(self.master < self.auto_joy_busy_until)
+    }
+
+    // ---- A-bus ----------------------------------------------------------
+
+    /// CPU read of a 24-bit address. Does not advance the clock.
+    pub fn read(&mut self, addr: u32) -> u8 {
+        let v = self.read_inner(addr & 0xFF_FFFF).unwrap_or(self.mdr);
+        self.mdr = v;
+        v
+    }
+
+    fn read_inner(&mut self, addr: u32) -> Option<u8> {
+        let bank = (addr >> 16) as u8;
+        let off = addr as u16;
+        if bank & 0xFE == 0x7E {
+            return Some(self.wram[(addr & 0x1FFFF) as usize]);
+        }
+        if bank & 0x40 != 0 {
+            return self.cart.read(addr);
+        }
+        match off {
+            0x0000..=0x1FFF => Some(self.wram[usize::from(off)]),
+            0x2100..=0x21FF => self.read_b(off as u8),
+            0x4016 => Some((self.mdr & 0xFC) | self.joypads[0].read_bit()),
+            0x4017 => Some((self.mdr & 0xE0) | 0x1C | self.joypads[1].read_bit()),
+            0x4200..=0x421F => self.read_cpu_reg(off),
+            0x4300..=0x437F => self.read_dma_reg(off),
+            0x2000..=0x5FFF => None,
+            _ => self.cart.read(addr),
+        }
+    }
+
+    /// CPU write of a 24-bit address. Does not advance the clock; a write
+    /// to `MDMAEN` only arms the DMA ([`SnesBus::run_pending_dma`]).
+    pub fn write(&mut self, addr: u32, value: u8) {
+        let addr = addr & 0xFF_FFFF;
+        self.mdr = value;
+        let bank = (addr >> 16) as u8;
+        let off = addr as u16;
+        if bank & 0xFE == 0x7E {
+            self.wram[(addr & 0x1FFFF) as usize] = value;
+            return;
+        }
+        if bank & 0x40 != 0 {
+            self.cart.write(addr, value);
+            return;
+        }
+        match off {
+            0x0000..=0x1FFF => self.wram[usize::from(off)] = value,
+            0x2100..=0x21FF => self.write_b(off as u8, value),
+            0x4016 => {
+                for pad in &mut self.joypads {
+                    pad.set_latch(value & 1 != 0);
+                }
+            }
+            0x4200..=0x421F => self.write_cpu_reg(off, value),
+            0x4300..=0x437F => self.write_dma_reg(off, value),
+            0x2000..=0x5FFF => {}
+            _ => self.cart.write(addr, value),
+        }
+    }
+
+    /// Reads without side effects where possible (debuggers, traces):
+    /// WRAM and cartridge only, I/O reads as open bus.
+    pub fn peek(&self, addr: u32) -> u8 {
+        let addr = addr & 0xFF_FFFF;
+        let bank = (addr >> 16) as u8;
+        let off = addr as u16;
+        if bank & 0xFE == 0x7E {
+            return self.wram[(addr & 0x1FFFF) as usize];
+        }
+        if bank & 0x40 == 0 {
+            match off {
+                0x0000..=0x1FFF => return self.wram[usize::from(off)],
+                0x2000..=0x5FFF => return self.mdr,
+                _ => {}
+            }
+        }
+        self.cart.read(addr).unwrap_or(self.mdr)
+    }
+
+    // ---- B-bus ----------------------------------------------------------
+
+    /// B-bus read of `$21rr`; `None` for open bus.
+    pub fn read_b(&mut self, reg: u8) -> Option<u8> {
+        match reg {
+            0x37 => {
+                if self.wrio & 0x80 != 0 {
+                    let (h, v) = (self.h_counter(), self.v);
+                    self.ppu.latch_counters(h, v);
+                }
+                None
+            }
+            0x00..=0x3F => Some(self.ppu.read(reg)),
+            0x40..=0x7F => Some(self.apu.cpu_read(reg & 3, self.master)),
+            0x80 => {
+                let v = self.wram[self.wmadd as usize];
+                self.wmadd = (self.wmadd + 1) & 0x1FFFF;
+                Some(v)
+            }
+            _ => None,
+        }
+    }
+
+    /// B-bus write of `$21rr`.
+    pub fn write_b(&mut self, reg: u8, value: u8) {
+        match reg {
+            0x00..=0x3F => self.ppu.write(reg, value),
+            0x40..=0x7F => self.apu.cpu_write(reg & 3, value, self.master),
+            0x80 => {
+                self.wram[self.wmadd as usize] = value;
+                self.wmadd = (self.wmadd + 1) & 0x1FFFF;
+            }
+            0x81 => self.wmadd = (self.wmadd & 0x1FF00) | u32::from(value),
+            0x82 => self.wmadd = (self.wmadd & 0x100FF) | (u32::from(value) << 8),
+            0x83 => self.wmadd = (self.wmadd & 0x0FFFF) | (u32::from(value & 1) << 16),
+            _ => {}
+        }
+    }
+
+    // ---- CPU registers $4200-$421F ---------------------------------------
+
+    fn read_cpu_reg(&mut self, off: u16) -> Option<u8> {
+        Some(match off {
+            0x4210 => {
+                let v = (u8::from(self.rdnmi) << 7) | (self.mdr & 0x70) | 0x02;
+                self.rdnmi = false;
+                v
+            }
+            0x4211 => {
+                let v = (u8::from(self.timeup) << 7) | (self.mdr & 0x7F);
+                self.timeup = false;
+                v
+            }
+            0x4212 => self.hvbjoy() | (self.mdr & 0x3E),
+            0x4213 => self.wrio,
+            0x4214 => self.rddiv as u8,
+            0x4215 => (self.rddiv >> 8) as u8,
+            0x4216 => self.rdmpy as u8,
+            0x4217 => (self.rdmpy >> 8) as u8,
+            0x4218..=0x421F => {
+                let i = usize::from((off - 0x4218) / 2);
+                if off & 1 == 0 {
+                    self.joy_auto[i] as u8
+                } else {
+                    (self.joy_auto[i] >> 8) as u8
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn write_cpu_reg(&mut self, off: u16, value: u8) {
+        match off {
+            0x4200 => {
+                let old = self.nmitimen;
+                self.nmitimen = value;
+                if old & nmitimen::NMI == 0 && value & nmitimen::NMI != 0 && self.rdnmi {
+                    self.nmi_pending = true;
+                }
+                if value & (nmitimen::H_IRQ | nmitimen::V_IRQ) == 0 {
+                    self.timeup = false;
+                }
+            }
+            0x4201 => {
+                if self.wrio & 0x80 != 0 && value & 0x80 == 0 {
+                    let (h, v) = (self.h_counter(), self.v);
+                    self.ppu.latch_counters(h, v);
+                }
+                self.wrio = value;
+            }
+            0x4202 => self.wrmpya = value,
+            0x4203 => {
+                self.rdmpy = u16::from(self.wrmpya) * u16::from(value);
+                self.rddiv = u16::from(value);
+            }
+            0x4204 => self.wrdiv = (self.wrdiv & 0xFF00) | u16::from(value),
+            0x4205 => self.wrdiv = (self.wrdiv & 0x00FF) | (u16::from(value) << 8),
+            0x4206 => {
+                if value == 0 {
+                    self.rddiv = 0xFFFF;
+                    self.rdmpy = self.wrdiv;
+                } else {
+                    self.rddiv = self.wrdiv / u16::from(value);
+                    self.rdmpy = self.wrdiv % u16::from(value);
+                }
+            }
+            0x4207 => self.htime = (self.htime & 0x100) | u16::from(value),
+            0x4208 => self.htime = (self.htime & 0xFF) | (u16::from(value & 1) << 8),
+            0x4209 => self.vtime = (self.vtime & 0x100) | u16::from(value),
+            0x420A => self.vtime = (self.vtime & 0xFF) | (u16::from(value & 1) << 8),
+            0x420B => self.mdmaen = value,
+            0x420C => self.hdmaen = value,
+            0x420D => self.memsel = value,
+            _ => {}
+        }
+    }
+
+    // ---- Front-end helpers ----------------------------------------------
+
+    /// Sets the buttons of pad `port` (0 or 1), [`crate::buttons`] masks.
+    pub fn set_buttons(&mut self, port: usize, mask: u16) {
+        if let Some(pad) = self.joypads.get_mut(port) {
+            pad.set_buttons(mask);
+        }
+    }
+}

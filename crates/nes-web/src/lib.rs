@@ -2,8 +2,9 @@
 //!
 //! A [`Machine`] is what a page needs per frame: the picture as RGBA
 //! pixels ready for `ImageData`, its size, and the audio samples of that
-//! frame. [`WebNes`] is the NES machine; Game Boy, Game Boy Color and SNES
-//! plug in through [`load_machine`] once their cores exist. The `nes_*`
+//! frame. [`WebNes`] is the NES machine and [`WebGb`] the Game Boy (DMG
+//! and CGB); SNES plugs in through [`load_machine`] once its core is
+//! ready. The `nes_*`
 //! functions (the prefix is historical, they serve every machine) expose
 //! one global machine through a plain C ABI so `web/main.js` can drive the
 //! `.wasm` built for `wasm32-unknown-unknown` without bindings generators:
@@ -23,6 +24,7 @@
 
 use std::cell::RefCell;
 
+use gb_core::GameBoy;
 use nes_core::{Error, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 /// Generic controller buttons, the superset of the NES, Game Boy and SNES
@@ -78,15 +80,14 @@ pub trait Machine {
 
 /// Builds the machine for a `SYSTEM_*` id from ROM bytes.
 pub fn load_machine(system: u32, rom: &[u8]) -> Result<Box<dyn Machine>, String> {
-    let name = match system {
-        SYSTEM_NES => return Ok(Box::new(WebNes::load(rom).map_err(|e| e.to_string())?)),
-        // todo: `gb-core` (one model switch covers both) and `snes-core`.
-        SYSTEM_GB => "Game Boy",
-        SYSTEM_GBC => "Game Boy Color",
-        SYSTEM_SNES => "SNES",
-        _ => return Err(format!("unknown system id {system}")),
-    };
-    Err(format!("{name} games are not supported yet"))
+    match system {
+        SYSTEM_NES => Ok(Box::new(WebNes::load(rom).map_err(|e| e.to_string())?)),
+        // The header picks DMG or CGB, whatever the extension says.
+        SYSTEM_GB | SYSTEM_GBC => Ok(Box::new(WebGb::load(rom)?)),
+        // todo: `snes-core` (`Snes`) once it runs games.
+        SYSTEM_SNES => Err("SNES games are not supported yet".to_string()),
+        _ => Err(format!("unknown system id {system}")),
+    }
 }
 
 /// NTSC NES: 39375000 / 655171 Hz, from the 21.477 MHz master clock.
@@ -101,9 +102,7 @@ const RGBA_PALETTE: [u32; 64] = {
     let mut out = [0u32; 64];
     let mut i = 0;
     while i < 64 {
-        let c = NES_PALETTE[i];
-        let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
-        out[i] = 0xFF00_0000 | (b << 16) | (g << 8) | r;
+        out[i] = rgb_to_rgba(NES_PALETTE[i]);
         i += 1;
     }
     out
@@ -205,6 +204,100 @@ impl Machine for WebNes {
 
     fn reset(&mut self) {
         WebNes::reset(self);
+    }
+}
+
+/// `0x00RRGGBB` as a little-endian RGBA word (R, G, B, A in memory).
+const fn rgb_to_rgba(c: u32) -> u32 {
+    let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+    0xFF00_0000 | (b << 16) | (g << 8) | r
+}
+
+/// Game Boy joypad bits (`gb_core::buttons`: Right, Left, Up, Down, A,
+/// B, Select, Start from bit 0) for a [`pad`] mask; X, Y, L and R are
+/// dropped.
+pub fn gb_buttons(mask: u32) -> u8 {
+    use gb_core::buttons as gb;
+    [
+        (pad::RIGHT, gb::RIGHT),
+        (pad::LEFT, gb::LEFT),
+        (pad::UP, gb::UP),
+        (pad::DOWN, gb::DOWN),
+        (pad::A, gb::A),
+        (pad::B, gb::B),
+        (pad::SELECT, gb::SELECT),
+        (pad::START, gb::START),
+    ]
+    .iter()
+    .filter(|&&(bit, _)| mask & bit != 0)
+    .fold(0, |out, &(_, gb)| out | gb)
+}
+
+/// A Game Boy (DMG or CGB, from the cartridge header) plus the page's
+/// per-frame buffers. One joypad; DMG shades stay the core's green.
+pub struct WebGb {
+    gb: GameBoy,
+    rgba: Vec<u32>,
+    audio: Vec<f32>,
+}
+
+impl WebGb {
+    /// Parses a `.gb`/`.gbc` image and powers on (no boot ROM), with
+    /// sound off until [`Machine::set_sample_rate`].
+    pub fn load(rom: &[u8]) -> Result<Self, String> {
+        let mut gb = GameBoy::new(rom).map_err(|e| e.to_string())?;
+        gb.set_audio_sample_rate(0.0);
+        Ok(WebGb {
+            gb,
+            rgba: vec![0xFF00_0000; GameBoy::WIDTH * GameBoy::HEIGHT],
+            audio: Vec::new(),
+        })
+    }
+}
+
+impl Machine for WebGb {
+    fn frame_size(&self) -> (usize, usize) {
+        (GameBoy::WIDTH, GameBoy::HEIGHT)
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.gb.frame_rate()
+    }
+
+    fn buttons(&self) -> u32 {
+        pad::BASIC
+    }
+
+    fn run_frame(&mut self) -> Result<(), String> {
+        self.gb.run_frame().map_err(|e| e.to_string())?;
+        for (out, &rgb) in self.rgba.iter_mut().zip(self.gb.framebuffer()) {
+            *out = rgb_to_rgba(rgb);
+        }
+        self.audio.clear();
+        self.gb.take_audio(&mut self.audio);
+        Ok(())
+    }
+
+    fn rgba(&self) -> &[u32] {
+        &self.rgba
+    }
+
+    fn audio(&self) -> &[f32] {
+        &self.audio
+    }
+
+    fn set_sample_rate(&mut self, hz: f64) {
+        self.gb.set_audio_sample_rate(hz);
+    }
+
+    fn set_buttons(&mut self, port: usize, mask: u32) {
+        if port == 0 {
+            self.gb.set_buttons(gb_buttons(mask));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.gb.reset();
     }
 }
 
@@ -429,15 +522,57 @@ mod tests {
 
     #[test]
     fn unsupported_systems_say_so() {
-        for (id, name) in [
-            (SYSTEM_GB, "Game Boy"),
-            (SYSTEM_GBC, "Game Boy Color"),
-            (SYSTEM_SNES, "SNES"),
-        ] {
-            let err = load_machine(id, &[0; 64]).err().unwrap();
-            assert_eq!(err, format!("{name} games are not supported yet"));
-        }
+        let err = load_machine(SYSTEM_SNES, &[0; 64]).err().unwrap();
+        assert_eq!(err, "SNES games are not supported yet");
+        assert!(load_machine(SYSTEM_GB, &[0; 64]).is_err());
         assert!(load_machine(99, &[]).is_err());
+    }
+
+    /// 32 KiB ROM-only cartridge with a valid header whose entry point
+    /// loops forever (`JR -2`).
+    fn idle_gb_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]); // NOP; JP $0150
+        rom[0x150..0x152].copy_from_slice(&[0x18, 0xFE]); // JR -2
+        let checksum = rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        rom[0x14D] = checksum;
+        rom
+    }
+
+    #[test]
+    fn gb_machine_reports_its_shape() {
+        for id in [SYSTEM_GB, SYSTEM_GBC] {
+            let mut m = load_machine(id, &idle_gb_rom()).unwrap();
+            assert_eq!(m.frame_size(), (160, 144));
+            assert!((m.frame_rate() - 59.7275).abs() < 1e-3);
+            assert_eq!(m.buttons(), pad::BASIC);
+            m.set_sample_rate(48_000.0);
+            m.set_buttons(0, pad::START | pad::X);
+            for _ in 0..3 {
+                m.run_frame().unwrap();
+            }
+            assert_eq!(m.rgba().len(), 160 * 144);
+            assert!(m.rgba().iter().all(|&p| p >> 24 == 0xFF), "opaque pixels");
+            assert!(
+                (780..=830).contains(&m.audio().len()),
+                "{}",
+                m.audio().len()
+            );
+        }
+    }
+
+    #[test]
+    fn gb_buttons_and_rgba_conversion() {
+        use gb_core::buttons as gb;
+        assert_eq!(gb_buttons(pad::A | pad::LEFT), gb::A | gb::LEFT);
+        assert_eq!(gb_buttons(pad::X | pad::Y | pad::L | pad::R), 0);
+        assert_eq!(gb_buttons(0x0FFF), 0xFF);
+        assert_eq!(
+            rgb_to_rgba(0x123456).to_le_bytes(),
+            [0x12, 0x34, 0x56, 0xFF]
+        );
     }
 
     #[test]

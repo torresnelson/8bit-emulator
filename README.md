@@ -238,12 +238,13 @@ Supported cartridges (`nes_core::mapper::SUPPORTED_MAPPERS`):
 | 0 | NROM | 16K (mirrored) or 32K, 8K PRG RAM at `$6000-$7FFF` | 8K ROM or RAM | |
 | 2 | UxROM | 16K switchable at `$8000`, last bank fixed at `$C000` | 8K RAM (or ROM) | AND bus conflicts |
 | 3 | CNROM | 16K or 32K fixed | 8K banks switched by `$8000-$FFFF` writes | AND bus conflicts |
+| 7 | AxROM | 32K switchable at `$8000` | 8K RAM | single-screen select; bus conflicts only for NES 2.0 submapper 2 |
 
 Mirroring is horizontal, vertical or four-screen as set in the header.
 Bus conflicts (the written value ANDed with the ROM byte at the address)
 apply unless a NES 2.0 header sets submapper 1 (no conflicts). Any other
 mapper is rejected with a message such as `mapper 1 is not supported
-(supported: 0 NROM, 2 UxROM, 3 CNROM)`. Boards live in
+(supported: 0 NROM, 2 UxROM, 3 CNROM, 7 AxROM)`. Boards live in
 `crates/nes-core/src/mapper/`, one file each, behind the `Mapper` trait
 (CPU `$4020-$FFFF`, CHR, mirroring, IRQ line, PPU A12 notifications); a
 new board adds its file plus one arm in `mapper::create`. No game ROMs are

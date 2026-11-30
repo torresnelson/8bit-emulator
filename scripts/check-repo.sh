@@ -13,8 +13,11 @@ fail() {
 }
 
 # 1. ASCII-only tracked files (Cargo.lock is generated, skip binary files).
+# Symlinks are skipped: they point into vendored content (the ai.skillz
+# submodule under .ai/), which follows its own repository's rules.
 while IFS= read -r -d '' f; do
   case $f in Cargo.lock) continue ;; esac
+  [ -L "$f" ] && continue
   grep -Iq . "$f" 2>/dev/null || continue
   if grep -nP '[^\x00-\x7F]' "$f" >/dev/null; then
     grep -nP '[^\x00-\x7F]' "$f" | sed "s|^|$f:|" >&2

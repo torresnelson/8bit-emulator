@@ -1,0 +1,1 @@
+../../../.ai/ai.skillz/skills/commit-msg/SKILL.md

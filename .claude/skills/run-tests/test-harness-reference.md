@@ -39,13 +39,26 @@ workspace; there is no Python code or pytest here.
   `testdata/single-step/nes6502/` and `testdata/single-step/6502/`
   (SingleStepTests, about 1.1 GB each) feed
   `crates/mos6502/tests/single_step.rs`.
+- `testdata/65816/v1/` (SingleStepTests 65816, about 3.1 GB, fetched with
+  `git clone --depth 1 https://github.com/SingleStepTests/65816
+  testdata/65816`) feeds `crates/wdc65816/tests/single_step.rs`. CI does
+  not fetch it, so the runner skips there.
+- SM83 suites (README "SM83 CPU"), fetched by
+  `scripts/fetch-sm83-testdata.sh` (`sst`, `cpu_instrs`, or file stems
+  like `3e cb11`): `testdata/sm83/v1/` (SingleStepTests, about 160 MB)
+  feeds `crates/sm83/tests/single_step.rs`; `testdata/cpu_instrs/`
+  (Blargg's individual ROMs) feeds `crates/sm83/tests/cpu_instrs.rs`.
+  CI does not fetch them, so both runners skip there.
+- `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB; README
+  "SPC700 test suite") feeds `crates/spc700/tests/single_step.rs`. CI does
+  not fetch it, so the runner skips there.
 
 ## Commands
 
 | Purpose | Command |
 |---------|---------|
 | Full suite | `cargo test --workspace` |
-| One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`) |
+| One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`, `spc700`) |
 | Filter by name | `cargo test -p mos6502 <substring>` |
 | NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mmc3 m227 mapper a12` |
 | nestest golden log | `cargo test -p nes-core --test nestest -- --nocapture` |
@@ -55,6 +68,14 @@ workspace; there is no Python code or pytest here.
 | Klaus functional + decimal | `cargo test -p mos6502 --test klaus -- --nocapture` |
 | SingleStepTests | `cargo test -p mos6502 --test single_step -- --nocapture` |
 | SingleStepTests, some opcodes, all cases | `SST_OPCODE=6b,a9 SST_LIMIT=0 cargo test -p mos6502 --test single_step -- --nocapture` |
+| 65816 unit tests | `cargo test -p wdc65816 --lib` |
+| SingleStepTests 65816 | `cargo test -p wdc65816 --test single_step -- --nocapture` |
+| SingleStepTests 65816, some opcodes, all cases | `SST_OPCODE=54,a9.e SST_LIMIT=0 cargo test -p wdc65816 --test single_step -- --nocapture` |
+| SM83 suite data | `scripts/fetch-sm83-testdata.sh` (both; or `sst`, `cpu_instrs`, `3e cb11`) |
+| SM83 unit tests | `cargo test -p sm83 --lib` |
+| SM83 SingleStepTests | `cargo test -p sm83 --test single_step -- --nocapture` (`SST_OPCODE=3e,cb11`, `SST_LIMIT=n`, `SST_SM83_DIR`) |
+| Blargg cpu_instrs | `cargo test -p sm83 --test cpu_instrs -- --nocapture` |
+| SPC700 SingleStepTests | `cargo test -p spc700 --test single_step -- --nocapture` (filter: `SST_OPCODE=9e,cf`, `SST_LIMIT=<n>`) |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | NES input unit tests | `cargo test -p nes-frontend input::` |
@@ -67,6 +88,7 @@ workspace; there is no Python code or pytest here.
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |
+| SNES APU unit tests | `cargo test -p snes-apu` (DSP only: `cargo test -p snes-apu dsp::`) |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
 | Web site build | `bash scripts/build-web.sh` (-> `target/web`) |
 | Web end to end (Node + Chromium) | `bash scripts/web-check.sh <rom.nes> [out-dir]` (outside `scripts/dev`; screenshots in `target/web-check`) |
@@ -88,13 +110,18 @@ case weekly and when `crates/mos6502` changes.
 | `crates/chip8-core/**` | `cargo test -p chip8-core`, then the full suite |
 | `crates/chip8-frontend/**` | `cargo clippy -p chip8-frontend --all-targets -- -D warnings` |
 | `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest), then the full suite |
+| `crates/wdc65816/**` | `cargo test -p wdc65816` with the 65816 data present (`SST_LIMIT=0` for CPU semantics changes), then the full suite |
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
+| `crates/sm83/**` | `cargo test -p sm83` with the SM83 suite data present (`--nocapture` to see the counts), then the full suite |
+| `scripts/fetch-sm83-testdata.sh` | `bash scripts/fetch-sm83-testdata.sh 3e cb11 cpu_instrs`, then `cargo test -p sm83 -- --nocapture` |
+| `crates/spc700/**` | `cargo test -p spc700` with `testdata/spc700/v1` present (all 256,000 cases), then the full suite |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
 | `scripts/fetch-apu-testdata.sh` | `bash scripts/fetch-apu-testdata.sh`, then `cargo test -p nes-core --test apu_test -- --nocapture` |
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
+| `crates/snes-apu/**` | `cargo test -p snes-apu`, then the full suite |
 | `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
@@ -112,6 +139,22 @@ case weekly and when `crates/mos6502` changes.
   per file: about 7 s per variant on 4 cores; `SST_LIMIT=0`: 2,440,000
   cases per variant, about 5 s each on 12 cores). The `JAM` opcodes are
   skipped by design. Without data each prints `skipping ...` and passes.
+- `wdc65816`: 34 unit tests plus 1 test in `tests/single_step.rs`, all
+  passing. With the data present, SingleStepTests pass all 512 files
+  (5,080,400 cases with `SST_LIMIT=0`, about 2.5 s on 12 cores; default
+  1000 per file about 1.2 s), comparing registers, RAM and every bus
+  cycle. Without data it prints `skipping SingleStepTests 65816: ...`.
+- `sm83`: 37 unit tests plus 1 test in `tests/single_step.rs` and 1 in
+  `tests/cpu_instrs.rs`, all passing. With the data present:
+  SingleStepTests pass 498,000 / 498,000 cases in 498 files (about
+  0.2 s; `10` STOP and `76` HALT are skipped by design, the suite
+  models them as one-byte no-ops), and all 11 `cpu_instrs` ROMs print
+  `Passed` (about 0.9 s). Without data each prints `skipping ...` and
+  passes.
+- `spc700`: 36 unit tests plus 1 test in `tests/single_step.rs`, all
+  passing. With the data present it passes 256,000 / 256,000 cases (all
+  256 opcodes: registers, RAM, cycle count and every bus cycle) in about
+  0.5 s; without it, it prints `skipping SingleStepTests spc700: ...`.
 - `nes-core`: 155 unit tests (including the mapper tests, the A12/IRQ
   wiring checks with a probe mapper and 34 APU tests in
   `src/apu/tests.rs`) plus 2 integration tests in
@@ -137,6 +180,10 @@ case weekly and when `crates/mos6502` changes.
   with SMB3: about 2.2 ms per frame, about 799 samples per frame at
   48 kHz, then five viewport screenshots with the title screen and
   the canvas at about 89% of the height on landscape phones.
+- `snes-apu`: 45 unit tests (31 S-DSP tests in `src/dsp/tests.rs`, 14
+  memory map, timer, port and audio output tests in `src/tests.rs`), all
+  passing in well under a second; no reference suite yet (SPC files and
+  SPC700 suites need the CPU).
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

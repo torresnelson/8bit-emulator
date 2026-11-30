@@ -29,6 +29,10 @@ crates/
     src/lib.rs             registers, Bus trait, addressing, execution
     src/opcodes.rs         opcode decoder (mnemonic, mode, base cycles)
     src/tests.rs           per-instruction-group unit tests
+  wdc65816/                WDC 65C816 CPU (SNES 5A22): no_std, no dependencies
+    src/lib.rs             registers, Bus trait (24-bit, idle cycles), interrupts
+    src/exec.rs            addressing modes, decoder and execution
+    tests/single_step.rs   SingleStepTests 65816 runner
   nes-core/                NES: no_std + alloc, depends on mos6502
     src/lib.rs             Nes, CPU memory map (NesBus), errors
     src/cartridge.rs       iNES / NES 2.0 header, Cartridge (memory + mapper)
@@ -39,6 +43,10 @@ crates/
     tests/nestest.rs       nestest golden-log runner
     tests/render.rs        headless nestest menu rendering (frame hashes)
   nes-web/                 nes-core as a wasm32 C ABI for the browser page
+  spc700/                  Sony SPC700 CPU (SNES sound CPU): no_std, no dependencies
+    src/lib.rs             registers, Bus trait (read/write/idle), all 256 opcodes
+    src/opcodes.rs         opcode mnemonics
+    tests/single_step.rs   SingleStepTests spc700 runner
 web/                       browser frontend (HTML, CSS, JS, audio worklet)
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
@@ -46,6 +54,10 @@ web/                       browser frontend (HTML, CSS, JS, audio worklet)
     examples/screenshot.rs render N frames headlessly to a PPM image
   nes-frontend/            `nes` binary: window, keyboard + gamepads (src/input.rs), pacing (minifb),
                            audio output (cpal, src/audio.rs)
+  snes-apu/                SNES audio unit minus the SPC700: no_std + alloc
+    src/lib.rs             Apu: ARAM, $F0-$FF registers, timers, ports, IPL ROM
+    src/dsp.rs             S-DSP: BRR, Gaussian, ADSR/GAIN, noise, echo + FIR
+    src/resample.rs        32 kHz -> host rate linear resampler (f32)
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -522,9 +534,101 @@ What the suites changed in `mos6502`:
   "AND with high byte + 1, corrupt the high byte on page cross" model, as
   SingleStepTests do; real chips vary on these.
 
+## 65816 test suite
+
+The `wdc65816` crate (the SNES CPU core) is checked against Tom Harte's
+[SingleStepTests/65816](https://github.com/SingleStepTests/65816): one
+file per opcode and mode (`v1/<op>.n.json`, `v1/<op>.e.json`), 10000
+cases each (200 for `MVN`/`MVP`), about 3.1 GB. Not committed; fetch it
+into the shared `testdata/` folder:
+
+```sh
+git clone --depth 1 https://github.com/SingleStepTests/65816 testdata/65816
+cargo test -p wdc65816 --test single_step -- --nocapture
+SST_OPCODE=54,a9.e SST_LIMIT=0 cargo test -p wdc65816 --test single_step -- --nocapture
+```
+
+All 5,080,400 cases pass: registers, RAM and every bus cycle (address,
+value and read/write for memory cycles, address for internal cycles;
+the trailing address-less cycle after `WAI`/`STP` is not counted).
+`MVN`/`MVP` cases step until `PC` leaves the instruction. Environment
+variables: `SST65816_DIR` (data folder, default `testdata/65816/v1`),
+`SST_OPCODE` (hex opcodes, optional `.n`/`.e` suffix) and `SST_LIMIT`
+(cases per file, default 1000, `0` for all). Interrupts, `WAI` wake-up
+and `STP` are not in the suite; unit tests cover them.
+
+## SM83 CPU
+
+`crates/sm83` is the Sharp SM83 core of the Game Boy and Game Boy Color
+(`no_std`, no dependencies): all 245 base and 256 `CB` opcodes with
+M-cycle timing (one `Bus::tick` per M-cycle, then the access), `EI`
+delay, `HALT` and the HALT bug, `STOP` with a CGB speed-switch hook,
+interrupt dispatch through `Bus::pending_interrupts` and post-boot
+register states (`Cpu::post_boot_dmg`, `post_boot_cgb`,
+`post_boot_cgb_dmg_mode`). The crate docs describe the bus contract.
+
+```sh
+scripts/fetch-sm83-testdata.sh            # SingleStepTests sm83 (~160 MB) + cpu_instrs
+cargo test -p sm83 --test single_step -- --nocapture
+SST_OPCODE=3e,cb11 cargo test -p sm83 --test single_step -- --nocapture
+cargo test -p sm83 --test cpu_instrs -- --nocapture
+```
+
+| Suite | Source | Runner | Result |
+|-------|--------|--------|--------|
+| SingleStepTests `sm83/v1` | [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) | `crates/sm83/tests/single_step.rs` | 498,000 / 498,000 cases (registers, RAM, M-cycles, per-cycle bus accesses); `STOP` and `HALT` skipped (the suite models them as 1-byte no-ops) |
+| Blargg `cpu_instrs` | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) `cpu_instrs/individual/` | `crates/sm83/tests/cpu_instrs.rs` | 11 / 11 ROMs print `Passed` (minimal bus: flat RAM, timer, serial capture, `LY = 144`) |
+
+## SPC700 test suite
+
+`spc700` is checked against Tom Harte's
+[SingleStepTests/spc700](https://github.com/SingleStepTests/spc700) (MIT,
+`v1/`, 256 files of 1000 cases, about 80 MB unpacked). Fetch it into the
+gitignored `testdata/spc700/` (shared across worktrees by `scripts/dev`):
+
+```sh
+mkdir -p testdata/spc700
+curl -L https://codeload.github.com/SingleStepTests/spc700/tar.gz/refs/heads/main \
+  | tar xz -C testdata/spc700 --strip-components=1
+cargo test -p spc700 --test single_step -- --nocapture
+SST_OPCODE=9e,cf cargo test -p spc700 --test single_step -- --nocapture
+```
+
+Each case runs one `Cpu::step` and compares the registers, the listed RAM,
+the cycle count and every bus cycle (reads and writes with address and
+value, `wait` cycles against `Bus::idle`). `SLEEP`/`STOP` cases record
+7 cycles of the halted loop, so the runner keeps stepping until it has
+run as many. Result: 256,000 / 256,000 cases (all 256 opcodes), about
+0.5 s. Without the data the runner prints `skipping ...` and passes.
+
+## SNES audio unit (snes-apu)
+
+`snes-apu` is everything in the SNES sound module except the SPC700 CPU
+(which lives in its own crate and drives this one through a bus adapter):
+
+- `Apu::read`, `Apu::write` and `Apu::tick(spc_cycles)`: the S-SMP memory
+  map (64K ARAM, the `$F0-$FF` registers, the 64-byte IPL boot ROM at
+  `$FFC0` while CONTROL bit 7 is set) and its clocks at 1.024 MHz: timers
+  0/1 at 8 kHz, timer 2 at 64 kHz, one DSP sample every 32 clocks.
+- `Apu::cpu_read_port` / `Apu::cpu_write_port`: the S-CPU side of the four
+  `$2140-$2143` ports (two separate latches per port).
+- `Apu::take_samples` (interleaved stereo `f32`) or `take_samples_mono`
+  at `set_sample_rate` (default 44.1 kHz), like `nes-core`'s APU; the raw
+  32 kHz `i16` output is available with `set_raw_capture`.
+
+The S-DSP runs a whole sample at a time (all voices, then echo), with
+the hardware arithmetic of the per-clock pipeline (BRR filters and wrap,
+Gaussian table, rate counter, KON/KOFF every other sample, echo FIR and
+feedback) but not its exact per-clock register timing. SPC music files
+and the `spc700` test suites need the CPU and are wired in with it.
+
+Tests: `cargo test -p snes-apu` (BRR blocks, Gaussian table, envelope
+timings, echo addressing and FIR tap order, timers, IPL mapping, ports,
+resampling).
+
 ## Dependencies
 
-`chip8-core` and `mos6502` have no dependencies; `nes-core` depends only on
+`chip8-core`, `mos6502`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
 `mos6502`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a

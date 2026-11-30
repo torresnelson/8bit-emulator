@@ -8,13 +8,14 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Grid cells (see style.css): LOAD ROM and FULLSCREEN on top, d-pad
+       left, screen middle, B/A right, SELECT and START at the bottom. -->
   <main class="console" id="console">
-    <header class="top">
-      <label class="cart-slot" title="Load a .nes ROM from this device">
-        <input type="file" id="rom-input" accept=".nes,application/octet-stream">
-        <span class="cart-label">LOAD ROM</span>
-      </label>
-    </header>
+    <label class="cart-slot" title="Load a .nes ROM from this device">
+      <input type="file" id="rom-input" accept=".nes,application/octet-stream">
+      <span class="cart-label">LOAD ROM</span>
+    </label>
+    <button class="fs-btn" id="fullscreen" type="button" title="Toggle fullscreen" hidden><span>FULLSCREEN</span></button>
 
     <section class="left">
       <div class="dpad" id="dpad" role="group" aria-label="Directional pad">
@@ -46,11 +47,9 @@
       </div>
     </section>
 
-    <footer class="bottom">
-      <button class="btn pill" data-button="SELECT" aria-label="Select"><span>SELECT</span></button>
-      <button class="btn pill" data-button="START" aria-label="Start"><span>START</span></button>
-      <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-    </footer>
+    <button class="btn pill select" data-button="SELECT" aria-label="Select"><span>SELECT</span></button>
+    <button class="btn pill start" data-button="START" aria-label="Start"><span>START</span></button>
+    <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   </main>
   <p class="hint">Keys: arrows, X = A, Z = B, Enter = Start, Shift = Select. Gamepads work too. Drop a .nes file anywhere.</p>
   <script type="module" src="main.js"></script>

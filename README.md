@@ -242,7 +242,9 @@ prints one warning and runs silently.
 bindings generator), and `web/` is a landscape handheld-style page around
 it: `LOAD ROM` on top opens a `.nes` file from the device (or drop one on
 the page), the d-pad is on the left, B and A on the right, Select and Start
-at the bottom. It takes touch, the keyboard (player 1 keys below) and
+at the bottom, around a screen as tall as the viewport allows (portrait
+puts the controls below it). `FULLSCREEN` hides the browser bars where
+the browser supports it. It takes touch, the keyboard (player 1 keys below) and
 gamepads, and plays sound through an `AudioWorklet`. ROMs never leave the
 browser. `?rom=<url>` loads a ROM from a URL (same origin or CORS).
 

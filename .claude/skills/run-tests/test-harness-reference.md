@@ -45,6 +45,11 @@ workspace; there is no Python code or pytest here.
   feeds `crates/sm83/tests/single_step.rs`; `testdata/cpu_instrs/`
   (Blargg's individual ROMs) feeds `crates/sm83/tests/cpu_instrs.rs`.
   CI does not fetch them, so both runners skip there.
+- Game Boy ROMs (README "Game Boy test ROMs"), fetched by
+  `scripts/fetch-gb-testdata.sh` (`blargg`, `mooneye`, `acid2`):
+  `testdata/gb-blargg/`, `testdata/mooneye/` and `testdata/acid2/` feed
+  `crates/gb-core/tests/{blargg,mooneye,acid2,system}.rs` (blargg also
+  runs `testdata/cpu_instrs/`). CI does not fetch them, so they skip.
 - `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB; README
   "SPC700 test suite") feeds `crates/spc700/tests/single_step.rs`. CI does
   not fetch it, so the runner skips there.
@@ -68,6 +73,10 @@ workspace; there is no Python code or pytest here.
 | SM83 unit tests | `cargo test -p sm83 --lib` |
 | SM83 SingleStepTests | `cargo test -p sm83 --test single_step -- --nocapture` (`SST_OPCODE=3e,cb11`, `SST_LIMIT=n`, `SST_SM83_DIR`) |
 | Blargg cpu_instrs | `cargo test -p sm83 --test cpu_instrs -- --nocapture` |
+| GB test data | `scripts/fetch-gb-testdata.sh` (or `blargg`, `mooneye`, `acid2`) |
+| GB system + ROM suites | `cargo test -p gb-core -- --nocapture` |
+| Mooneye full list | `MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture` (`MOONEYE_FILTER=timer/`) |
+| GB screenshot (PNG) | `cargo run --release -p gb-core --example screenshot -- <rom.gb> <frames> <out.png> [grey]` |
 | SPC700 SingleStepTests | `cargo test -p spc700 --test single_step -- --nocapture` (filter: `SST_OPCODE=9e,cf`, `SST_LIMIT=<n>`) |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
@@ -105,6 +114,7 @@ case weekly and when `crates/mos6502` changes.
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
 | `crates/sm83/**` | `cargo test -p sm83` with the SM83 suite data present (`--nocapture` to see the counts), then the full suite |
 | `scripts/fetch-sm83-testdata.sh` | `bash scripts/fetch-sm83-testdata.sh 3e cb11 cpu_instrs`, then `cargo test -p sm83 -- --nocapture` |
+| `crates/gb-core/**`, `scripts/fetch-gb-testdata.sh` | `cargo test -p gb-core -- --nocapture` with the GB data present, then the full suite |
 | `crates/spc700/**` | `cargo test -p spc700` with `testdata/spc700/v1` present (all 256,000 cases), then the full suite |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
@@ -136,6 +146,13 @@ case weekly and when `crates/mos6502` changes.
   models them as one-byte no-ops), and all 11 `cpu_instrs` ROMs print
   `Passed` (about 0.9 s). Without data each prints `skipping ...` and
   passes.
+- `gb-core`: 58 unit tests plus `tests/system.rs` (10), `blargg.rs` (2),
+  `mooneye.rs` (1) and `acid2.rs` (2), all passing. With the data
+  present: Blargg `cpu_instrs`, `instr_timing`, `mem_timing`,
+  `mem_timing-2` and the 11 individual `cpu_instrs` pass (about 2 s);
+  Mooneye passes the 50 tests in `EXPECTED_PASS` (25 known failures
+  listed in the runner); both acid2 images match pixel for pixel; the
+  smoke run plays 132 ROMs for 60 frames each without a CPU error.
 - `spc700`: 36 unit tests plus 1 test in `tests/single_step.rs`, all
   passing. With the data present it passes 256,000 / 256,000 cases (all
   256 opcodes: registers, RAM, cycle count and every bus cycle) in about

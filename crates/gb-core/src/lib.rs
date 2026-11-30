@@ -12,6 +12,9 @@
 //! `STOP`. Sound registers are stored with their read masks only
 //! ([`ApuRegs`]); no sound is produced yet.
 //!
+//! [`GameBoy`] wires the [`sm83`] CPU to the bus: load a ROM, run frames,
+//! read the frame buffer, press buttons.
+//!
 //! Model: [`Model::for_cartridge`] picks CGB for CGB-aware cartridges.
 //! DMG-only cartridges on a CGB run in plain DMG mode (the CGB boot ROM's
 //! compatibility palettes are not emulated).
@@ -27,6 +30,7 @@ mod joypad;
 pub mod mbc;
 mod ppu;
 mod serial;
+mod system;
 mod timer;
 
 #[cfg(test)]
@@ -50,6 +54,9 @@ pub use ppu::{
     stat,
 };
 pub use serial::Serial;
+/// The CPU crate, re-exported for frontends and debuggers.
+pub use sm83;
+pub use system::{FRAME_RATE, GameBoy};
 pub use timer::Timer;
 
 /// CPU clock in Hz at normal speed (dots per second).
@@ -110,6 +117,8 @@ pub enum Error {
     NoBatteryRam,
     /// A save file does not match the cartridge RAM size.
     SaveSize { expected: usize, actual: usize },
+    /// The CPU hit an unused opcode (real hardware locks up).
+    Cpu(sm83::Error),
 }
 
 impl fmt::Display for Error {
@@ -127,6 +136,7 @@ impl fmt::Display for Error {
             Error::SaveSize { expected, actual } => {
                 write!(f, "save is {actual} bytes, cartridge RAM is {expected}")
             }
+            Error::Cpu(e) => write!(f, "CPU stopped: {e}"),
         }
     }
 }

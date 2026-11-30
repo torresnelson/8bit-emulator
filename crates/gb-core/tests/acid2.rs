@@ -20,10 +20,10 @@ const FRAMES: u32 = 60;
 fn check(rom: &str, reference: &str, grey: bool) {
     let dir = common::testdata("acid2");
     let (Ok(data), Ok(png)) = (fs::read(dir.join(rom)), fs::read(dir.join(reference))) else {
-        eprintln!(
+        common::skip(&format!(
             "skipping {rom}: missing in {} (run scripts/fetch-gb-testdata.sh acid2)",
             dir.display()
-        );
+        ));
         return;
     };
     let (w, h, expected) = common::decode_png(&png).expect("reference PNG");

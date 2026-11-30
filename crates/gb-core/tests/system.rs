@@ -236,7 +236,7 @@ fn smoke_all_test_roms() {
         roms.extend(common::roms_in(&common::testdata(dir)));
     }
     if roms.is_empty() {
-        eprintln!("skipping smoke run: no ROMs (run scripts/fetch-gb-testdata.sh)");
+        common::skip("skipping smoke run: no ROMs (run scripts/fetch-gb-testdata.sh)");
         return;
     }
     let mut failures = Vec::new();

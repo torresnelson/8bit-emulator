@@ -62,6 +62,18 @@ fn format(r: &Registers) -> String {
     )
 }
 
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
+}
+
 #[test]
 fn parse_line_reads_register_columns() {
     let line = "C72E  E8        INX                             \
@@ -88,11 +100,11 @@ fn nestest_matches_golden_log() {
     let dir = data_dir();
     let (rom_path, log_path) = (dir.join("nestest.nes"), dir.join("nestest.log"));
     let (Ok(rom), Ok(log)) = (fs::read(&rom_path), fs::read_to_string(&log_path)) else {
-        eprintln!(
+        skip(&format!(
             "skipping nestest: {} or {} not found (see README to download)",
             rom_path.display(),
             log_path.display()
-        );
+        ));
         return;
     };
 

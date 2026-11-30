@@ -132,10 +132,10 @@ fn mooneye_acceptance() {
     let root = common::testdata("mooneye/acceptance");
     let roms: Vec<PathBuf> = common::roms_in(&root);
     if roms.is_empty() {
-        eprintln!(
+        common::skip(&format!(
             "skipping mooneye: no ROMs in {} (run scripts/fetch-gb-testdata.sh mooneye)",
             root.display()
-        );
+        ));
         return;
     }
     let all = env::var_os("MOONEYE_ALL").is_some();

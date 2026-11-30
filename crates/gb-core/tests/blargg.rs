@@ -65,10 +65,10 @@ fn blargg_combined_roms() {
     let dir = common::testdata("gb-blargg");
     let roms = common::roms_in(&dir);
     if roms.is_empty() {
-        eprintln!(
+        common::skip(&format!(
             "skipping blargg: no ROMs in {} (run scripts/fetch-gb-testdata.sh blargg)",
             dir.display()
-        );
+        ));
         return;
     }
     run_all("blargg", &roms);
@@ -79,10 +79,10 @@ fn blargg_cpu_instrs_individual() {
     let dir = common::testdata("cpu_instrs");
     let roms = common::roms_in(&dir);
     if roms.is_empty() {
-        eprintln!(
+        common::skip(&format!(
             "skipping cpu_instrs: no ROMs in {} (run scripts/fetch-sm83-testdata.sh cpu_instrs)",
             dir.display()
-        );
+        ));
         return;
     }
     run_all("cpu_instrs", &roms);

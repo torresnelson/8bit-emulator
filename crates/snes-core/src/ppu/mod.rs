@@ -10,14 +10,13 @@
 //! of that line's HBlank, before HDMA updates the registers for the next
 //! line. Line `V` lands in frame buffer row `V - 1`.
 //!
-//! This first slice stores every register and memory; the scanline
-//! renderer arrives in a follow-up change (lines show the backdrop).
-//!
 //! Output: a 256x239 frame buffer of `0x00RRGGBB` words (the same
 //! convention as `nes_core::NES_PALETTE` and `minifb`); only the first
 //! [`Ppu::frame_height`] rows (224 or 239) are drawn. Hi-res modes 5 and
 //! 6 (and pseudo hi-res) are rendered at 512 pixels and averaged down to
 //! 256 pixel pairs.
+
+mod render;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -119,6 +118,7 @@ pub struct Ppu {
     frame: Vec<u32>,
     frame_ready: bool,
     frame_count: u64,
+    pub(crate) lines: render::LineBuffers,
 }
 
 impl Default for Ppu {
@@ -182,6 +182,7 @@ impl Ppu {
             frame: vec![0; SCREEN_WIDTH * SCREEN_HEIGHT_OVERSCAN],
             frame_ready: false,
             frame_count: 0,
+            lines: render::LineBuffers::new(),
         }
     }
 
@@ -520,15 +521,7 @@ impl Ppu {
         if row >= SCREEN_HEIGHT_OVERSCAN {
             return;
         }
-        // The scanline renderer lands in a follow-up change; until then
-        // a line shows the backdrop color (black under forced blank).
-        let color = if self.force_blank() {
-            0
-        } else {
-            self.apply_brightness(bgr555_to_rgb(self.cgram[0]))
-        };
-        let out = row * SCREEN_WIDTH;
-        self.frame[out..out + SCREEN_WIDTH].fill(color);
+        self.render_scanline(v, row);
     }
 
     /// Scales a `0x00RRGGBB` color by the `INIDISP` brightness (0-15).

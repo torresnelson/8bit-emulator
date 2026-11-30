@@ -57,10 +57,12 @@ for (let i = 0; i < frames; i++) {
   samples += w.nes_audio_len();
 }
 const ms = performance.now() - t0;
-// The height can change while running (SNES overscan): read it again.
-const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), width * w.nes_frame_height() * 4);
+// The size can change while running (SNES overscan, hi-res, interlace):
+// read it again.
+const [lastW, lastH] = [w.nes_frame_width(), w.nes_frame_height()];
+const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), lastW * lastH * 4);
 const colors = new Set();
 for (let i = 0; i < px.length; i += 4) colors.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
 console.log(`frames=${frames} ${(ms / frames).toFixed(2)} ms/frame (${(16.64 / (ms / frames)).toFixed(1)}x real time)`);
 console.log(`audio samples=${samples} (about ${Math.round(48000 / 60.1)} per frame expected)`);
-console.log(`last frame: ${colors.size} colors, sha256 ${createHash('sha256').update(px).digest('hex').slice(0, 16)}`);
+console.log(`last frame: ${lastW}x${lastH} shown as ${w.nes_display_width()}x${w.nes_display_height()}, ${colors.size} colors, sha256 ${createHash('sha256').update(px).digest('hex').slice(0, 16)}`);

@@ -43,9 +43,11 @@ let last = 0;
 let framePeriod = 1000 / (39375000 / 655171);
 let fourButtons = false;
 
-// Sizes the canvas and the screen aspect (style.css --ar-w / --ar-h) to
-// the machine's current picture; the SNES can switch between 224 and 239
-// lines, so draw() calls this whenever the size changes.
+// Sizes the canvas to the machine's current picture and the screen aspect
+// (style.css --ar-w / --ar-h) to its display size: the SNES can switch
+// between 224 and 239 lines, to 512-wide hi-res and to 448 or 478
+// interlaced lines, so draw() calls this whenever the size changes. The
+// canvas keeps every pixel; a hi-res frame is squeezed to the base aspect.
 function fitCanvas() {
   const width = wasm.nes_frame_width();
   const height = wasm.nes_frame_height();
@@ -53,8 +55,8 @@ function fitCanvas() {
   canvas.width = width;
   canvas.height = height;
   image = ctx.createImageData(width, height);
-  document.documentElement.style.setProperty('--ar-w', width);
-  document.documentElement.style.setProperty('--ar-h', height);
+  document.documentElement.style.setProperty('--ar-w', wasm.nes_display_width());
+  document.documentElement.style.setProperty('--ar-h', wasm.nes_display_height());
 }
 
 // Applies the loaded machine: picture size, frame rate, and X/Y and L/R

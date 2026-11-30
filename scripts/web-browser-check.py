@@ -109,6 +109,9 @@ class RomRun(NamedTuple):
     height: int
     # EXTRA_CONTROLS the machine shows.
     extras: tuple[str, ...]
+    # Shown size that sets the canvas aspect when it differs from the
+    # pixels (SNES hi-res 512 wide, interlace 448 lines).
+    display: tuple[int, int] | None = None
 
 
 SNES_EXTRAS = ('X', 'Y', 'L', 'R')
@@ -124,6 +127,14 @@ ROM_RUNS: dict[str, RomRun] = {
     'snes-mode7-perspective': RomRun(
         'testdata/snes-peterlemon/PPU/Mode7/Perspective/Perspective.sfc',
         'desktop', 256, 224, SNES_EXTRAS),
+    # Hi-res and interlaced frames keep every pixel at the 256:224 aspect.
+    'snes-hires-pseudo': RomRun(
+        'testdata/snes-peterlemon/PPU/HDMA/HiColor64PerTileRowPseudoHiRes/'
+        'HiColor64PerTileRowPseudoHiRes.sfc',
+        'desktop', 512, 224, SNES_EXTRAS, (256, 224)),
+    'snes-interlace-moogle': RomRun(
+        'testdata/snes-peterlemon/PPU/Interlace/InterlaceMoogle/InterlaceMoogle.sfc',
+        'phone', 512, 448, SNES_EXTRAS, (256, 224)),
 }
 
 
@@ -416,7 +427,8 @@ def check_rom_run(page: Page, run: RomRun, url: str, rom: Path, shot: Path) -> l
     if size != [run.width, run.height]:
         problems.append(f'canvas is {size[0]}x{size[1]} pixels, want {run.width}x{run.height}')
     extras = {name: EXTRA_CONTROLS[name] for name in run.extras}
-    ratio, layout = check_layout(page, VIEWPORTS[run.viewport], (run.width, run.height), extras)
+    picture = run.display or (run.width, run.height)
+    ratio, layout = check_layout(page, VIEWPORTS[run.viewport], picture, extras)
     problems += layout
     print(f'  canvas height {ratio:.1%} of the viewport')
     for name, selector in {'A': '.btn.a', **extras}.items():

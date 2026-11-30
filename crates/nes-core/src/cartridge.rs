@@ -2,6 +2,7 @@
 //!
 //! Reference: NESdev wiki, "INES", "NES 2.0" and "NROM".
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::Error;
@@ -14,6 +15,10 @@ pub const TRAINER_SIZE: usize = 512;
 pub const PRG_UNIT: usize = 16 * 1024;
 /// CHR ROM size unit (byte 5).
 pub const CHR_UNIT: usize = 8 * 1024;
+/// CHR RAM provided when the header declares no CHR ROM.
+pub const CHR_RAM_SIZE: usize = 8 * 1024;
+/// PRG RAM mapped at `$6000-$7FFF`.
+pub const PRG_RAM_SIZE: usize = 8 * 1024;
 
 const MAGIC: &[u8; 4] = b"NES\x1A";
 
@@ -118,11 +123,21 @@ impl Header {
 }
 
 /// Cartridge contents. Only mapper 0 (NROM) is supported for now.
+///
+/// NROM boards have no registers. Besides the ROMs this models 8K of PRG
+/// RAM at `$6000-$7FFF` (only Family Basic has it on real NROM boards,
+/// but emulators commonly provide it) and 8K of CHR RAM when the header
+/// declares no CHR ROM.
 #[derive(Debug, Clone)]
 pub struct Cartridge {
     pub header: Header,
     pub prg_rom: Vec<u8>,
+    /// CHR ROM as stored in the file; empty for CHR RAM boards.
     pub chr_rom: Vec<u8>,
+    /// CHR RAM (8K) when `chr_rom` is empty, otherwise empty.
+    pub chr_ram: Vec<u8>,
+    /// PRG RAM at `$6000-$7FFF`.
+    pub prg_ram: Vec<u8>,
 }
 
 impl Cartridge {
@@ -149,20 +164,64 @@ impl Cartridge {
         }
         let prg_start = HEADER_SIZE + if header.trainer { TRAINER_SIZE } else { 0 };
         let chr_start = prg_start + header.prg_rom_size;
+        let chr_ram = if header.chr_rom_size == 0 {
+            vec![0; CHR_RAM_SIZE]
+        } else {
+            Vec::new()
+        };
         Ok(Cartridge {
             header,
             prg_rom: data[prg_start..chr_start].to_vec(),
             chr_rom: data[chr_start..chr_start + header.chr_rom_size].to_vec(),
+            chr_ram,
+            prg_ram: vec![0; PRG_RAM_SIZE],
         })
     }
 
-    /// CPU read in `$8000-$FFFF`. A 16K NROM-128 image is mirrored at
-    /// `$C000`. Other addresses return `None` (open bus).
+    /// Nametable mirroring wired by the board.
+    pub fn mirroring(&self) -> Mirroring {
+        self.header.mirroring
+    }
+
+    /// CPU read: PRG RAM in `$6000-$7FFF`, PRG ROM in `$8000-$FFFF` (a 16K
+    /// NROM-128 image is mirrored at `$C000`). Other addresses return
+    /// `None` (open bus).
     pub fn cpu_read(&self, addr: u16) -> Option<u8> {
-        if addr < 0x8000 || self.prg_rom.is_empty() {
-            return None;
+        match addr {
+            0x6000..=0x7FFF => Some(self.prg_ram[usize::from(addr - 0x6000) % PRG_RAM_SIZE]),
+            0x8000..=0xFFFF if !self.prg_rom.is_empty() => {
+                let offset = usize::from(addr - 0x8000) % self.prg_rom.len();
+                Some(self.prg_rom[offset])
+            }
+            _ => None,
         }
-        let offset = usize::from(addr - 0x8000) % self.prg_rom.len();
-        Some(self.prg_rom[offset])
+    }
+
+    /// CPU write: only PRG RAM is writable; NROM ignores writes to ROM.
+    pub fn cpu_write(&mut self, addr: u16, value: u8) {
+        if let 0x6000..=0x7FFF = addr {
+            self.prg_ram[usize::from(addr - 0x6000) % PRG_RAM_SIZE] = value;
+        }
+    }
+
+    /// PPU read in the pattern tables, `$0000-$1FFF`.
+    pub fn chr_read(&self, addr: u16) -> u8 {
+        let chr = if self.chr_rom.is_empty() {
+            &self.chr_ram
+        } else {
+            &self.chr_rom
+        };
+        if chr.is_empty() {
+            return 0;
+        }
+        chr[usize::from(addr & 0x1FFF) % chr.len()]
+    }
+
+    /// PPU write in the pattern tables. Only CHR RAM is writable.
+    pub fn chr_write(&mut self, addr: u16, value: u8) {
+        if self.chr_rom.is_empty() && !self.chr_ram.is_empty() {
+            let len = self.chr_ram.len();
+            self.chr_ram[usize::from(addr & 0x1FFF) % len] = value;
+        }
     }
 }

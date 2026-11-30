@@ -202,20 +202,40 @@ fn ram_is_mirrored_to_1fff() {
 }
 
 #[test]
-fn ppu_and_apu_registers_are_stubbed() {
+fn apu_registers_are_stubbed() {
     let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
     // Writes are ignored and do not reach RAM or ROM.
-    nes.bus.write(0x2000, 0x80);
-    nes.bus.write(0x4014, 0x02);
+    nes.bus.write(0x4000, 0x80);
+    nes.bus.write(0x4015, 0x0F);
     nes.bus.write(0x8000, 0x99);
     assert_eq!(nes.bus.ram, [0; RAM_SIZE]);
     assert_eq!(nes.bus.peek(0x8000), 1);
     // Reads return open bus: the last value on the data bus.
     nes.bus.write(0x0000, 0x3C);
-    assert_eq!(nes.bus.read(0x2002), 0x3C);
-    assert_eq!(nes.bus.read(0x3FFF), 0x3C);
-    assert_eq!(nes.bus.read(0x4016), 0x3C);
-    assert_eq!(nes.bus.read(0x6000), 0x3C);
+    assert_eq!(nes.bus.read(0x4015), 0x3C);
+    assert_eq!(nes.bus.read(0x4020), 0x3C);
+    assert_eq!(nes.bus.read(0x5FFF), 0x3C);
+}
+
+#[test]
+fn prg_ram_is_mapped_at_6000() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
+    nes.bus.write(0x6000, 0x11);
+    nes.bus.write(0x7FFF, 0x22);
+    assert_eq!(nes.bus.read(0x6000), 0x11);
+    assert_eq!(nes.bus.read(0x7FFF), 0x22);
+    assert_eq!(nes.bus.cartridge.prg_ram.len(), PRG_RAM_SIZE);
+}
+
+#[test]
+fn ppu_registers_are_mirrored_to_3fff() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
+    // $3FF6 = PPUADDR, $2017 = PPUDATA.
+    nes.bus.write(0x3FF6, 0x3F);
+    nes.bus.write(0x3FF6, 0x01);
+    nes.bus.write(0x2017, 0x2A);
+    assert_eq!(nes.bus.ppu.vram_read(0x3F01, &nes.bus.cartridge), 0x2A);
+    assert_eq!(nes.bus.ppu.vram_addr(), 0x3F02);
 }
 
 #[test]
@@ -243,4 +263,778 @@ fn decimal_flag_is_ignored() {
         nes.step().unwrap();
     }
     assert_eq!(nes.cpu.a, 0x3C);
+}
+
+// ---- Cartridge CHR ----
+
+#[test]
+fn chr_ram_when_header_has_no_chr_rom() {
+    let mut cart = Cartridge::from_ines(&ines(1, 0, 0, 0)).unwrap();
+    assert!(cart.chr_rom.is_empty());
+    assert_eq!(cart.chr_ram.len(), CHR_RAM_SIZE);
+    cart.chr_write(0x1234, 0x5A);
+    assert_eq!(cart.chr_read(0x1234), 0x5A);
+}
+
+#[test]
+fn chr_rom_ignores_writes() {
+    let mut cart = Cartridge::from_ines(&ines(1, 1, 0, 0)).unwrap();
+    assert!(cart.chr_ram.is_empty());
+    cart.chr_write(0x0010, 0x00);
+    assert_eq!(cart.chr_read(0x0010), 0xCC);
+}
+
+// ---- PPU registers ----
+
+/// A PPU plus a CHR RAM cartridge with the given `flags6` (bit 0 set =>
+/// vertical mirroring).
+fn ppu_with(flags6: u8) -> (Ppu, Cartridge) {
+    (
+        Ppu::new(),
+        Cartridge::from_ines(&ines(1, 0, flags6, 0)).unwrap(),
+    )
+}
+
+fn set_addr(ppu: &mut Ppu, cart: &mut Cartridge, addr: u16) {
+    ppu.write_register(6, (addr >> 8) as u8, cart);
+    ppu.write_register(6, addr as u8, cart);
+}
+
+/// Ticks until the PPU is about to process `dot` of `scanline`. Returns
+/// immediately when it already is.
+fn tick_until(ppu: &mut Ppu, cart: &Cartridge, scanline: u16, dot: u16) {
+    for _ in 0..2 * 341 * 262 {
+        if ppu.scanline() == scanline && ppu.dot() == dot {
+            return;
+        }
+        ppu.tick(cart);
+    }
+    panic!("PPU never reached scanline {scanline} dot {dot}");
+}
+
+#[test]
+fn status_read_clears_vblank_and_write_toggle() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    tick_until(&mut ppu, &cart, 241, 2);
+    ppu.write_register(5, 0x10, &mut cart);
+    assert!(ppu.write_toggle());
+    let value = ppu.read_register(2, &cart);
+    assert_eq!(value & 0x80, 0x80);
+    assert!(!ppu.write_toggle());
+    assert_eq!(ppu.read_register(2, &cart) & 0x80, 0);
+}
+
+#[test]
+fn status_low_bits_come_from_io_latch() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(3, 0x1F, &mut cart);
+    assert_eq!(ppu.read_register(2, &cart), 0x1F);
+    // Write-only registers read back the latch.
+    ppu.write_register(1, 0xA5, &mut cart);
+    assert_eq!(ppu.read_register(0, &cart), 0xA5);
+}
+
+#[test]
+fn loopy_register_sequence_from_nesdev_wiki() {
+    // NESdev wiki "PPU scrolling", summary example.
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(0, 0x00, &mut cart);
+    assert_eq!(ppu.temp_vram_addr() & 0x0C00, 0);
+    ppu.read_register(2, &cart);
+    assert!(!ppu.write_toggle());
+    ppu.write_register(5, 0x7D, &mut cart);
+    assert_eq!(ppu.temp_vram_addr(), 0x000F);
+    assert_eq!(ppu.fine_x(), 0x05);
+    assert!(ppu.write_toggle());
+    ppu.write_register(5, 0x5E, &mut cart);
+    assert_eq!(ppu.temp_vram_addr(), 0x616F);
+    assert!(!ppu.write_toggle());
+    ppu.write_register(6, 0x3D, &mut cart);
+    assert_eq!(ppu.temp_vram_addr(), 0x3D6F);
+    assert_eq!(
+        ppu.vram_addr(),
+        0x0000,
+        "v only changes on the second write"
+    );
+    ppu.write_register(6, 0xF0, &mut cart);
+    assert_eq!(ppu.temp_vram_addr(), 0x3DF0);
+    assert_eq!(ppu.vram_addr(), 0x3DF0);
+    assert_eq!(ppu.fine_x(), 0x05);
+}
+
+#[test]
+fn ppuctrl_sets_nametable_bits_of_t() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(0, 0x03, &mut cart);
+    assert_eq!(ppu.temp_vram_addr(), 0x0C00);
+    ppu.write_register(0, 0x01, &mut cart);
+    assert_eq!(ppu.temp_vram_addr(), 0x0400);
+}
+
+#[test]
+fn ppuaddr_first_write_clears_bit_14() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0xFFFF);
+    assert_eq!(ppu.vram_addr(), 0x3FFF);
+}
+
+#[test]
+fn ppudata_reads_are_buffered_below_palette() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x2400);
+    for value in [0x11, 0x22, 0x33] {
+        ppu.write_register(7, value, &mut cart);
+    }
+    set_addr(&mut ppu, &mut cart, 0x2400);
+    assert_eq!(ppu.read_register(7, &cart), 0x00, "stale buffer first");
+    assert_eq!(ppu.read_register(7, &cart), 0x11);
+    assert_eq!(ppu.read_register(7, &cart), 0x22);
+    assert_eq!(ppu.vram_addr(), 0x2403);
+}
+
+#[test]
+fn ppudata_palette_reads_are_immediate_and_fill_buffer_from_nametable() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x2F05);
+    ppu.write_register(7, 0x77, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F05);
+    ppu.write_register(7, 0x2C, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F05);
+    assert_eq!(ppu.read_register(7, &cart), 0x2C);
+    // The buffer now holds the nametable byte under the palette ($2F05).
+    assert_eq!(ppu.peek_register(7), 0x77);
+}
+
+#[test]
+fn ppudata_increment_32() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(0, ctrl::INCREMENT_32, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x2000);
+    ppu.write_register(7, 0x01, &mut cart);
+    ppu.write_register(7, 0x02, &mut cart);
+    assert_eq!(ppu.vram_addr(), 0x2040);
+    assert_eq!(ppu.vram_read(0x2000, &cart), 0x01);
+    assert_eq!(ppu.vram_read(0x2020, &cart), 0x02);
+}
+
+#[test]
+fn palette_mirrors_sprite_backdrop_entries() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    let pairs = [
+        (0x3F10, 0x3F00),
+        (0x3F14, 0x3F04),
+        (0x3F18, 0x3F08),
+        (0x3F1C, 0x3F0C),
+    ];
+    for (addr, mirror) in pairs {
+        ppu.vram_write(addr, 0x15, &mut cart);
+        assert_eq!(ppu.vram_read(mirror, &cart), 0x15, "{addr:04X}");
+        ppu.vram_write(mirror, 0x20, &mut cart);
+        assert_eq!(ppu.vram_read(addr, &cart), 0x20, "{mirror:04X}");
+    }
+    // $3F11 is its own entry, and the palette repeats every 32 bytes.
+    ppu.vram_write(0x3F11, 0x05, &mut cart);
+    assert_eq!(ppu.vram_read(0x3F01, &cart), 0x00);
+    assert_eq!(ppu.vram_read(0x3FF1, &cart), 0x05);
+    // Entries are 6 bits wide.
+    ppu.vram_write(0x3F02, 0xFF, &mut cart);
+    assert_eq!(ppu.vram_read(0x3F02, &cart), 0x3F);
+}
+
+#[test]
+fn horizontal_mirroring() {
+    let (mut ppu, mut cart) = ppu_with(0x00);
+    ppu.vram_write(0x2001, 0xA1, &mut cart);
+    ppu.vram_write(0x2802, 0xB2, &mut cart);
+    assert_eq!(ppu.vram_read(0x2401, &cart), 0xA1);
+    assert_eq!(ppu.vram_read(0x2C02, &cart), 0xB2);
+    assert_eq!(ppu.vram_read(0x2801, &cart), 0x00);
+    // $3000-$3EFF mirrors $2000-$2EFF.
+    assert_eq!(ppu.vram_read(0x3001, &cart), 0xA1);
+}
+
+#[test]
+fn vertical_mirroring() {
+    let (mut ppu, mut cart) = ppu_with(0x01);
+    ppu.vram_write(0x2001, 0xA1, &mut cart);
+    ppu.vram_write(0x2402, 0xB2, &mut cart);
+    assert_eq!(ppu.vram_read(0x2801, &cart), 0xA1);
+    assert_eq!(ppu.vram_read(0x2C02, &cart), 0xB2);
+    assert_eq!(ppu.vram_read(0x2401, &cart), 0x00);
+}
+
+#[test]
+fn chr_ram_is_writable_through_ppudata() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x1FF0);
+    ppu.write_register(7, 0x81, &mut cart);
+    assert_eq!(cart.chr_read(0x1FF0), 0x81);
+}
+
+#[test]
+fn oamdata_write_increments_read_does_not() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(3, 0xFF, &mut cart);
+    ppu.write_register(4, 0x10, &mut cart);
+    ppu.write_register(4, 0x30, &mut cart);
+    assert_eq!(ppu.oam_addr(), 0x01, "OAMADDR wraps");
+    assert_eq!(ppu.oam()[0xFF], 0x10);
+    assert_eq!(ppu.oam()[0x00], 0x30);
+    ppu.write_register(3, 0xFF, &mut cart);
+    assert_eq!(ppu.read_register(4, &cart), 0x10);
+    assert_eq!(ppu.read_register(4, &cart), 0x10);
+    assert_eq!(ppu.oam_addr(), 0xFF);
+    // Attribute bytes (offset 2) have no bits 2-4.
+    ppu.write_register(3, 0x02, &mut cart);
+    ppu.write_register(4, 0xFF, &mut cart);
+    ppu.write_register(3, 0x02, &mut cart);
+    assert_eq!(ppu.read_register(4, &cart), 0xE3);
+}
+
+#[test]
+fn reset_clears_ctrl_mask_and_toggle() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(0, 0x80, &mut cart);
+    ppu.write_register(1, 0x1E, &mut cart);
+    ppu.write_register(5, 0x10, &mut cart);
+    ppu.reset();
+    assert_eq!((ppu.ctrl(), ppu.mask(), ppu.write_toggle()), (0, 0, false));
+}
+
+// ---- PPU timing ----
+
+#[test]
+fn vblank_flag_set_at_241_dot_1_and_cleared_at_pre_render_dot_1() {
+    let (mut ppu, cart) = ppu_with(0);
+    tick_until(&mut ppu, &cart, 241, 1);
+    assert_eq!(ppu.status() & status::VBLANK, 0);
+    assert_eq!(ppu.frame_count(), 0);
+    ppu.tick(&cart);
+    assert_eq!(ppu.status() & status::VBLANK, status::VBLANK);
+    assert_eq!(ppu.frame_count(), 1);
+    tick_until(&mut ppu, &cart, 261, 1);
+    assert_ne!(ppu.status() & status::VBLANK, 0);
+    ppu.tick(&cart);
+    assert_eq!(ppu.status() & status::VBLANK, 0);
+}
+
+#[test]
+fn nmi_only_when_enabled() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    tick_until(&mut ppu, &cart, 241, 2);
+    assert!(!ppu.take_nmi());
+    tick_until(&mut ppu, &cart, 240, 0);
+    ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
+    assert!(!ppu.take_nmi(), "no NMI outside vblank");
+    tick_until(&mut ppu, &cart, 241, 2);
+    assert!(ppu.take_nmi());
+    assert!(!ppu.take_nmi(), "take_nmi consumes the request");
+}
+
+#[test]
+fn enabling_nmi_during_vblank_fires_immediately() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    tick_until(&mut ppu, &cart, 250, 0);
+    ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
+    assert!(ppu.take_nmi());
+    // Writing it again while already enabled is not a new edge.
+    ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
+    assert!(!ppu.take_nmi());
+    // Not after vblank was acknowledged through PPUSTATUS.
+    ppu.write_register(0, 0, &mut cart);
+    ppu.read_register(2, &cart);
+    ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
+    assert!(!ppu.take_nmi());
+}
+
+/// Ticks through the pre-render line to the start of the next frame.
+fn next_frame(ppu: &mut Ppu, cart: &Cartridge) {
+    ppu.tick(cart);
+    tick_until(ppu, cart, 0, 0);
+}
+
+/// Dots from (0, 0) back to (0, 0).
+fn frame_length(ppu: &mut Ppu, cart: &Cartridge) -> u32 {
+    let mut dots = 0;
+    loop {
+        ppu.tick(cart);
+        dots += 1;
+        if ppu.scanline() == 0 && ppu.dot() == 0 {
+            return dots;
+        }
+    }
+}
+
+#[test]
+fn odd_frames_are_one_dot_shorter_when_rendering() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    assert_eq!(frame_length(&mut ppu, &cart), 341 * 262);
+    assert_eq!(frame_length(&mut ppu, &cart), 341 * 262, "rendering off");
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    assert_eq!(frame_length(&mut ppu, &cart), 341 * 262, "even frame");
+    assert_eq!(frame_length(&mut ppu, &cart), 341 * 262 - 1, "odd frame");
+    assert_eq!(frame_length(&mut ppu, &cart), 341 * 262);
+}
+
+#[test]
+fn rendering_reloads_v_from_t() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    // Scroll: nametable 1, coarse X 3, coarse Y 5, fine Y 2.
+    ppu.write_register(0, 0x01, &mut cart);
+    ppu.write_register(5, 3 << 3, &mut cart);
+    ppu.write_register(5, (5 << 3) | 2, &mut cart);
+    let t = ppu.temp_vram_addr();
+    assert_eq!(t, 0x0400 | (2 << 12) | (5 << 5) | 3);
+    // After the pre-render line v holds t (vertical bits from dots
+    // 280-304, horizontal from dot 257) plus the 2 prefetched tiles.
+    next_frame(&mut ppu, &cart);
+    assert_eq!(ppu.vram_addr(), t + 2);
+    // After dot 257 of a visible line: fine Y incremented, X reloaded.
+    tick_until(&mut ppu, &cart, 0, 258);
+    assert_eq!(ppu.vram_addr(), t + 0x1000);
+}
+
+#[test]
+fn coarse_x_wraps_into_next_nametable() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    // Coarse X 31: the second prefetched tile wraps to nametable 1.
+    ppu.write_register(5, 31 << 3, &mut cart);
+    ppu.write_register(5, 0, &mut cart);
+    next_frame(&mut ppu, &cart);
+    assert_eq!(ppu.vram_addr(), 0x0400 | 1);
+}
+
+#[test]
+fn fine_y_wraps_at_row_29_into_next_nametable() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    // Coarse Y 29, fine Y 7: the dot 256 increment moves to nametable 2,
+    // row 0.
+    ppu.write_register(5, 0, &mut cart);
+    ppu.write_register(5, (29 << 3) | 7, &mut cart);
+    next_frame(&mut ppu, &cart);
+    tick_until(&mut ppu, &cart, 0, 258);
+    assert_eq!(ppu.vram_addr(), 0x0800);
+}
+
+// ---- PPU rendering ----
+
+const BLUE: u8 = 0x12;
+const RED: u8 = 0x16;
+const GREEN: u8 = 0x1A;
+const BACKDROP: u8 = 0x0F;
+
+/// CHR RAM with tile 1 = solid color 1, tile 2 = solid color 3, and a
+/// palette with backdrop, background colors 1 and 3, and sprite color 1.
+fn render_setup(flags6: u8) -> (Ppu, Cartridge) {
+    let (mut ppu, mut cart) = ppu_with(flags6);
+    for row in 0..8 {
+        cart.chr_write(16 + row, 0xFF);
+        cart.chr_write(32 + row, 0xFF);
+        cart.chr_write(40 + row, 0xFF);
+    }
+    ppu.vram_write(0x3F00, BACKDROP, &mut cart);
+    ppu.vram_write(0x3F01, BLUE, &mut cart);
+    ppu.vram_write(0x3F03, GREEN, &mut cart);
+    ppu.vram_write(0x3F11, RED, &mut cart);
+    (ppu, cart)
+}
+
+/// Renders two full frames, so register changes made before the call
+/// apply from the first pre-render line on. Stops just after vblank
+/// starts, with the status flags of the last frame intact.
+fn render(ppu: &mut Ppu, cart: &Cartridge) {
+    let start = ppu.frame_count();
+    while ppu.frame_count() < start + 2 {
+        ppu.tick(cart);
+    }
+}
+
+fn pixel(ppu: &Ppu, x: usize, y: usize) -> u8 {
+    ppu.frame_buffer()[y * SCREEN_WIDTH + x]
+}
+
+fn set_sprite(ppu: &mut Ppu, cart: &mut Cartridge, n: u8, sprite: [u8; 4]) {
+    ppu.write_register(3, n * 4, cart);
+    for b in sprite {
+        ppu.write_register(4, b, cart);
+    }
+}
+
+/// Moves all 64 sprites below the screen.
+fn hide_sprites(ppu: &mut Ppu, cart: &mut Cartridge) {
+    for n in 0..64 {
+        set_sprite(ppu, cart, n, [0xFF, 0, 0, 0]);
+    }
+}
+
+const SHOW_ALL: u8 = mask::SHOW_BG | mask::SHOW_SPRITES | mask::BG_LEFT | mask::SPRITES_LEFT;
+
+#[test]
+fn rendering_disabled_shows_backdrop() {
+    let (mut ppu, cart) = render_setup(0);
+    render(&mut ppu, &cart);
+    assert!(ppu.frame_buffer().iter().all(|&p| p == BACKDROP));
+}
+
+#[test]
+fn background_tile_and_fine_scroll() {
+    let (mut ppu, mut cart) = render_setup(0);
+    // Tile 1 at column 2, row 3 => pixels x 16-23, y 24-31.
+    ppu.vram_write(0x2000 + 3 * 32 + 2, 1, &mut cart);
+    ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 15, 24), BACKDROP);
+    assert_eq!(pixel(&ppu, 16, 24), BLUE);
+    assert_eq!(pixel(&ppu, 23, 31), BLUE);
+    assert_eq!(pixel(&ppu, 24, 31), BACKDROP);
+    assert_eq!(pixel(&ppu, 16, 32), BACKDROP);
+
+    // Scroll right by 5 pixels and down by 3.
+    ppu.read_register(2, &cart);
+    ppu.write_register(5, 5, &mut cart);
+    ppu.write_register(5, 3, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 10, 21), BACKDROP);
+    assert_eq!(pixel(&ppu, 11, 21), BLUE);
+    assert_eq!(pixel(&ppu, 18, 28), BLUE);
+    assert_eq!(pixel(&ppu, 19, 28), BACKDROP);
+    assert_eq!(pixel(&ppu, 11, 20), BACKDROP);
+    assert_eq!(pixel(&ppu, 11, 29), BACKDROP);
+}
+
+#[test]
+fn background_scrolls_into_neighbor_nametable() {
+    // Vertical mirroring: $2400 is the right-hand screen.
+    let (mut ppu, mut cart) = render_setup(0x01);
+    ppu.vram_write(0x2400, 1, &mut cart);
+    ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+    ppu.write_register(5, 248, &mut cart);
+    ppu.write_register(5, 0, &mut cart);
+    render(&mut ppu, &cart);
+    // Column 31 of screen 0 at x 0-7, then screen 1 from x 8.
+    assert_eq!(pixel(&ppu, 7, 0), BACKDROP);
+    assert_eq!(pixel(&ppu, 8, 0), BLUE);
+    assert_eq!(pixel(&ppu, 15, 7), BLUE);
+    assert_eq!(pixel(&ppu, 16, 0), BACKDROP);
+}
+
+#[test]
+fn attribute_table_selects_palette() {
+    let (mut ppu, mut cart) = render_setup(0);
+    ppu.vram_write(0x3F05, RED, &mut cart);
+    // Tile 1 at columns 0 and 2 of row 0. Attribute byte $23C0: top-left
+    // quadrant (columns 0-1) palette 0, top-right (columns 2-3) palette 1.
+    ppu.vram_write(0x2000, 1, &mut cart);
+    ppu.vram_write(0x2002, 1, &mut cart);
+    ppu.vram_write(0x23C0, 0b0000_0100, &mut cart);
+    ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 0, 0), BLUE);
+    assert_eq!(pixel(&ppu, 16, 0), RED);
+}
+
+#[test]
+fn left_column_masking() {
+    let (mut ppu, mut cart) = render_setup(0);
+    hide_sprites(&mut ppu, &mut cart);
+    ppu.vram_write(0x2000, 1, &mut cart);
+    // Sprite at x 0, top row 21.
+    set_sprite(&mut ppu, &mut cart, 0, [20, 1, 0, 0]);
+    ppu.write_register(1, mask::SHOW_BG | mask::SHOW_SPRITES, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 7, 0), BACKDROP, "background clipped");
+    assert_eq!(pixel(&ppu, 7, 21), BACKDROP, "sprite clipped");
+    assert_eq!(pixel(&ppu, 8, 0), BACKDROP, "tile 1 ends at x 7");
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 7, 0), BLUE);
+    assert_eq!(pixel(&ppu, 7, 21), RED);
+}
+
+#[test]
+fn sprite_appears_one_line_below_oam_y() {
+    let (mut ppu, mut cart) = render_setup(0);
+    hide_sprites(&mut ppu, &mut cart);
+    set_sprite(&mut ppu, &mut cart, 0, [49, 1, 0, 100]);
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 100, 49), BACKDROP);
+    assert_eq!(pixel(&ppu, 100, 50), RED);
+    assert_eq!(pixel(&ppu, 107, 57), RED);
+    assert_eq!(pixel(&ppu, 108, 57), BACKDROP);
+    assert_eq!(pixel(&ppu, 100, 58), BACKDROP);
+    assert_eq!(pixel(&ppu, 99, 50), BACKDROP);
+}
+
+#[test]
+fn sprite_flips() {
+    let (mut ppu, mut cart) = render_setup(0);
+    // Tile 3: only the top-left pixel set.
+    cart.chr_write(48, 0x80);
+    hide_sprites(&mut ppu, &mut cart);
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    let cases = [(0x00, 0, 0), (0x40, 7, 0), (0x80, 0, 7), (0xC0, 7, 7)];
+    for (attr, dx, dy) in cases {
+        set_sprite(&mut ppu, &mut cart, 0, [39, 3, attr, 40]);
+        render(&mut ppu, &cart);
+        for y in 40..48 {
+            for x in 40..48 {
+                let expected = if (x - 40, y - 40) == (dx, dy) {
+                    RED
+                } else {
+                    BACKDROP
+                };
+                assert_eq!(pixel(&ppu, x, y), expected, "attr {attr:02X} at ({x},{y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn sprites_8x16_use_tile_bit_0_for_table() {
+    let (mut ppu, mut cart) = render_setup(0);
+    // Tile index $03 => $1000 table, tiles 2 (top) and 3 (bottom).
+    // Tile $102: top-left pixel; tile $103: bottom-right pixel.
+    cart.chr_write(0x1020, 0x80);
+    cart.chr_write(0x1037, 0x01);
+    hide_sprites(&mut ppu, &mut cart);
+    set_sprite(&mut ppu, &mut cart, 0, [9, 0x03, 0, 50]);
+    ppu.write_register(0, ctrl::SPRITE_8X16, &mut cart);
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 50, 10), RED);
+    assert_eq!(pixel(&ppu, 57, 25), RED);
+    assert_eq!(pixel(&ppu, 57, 17), BACKDROP);
+    // Vertical flip swaps (and flips) the halves.
+    set_sprite(&mut ppu, &mut cart, 0, [9, 0x03, 0x80, 50]);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 57, 10), RED);
+    assert_eq!(pixel(&ppu, 50, 25), RED);
+    assert_eq!(pixel(&ppu, 50, 10), BACKDROP);
+}
+
+#[test]
+fn sprite_priority_and_ordering() {
+    let (mut ppu, mut cart) = render_setup(0);
+    ppu.vram_write(0x3F15, GREEN, &mut cart);
+    // Background tile at column 10, row 5 (x 80-87, y 40-47).
+    ppu.vram_write(0x2000 + 5 * 32 + 10, 1, &mut cart);
+    hide_sprites(&mut ppu, &mut cart);
+    // Sprite 0 (palette 0, behind background) on the tile; sprite 1
+    // (palette 1, in front) overlapping it 4 pixels to the right.
+    set_sprite(&mut ppu, &mut cart, 0, [39, 1, 0x20, 80]);
+    set_sprite(&mut ppu, &mut cart, 1, [39, 1, 0x01, 84]);
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    render(&mut ppu, &cart);
+    // Sprite 0 wins the overlap (lower OAM index) even though it is
+    // behind the background, so the background shows through there.
+    assert_eq!(pixel(&ppu, 80, 40), BLUE);
+    assert_eq!(pixel(&ppu, 86, 40), BLUE);
+    // Past the tile and sprite 0, sprite 1 shows over the backdrop.
+    assert_eq!(pixel(&ppu, 89, 40), GREEN);
+    set_sprite(&mut ppu, &mut cart, 0, [39, 1, 0x00, 80]);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 80, 40), RED, "front sprite over background");
+}
+
+#[test]
+fn sprite_zero_hit() {
+    let (mut ppu, mut cart) = render_setup(0);
+    ppu.vram_write(0x2000 + 5 * 32 + 10, 1, &mut cart);
+    hide_sprites(&mut ppu, &mut cart);
+    // Sprite 0 away from the tile: no hit.
+    set_sprite(&mut ppu, &mut cart, 0, [100, 1, 0, 80]);
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(ppu.status() & status::SPRITE_ZERO_HIT, 0);
+
+    // Overlapping the tile: the flag rises on the first overlapping pixel
+    // (scanline 40, x 80 => dot 81) and is cleared on the pre-render line.
+    set_sprite(&mut ppu, &mut cart, 0, [39, 1, 0, 80]);
+    tick_until(&mut ppu, &cart, 40, 81);
+    assert_eq!(ppu.status() & status::SPRITE_ZERO_HIT, 0);
+    ppu.tick(&cart);
+    assert_ne!(ppu.status() & status::SPRITE_ZERO_HIT, 0);
+    tick_until(&mut ppu, &cart, 261, 2);
+    assert_eq!(ppu.status() & status::SPRITE_ZERO_HIT, 0);
+
+    // No hit when the overlap is in the clipped left column.
+    ppu.vram_write(0x2000 + 5 * 32 + 10, 0, &mut cart);
+    ppu.vram_write(0x2000 + 5 * 32, 1, &mut cart);
+    set_sprite(&mut ppu, &mut cart, 0, [39, 1, 0, 0]);
+    ppu.write_register(1, mask::SHOW_BG | mask::SHOW_SPRITES, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(ppu.status() & status::SPRITE_ZERO_HIT, 0);
+}
+
+#[test]
+fn sprite_overflow_with_nine_sprites_on_a_line() {
+    let (mut ppu, mut cart) = render_setup(0);
+    hide_sprites(&mut ppu, &mut cart);
+    for n in 0..8 {
+        set_sprite(&mut ppu, &mut cart, n, [60, 1, 0, n * 10]);
+    }
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(ppu.status() & status::SPRITE_OVERFLOW, 0, "8 is fine");
+    // A 9th sprite on the line sets the flag and is not drawn.
+    set_sprite(&mut ppu, &mut cart, 8, [60, 1, 0, 200]);
+    render(&mut ppu, &cart);
+    assert_ne!(ppu.status() & status::SPRITE_OVERFLOW, 0);
+    assert_eq!(pixel(&ppu, 200, 62), BACKDROP);
+    assert_eq!(pixel(&ppu, 70, 62), RED);
+}
+
+#[test]
+fn grayscale_masks_color() {
+    let (mut ppu, mut cart) = render_setup(0);
+    ppu.write_register(1, mask::GRAYSCALE, &mut cart);
+    ppu.vram_write(0x3F00, 0x27, &mut cart);
+    render(&mut ppu, &cart);
+    assert_eq!(pixel(&ppu, 0, 0), 0x20);
+}
+
+// ---- NES: DMA, controllers, NMI ----
+
+#[test]
+fn oam_dma_copies_page_from_oamaddr() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[0xEA]);
+    for i in 0..256 {
+        nes.bus.ram[0x200 + i] = i as u8;
+    }
+    nes.bus.write(0x2003, 0x10);
+    nes.bus.write(0x4014, 0x02);
+    // The copy runs when the current instruction finishes, in Nes::step.
+    assert_eq!(nes.bus.ppu.oam()[0x10], 0x00);
+    nes.step().unwrap();
+    let oam = nes.bus.ppu.oam();
+    assert_eq!(oam[0x11], 0x01);
+    assert_eq!(oam[0xFF], 0xEF);
+    assert_eq!(oam[0x00], 0xF0);
+    assert_eq!(oam[0x0F], 0xFF);
+    assert_eq!(nes.bus.ppu.oam_addr(), 0x10);
+}
+
+#[test]
+fn oam_dma_stalls_513_or_514_cycles() {
+    let program = [
+        0xA9, 0x02, // LDA #$02       cycles 7 -> 9
+        0x8D, 0x14, 0x40, // STA $4014  -> 13, odd: +514
+        0x85, 0x00, // STA $00        -> 530
+        0x8D, 0x14, 0x40, // STA $4014  -> 534, even: +513
+    ];
+    let mut nes = nes_with(ines(1, 1, 0, 0), &program);
+    assert_eq!(nes.step().unwrap(), 2);
+    assert_eq!(nes.step().unwrap(), 4 + 514, "DMA after an odd cycle");
+    assert_eq!(nes.cpu.cycles, 13 + 514);
+    assert_eq!(nes.step().unwrap(), 3);
+    assert_eq!(nes.step().unwrap(), 4 + 513, "DMA after an even cycle");
+    assert_eq!(nes.cpu.cycles, 534 + 513);
+    // The PPU ran through the stall too.
+    let dots = (nes.cpu.cycles * 3) as u32;
+    let ppu = &nes.bus.ppu;
+    assert_eq!(u32::from(ppu.scanline()) * 341 + u32::from(ppu.dot()), dots);
+}
+
+#[test]
+fn controller_shifts_buttons_in_order() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
+    nes.set_buttons(0, buttons::A | buttons::START | buttons::LEFT);
+    nes.set_buttons(1, buttons::B | buttons::RIGHT);
+    nes.bus.write(0x4016, 1);
+    nes.bus.write(0x4016, 0);
+    let read = |nes: &mut Nes, addr: u16| {
+        let mut bits = [0; 10];
+        for b in &mut bits {
+            *b = nes.bus.read(addr) & 1;
+        }
+        bits
+    };
+    // A, B, Select, Start, Up, Down, Left, Right, then 1s.
+    assert_eq!(read(&mut nes, 0x4016), [1, 0, 0, 1, 0, 0, 1, 0, 1, 1]);
+    assert_eq!(read(&mut nes, 0x4017), [0, 1, 0, 0, 0, 0, 0, 1, 1, 1]);
+}
+
+#[test]
+fn controller_strobe_high_returns_a_repeatedly() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
+    nes.set_buttons(0, buttons::A);
+    nes.bus.write(0x4016, 1);
+    for _ in 0..10 {
+        assert_eq!(nes.bus.read(0x4016) & 1, 1);
+    }
+    // Changes while strobe is high are latched when it goes low.
+    nes.set_buttons(0, buttons::B);
+    nes.bus.write(0x4016, 0);
+    assert_eq!(nes.bus.read(0x4016) & 1, 0);
+    assert_eq!(nes.bus.read(0x4016) & 1, 1);
+    // Changes while strobe is low do not affect the shift register.
+    nes.set_buttons(0, buttons::A | buttons::B | buttons::SELECT);
+    assert_eq!(nes.bus.read(0x4016) & 1, 0);
+}
+
+#[test]
+fn controller_read_keeps_open_bus_high_bits() {
+    // LDA $4016 leaves $40 (the address high byte) on the bus.
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[0xAD, 0x16, 0x40]);
+    nes.set_buttons(0, buttons::A);
+    nes.bus.write(0x4016, 1);
+    nes.bus.write(0x4016, 0);
+    nes.step().unwrap();
+    assert_eq!(nes.cpu.a, 0x41);
+}
+
+#[test]
+fn ppu_runs_three_dots_per_cpu_cycle() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[0xEA, 0xEA]);
+    // The 7-cycle reset leaves the PPU at scanline 0, dot 21, as in
+    // nestest.log.
+    assert_eq!((nes.bus.ppu.scanline(), nes.bus.ppu.dot()), (0, 21));
+    nes.step().unwrap();
+    assert_eq!((nes.bus.ppu.scanline(), nes.bus.ppu.dot()), (0, 27));
+}
+
+#[test]
+fn vblank_nmi_reaches_the_cpu() {
+    // Reset: LDA #$80; STA $2000; loop: JMP loop. NMI handler at $8100:
+    // INC $10; RTI.
+    let mut data = ines(1, 1, 0, 0);
+    let mut program = vec![0xA9, 0x80, 0x8D, 0x00, 0x20, 0x4C, 0x05, 0x80];
+    program.resize(0x100, 0xEA);
+    program.extend_from_slice(&[0xE6, 0x10, 0x40]);
+    let nmi_vector = prg_offset(PRG_UNIT - 6);
+    data[nmi_vector..nmi_vector + 2].copy_from_slice(&0x8100u16.to_le_bytes());
+    let mut nes = nes_with(data, &program);
+
+    nes.run_frame().unwrap();
+    assert_eq!(nes.bus.ppu.frame_count(), 1);
+    // The NMI is serviced at the next instruction boundary.
+    nes.step().unwrap();
+    assert_eq!(nes.cpu.pc, 0x8100);
+    nes.step().unwrap();
+    nes.step().unwrap();
+    assert_eq!(nes.bus.ram[0x10], 1);
+    assert_eq!(nes.cpu.pc, 0x8005);
+
+    for _ in 0..2 {
+        nes.run_frame().unwrap();
+    }
+    for _ in 0..3 {
+        nes.step().unwrap();
+    }
+    assert_eq!(nes.bus.ram[0x10], 3);
+}
+
+#[test]
+fn run_frame_takes_one_frame_of_cpu_time() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[0x4C, 0x00, 0x80]);
+    nes.run_frame().unwrap();
+    let start = nes.cpu.cycles;
+    nes.run_frame().unwrap();
+    // 89342 dots / 3 = 29780.67 CPU cycles, within one instruction.
+    let elapsed = nes.cpu.cycles - start;
+    assert!((29778..=29784).contains(&elapsed), "{elapsed}");
 }

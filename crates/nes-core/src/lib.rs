@@ -1,27 +1,40 @@
-//! NES core: cartridge loading and the CPU side of the machine.
+//! NES core: cartridge loading, the CPU memory map, the PPU and the
+//! controllers.
 //!
 //! This crate performs no I/O and is `no_std` (it needs `alloc` for the
-//! ROM buffers). Current scope (milestone 2): the 2A03 CPU (a
+//! ROM buffers and the frame buffer). Scope (milestone 3): the 2A03 CPU (a
 //! [`mos6502::Cpu`] with decimal mode disabled), 2K of work RAM, iNES /
-//! NES 2.0 header parsing and mapper 0 (NROM). The PPU and APU are not
-//! emulated yet: their registers read as open bus and ignore writes. That
-//! is enough to run `nestest.nes` in automation mode.
+//! NES 2.0 header parsing, mapper 0 (NROM) with CHR ROM or CHR RAM and 8K
+//! of PRG RAM, the 2C02 PPU ([`Ppu`]), OAM DMA and two standard
+//! controllers. The APU is not emulated: its registers read as open bus
+//! and ignore writes.
 //!
 //! CPU memory map (NESdev wiki, "CPU memory map"):
 //!
-//! | Range         | Device                                       |
-//! |---------------|----------------------------------------------|
-//! | `$0000-$07FF` | 2K work RAM, mirrored up to `$1FFF`          |
-//! | `$2000-$3FFF` | PPU registers (stub)                         |
-//! | `$4000-$401F` | APU and I/O registers (stub)                 |
-//! | `$4020-$7FFF` | cartridge expansion / PRG RAM (open bus here) |
-//! | `$8000-$FFFF` | PRG ROM                                      |
+//! | Range         | Device                                          |
+//! |---------------|-------------------------------------------------|
+//! | `$0000-$07FF` | 2K work RAM, mirrored up to `$1FFF`             |
+//! | `$2000-$2007` | PPU registers, mirrored up to `$3FFF`           |
+//! | `$4014`       | OAM DMA                                         |
+//! | `$4016`       | controller strobe (write), port 1 (read)        |
+//! | `$4017`       | port 2 (read); APU frame counter (write, stub)  |
+//! | `$4000-$401F` | other APU and I/O registers (stub)              |
+//! | `$4020-$5FFF` | cartridge expansion (open bus)                  |
+//! | `$6000-$7FFF` | PRG RAM                                         |
+//! | `$8000-$FFFF` | PRG ROM                                         |
+//!
+//! Timing: [`Nes::step`] runs one CPU instruction, then catches the PPU up
+//! by 3 dots per CPU cycle and forwards a pending NMI to the CPU, which
+//! services it before the next instruction. Register accesses therefore
+//! see the PPU as of the end of the previous instruction.
 
 #![no_std]
 
 extern crate alloc;
 
 mod cartridge;
+mod controller;
+mod ppu;
 
 #[cfg(test)]
 mod tests;
@@ -29,15 +42,26 @@ mod tests;
 use core::fmt;
 
 pub use cartridge::{
-    CHR_UNIT, Cartridge, Format, HEADER_SIZE, Header, Mirroring, PRG_UNIT, TRAINER_SIZE,
+    CHR_RAM_SIZE, CHR_UNIT, Cartridge, Format, HEADER_SIZE, Header, Mirroring, PRG_RAM_SIZE,
+    PRG_UNIT, TRAINER_SIZE,
 };
+pub use controller::{Controller, buttons};
 pub use mos6502;
 use mos6502::{Bus, Config, Cpu};
+pub use ppu::{
+    DOTS_PER_SCANLINE, NES_PALETTE, PRE_RENDER_SCANLINE, Ppu, SCANLINES_PER_FRAME, SCREEN_HEIGHT,
+    SCREEN_WIDTH, VBLANK_SCANLINE, ctrl, mask, status,
+};
 
 /// Size of the CPU work RAM.
 pub const RAM_SIZE: usize = 2048;
 /// Entry point of nestest's automation mode (no PPU needed).
 pub const NESTEST_START: u16 = 0xC000;
+/// PPU dots per CPU cycle (NTSC).
+pub const DOTS_PER_CPU_CYCLE: u32 = 3;
+/// CPU cycles an OAM DMA stalls the CPU when it starts on an even cycle;
+/// one more when it starts on an odd cycle.
+pub const OAM_DMA_CYCLES: u32 = 513;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -93,14 +117,18 @@ impl From<mos6502::Error> for Error {
     }
 }
 
-/// The CPU address space: work RAM, stubbed PPU/APU registers and the
-/// cartridge.
+/// The CPU address space: work RAM, PPU, controllers, stubbed APU
+/// registers and the cartridge.
 #[derive(Debug, Clone)]
 pub struct NesBus {
     pub ram: [u8; RAM_SIZE],
     pub cartridge: Cartridge,
+    pub ppu: Ppu,
+    pub controllers: [Controller; 2],
     /// Last value driven on the data bus, returned for unmapped reads.
     open_bus: u8,
+    /// Page written to `$4014`, waiting for [`Nes::step`] to run the DMA.
+    dma_page: Option<u8>,
 }
 
 impl NesBus {
@@ -108,34 +136,69 @@ impl NesBus {
         NesBus {
             ram: [0; RAM_SIZE],
             cartridge,
+            ppu: Ppu::new(),
+            controllers: [Controller::new(); 2],
             open_bus: 0,
+            dma_page: None,
         }
     }
 
     /// Reads without side effects (for debuggers and trace formatting).
+    /// Controller ports read as open bus here.
     pub fn peek(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)],
-            // PPU, APU and I/O registers are not emulated yet.
-            0x2000..=0x401F => self.open_bus,
+            0x2000..=0x3FFF => self.ppu.peek_register(addr),
+            0x4000..=0x5FFF => self.open_bus,
             _ => self.cartridge.cpu_read(addr).unwrap_or(self.open_bus),
+        }
+    }
+
+    /// Advances the PPU by `cpu_cycles` CPU cycles (3 dots each).
+    fn clock_ppu(&mut self, cpu_cycles: u32) {
+        for _ in 0..cpu_cycles * DOTS_PER_CPU_CYCLE {
+            self.ppu.tick(&self.cartridge);
+        }
+    }
+
+    /// Copies page `page` (`$XX00-$XXFF`) to OAM starting at `OAMADDR`.
+    fn oam_dma(&mut self, page: u8) {
+        let base = u16::from(page) << 8;
+        for offset in 0..=0xFF {
+            let value = self.read(base | offset);
+            self.ppu.write_oam(value);
         }
     }
 }
 
 impl Bus for NesBus {
     fn read(&mut self, addr: u16) -> u8 {
-        let value = self.peek(addr);
+        let value = match addr {
+            0x2000..=0x3FFF => self.ppu.read_register(addr, &self.cartridge),
+            // Only bit 0 is driven (standard pads); bits 5-7 are open bus.
+            0x4016 => (self.open_bus & 0xE0) | self.controllers[0].read(),
+            0x4017 => (self.open_bus & 0xE0) | self.controllers[1].read(),
+            _ => self.peek(addr),
+        };
         self.open_bus = value;
         value
     }
 
     fn write(&mut self, addr: u16, value: u8) {
         self.open_bus = value;
-        if let 0x0000..=0x1FFF = addr {
-            self.ram[usize::from(addr) & (RAM_SIZE - 1)] = value;
+        match addr {
+            0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)] = value,
+            0x2000..=0x3FFF => self.ppu.write_register(addr, value, &mut self.cartridge),
+            0x4014 => self.dma_page = Some(value),
+            0x4016 => {
+                for pad in &mut self.controllers {
+                    pad.write_strobe(value);
+                }
+            }
+            // APU and other I/O registers are not emulated.
+            0x4000..=0x5FFF => {}
+            _ => self.cartridge.cpu_write(addr, value),
         }
-        // PPU/APU writes are ignored for now; NROM has no registers.
     }
 }
 
@@ -148,14 +211,15 @@ pub struct Nes {
 
 impl Nes {
     /// Powers on with `cartridge` inserted and runs the reset sequence, so
-    /// `PC` holds the reset vector, `SP = $FD`, `P = $24` and the cycle
-    /// counter is 7.
+    /// `PC` holds the reset vector, `SP = $FD`, `P = $24`, the cycle
+    /// counter is 7 and the PPU is at scanline 0, dot 21.
     pub fn new(cartridge: Cartridge) -> Self {
         let mut nes = Nes {
             cpu: Cpu::with_config(Config::RP2A03),
             bus: NesBus::new(cartridge),
         };
         nes.cpu.reset(&mut nes.bus);
+        nes.bus.clock_ppu(mos6502::INTERRUPT_CYCLES);
         nes
     }
 
@@ -166,11 +230,51 @@ impl Nes {
 
     /// Presses the reset button.
     pub fn reset(&mut self) {
+        self.bus.ppu.reset();
         self.cpu.reset(&mut self.bus);
+        self.bus.clock_ppu(mos6502::INTERRUPT_CYCLES);
     }
 
-    /// Runs one CPU instruction and returns its cycles.
+    /// Runs one CPU instruction (or interrupt sequence), plus the OAM DMA
+    /// it triggered if any, and catches the PPU up. Returns the CPU cycles
+    /// taken, including the DMA stall.
     pub fn step(&mut self) -> Result<u32, Error> {
-        Ok(self.cpu.step(&mut self.bus)?)
+        let mut cycles = self.cpu.step(&mut self.bus)?;
+        if let Some(page) = self.bus.dma_page.take() {
+            // 1 dummy cycle, +1 for alignment when starting on an odd
+            // cycle, then 256 read/write pairs.
+            let stall = OAM_DMA_CYCLES + (self.cpu.cycles & 1) as u32;
+            self.bus.oam_dma(page);
+            self.cpu.cycles += u64::from(stall);
+            cycles += stall;
+        }
+        self.bus.clock_ppu(cycles);
+        if self.bus.ppu.take_nmi() {
+            self.cpu.trigger_nmi();
+        }
+        Ok(cycles)
+    }
+
+    /// Runs until the PPU finishes the current frame (the start of the
+    /// next vblank), so [`Nes::frame_buffer`] holds a complete picture.
+    pub fn run_frame(&mut self) -> Result<(), Error> {
+        let frame = self.bus.ppu.frame_count();
+        while self.bus.ppu.frame_count() == frame {
+            self.step()?;
+        }
+        Ok(())
+    }
+
+    /// 256x240 palette indices (`$00-$3F`); map through [`NES_PALETTE`].
+    pub fn frame_buffer(&self) -> &[u8] {
+        self.bus.ppu.frame_buffer()
+    }
+
+    /// Sets the pressed buttons of controller `port` (0 or 1; other values
+    /// are ignored), as a mask of [`buttons`] constants.
+    pub fn set_buttons(&mut self, port: usize, pressed: u8) {
+        if let Some(pad) = self.bus.controllers.get_mut(port) {
+            pad.set_buttons(pressed);
+        }
     }
 }

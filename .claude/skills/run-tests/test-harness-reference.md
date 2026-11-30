@@ -47,6 +47,7 @@ workspace; there is no Python code or pytest here.
 | Full suite | `cargo test --workspace` |
 | One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`) |
 | Filter by name | `cargo test -p mos6502 <substring>` |
+| NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mapper a12` |
 | nestest golden log | `cargo test -p nes-core --test nestest -- --nocapture` |
 | nestest by hand | `cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes [testdata/nestest/nestest.log]` |
 | Ignored suite runners | `cargo test -p <crate> -- --ignored` |
@@ -84,6 +85,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
 | `scripts/fetch-apu-testdata.sh` | `bash scripts/fetch-apu-testdata.sh`, then `cargo test -p nes-core --test apu_test -- --nocapture` |
+| `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
@@ -102,9 +104,11 @@ case weekly and when `crates/mos6502` changes.
   per file: about 7 s per variant on 4 cores; `SST_LIMIT=0`: 2,440,000
   cases per variant, about 5 s each on 12 cores). The `JAM` opcodes are
   skipped by design. Without data each prints `skipping ...` and passes.
-- `nes-core`: 98 unit tests (34 of them APU tests in `src/apu/tests.rs`)
-  plus 2 integration tests in `tests/nestest.rs`, 1 in `tests/render.rs`
-  and 1 in `tests/apu_test.rs`, all passing. With the data present,
+- `nes-core`: 127 unit tests (including the mapper tests, the A12/IRQ
+  wiring checks with a probe mapper and 34 APU tests in
+  `src/apu/tests.rs`) plus 2 integration tests in
+  `tests/nestest.rs`, 1 in `tests/render.rs` and 1 in
+  `tests/apu_test.rs`, all passing. With the data present,
   `blargg_apu_test` passes all 8 `apu_test` ROMs (about 0.5 s in debug);
   without it, it prints `skipping apu_test: ...`. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles

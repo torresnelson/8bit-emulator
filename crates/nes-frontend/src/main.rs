@@ -5,8 +5,8 @@
 //! the window refresh rate. Controller 1 is mapped to the keyboard. Sound
 //! goes to the default output device through `cpal` (see [`audio`] for how
 //! it stays in sync); without a device it prints one warning and runs
-//! silently. Only mapper 0 (NROM) cartridges are supported; others are
-//! rejected with an error message.
+//! silently. Only the mappers listed by `nes_core::SUPPORTED_MAPPERS` are
+//! supported; other cartridges are rejected with an error message.
 
 mod audio;
 

@@ -4,9 +4,9 @@
 //! This crate performs no I/O and is `no_std` (it needs `alloc` for the
 //! ROM buffers and the frame buffer). Scope (milestone 3): the 2A03 CPU (a
 //! [`mos6502::Cpu`] with decimal mode disabled), 2K of work RAM, iNES /
-//! NES 2.0 header parsing, mapper 0 (NROM) with CHR ROM or CHR RAM and 8K
-//! of PRG RAM, the 2C02 PPU ([`Ppu`]), OAM DMA, two standard controllers
-//! and the 2A03 APU ([`Apu`], sound and frame/DMC IRQs).
+//! NES 2.0 header parsing, the mappers in [`mapper::SUPPORTED_MAPPERS`]
+//! (NROM, MMC1, UxROM, CNROM) with CHR ROM or CHR RAM, the 2C02 PPU ([`Ppu`]), OAM DMA, two standard
+//! controllers and the 2A03 APU ([`Apu`], sound and frame/DMC IRQs).
 //!
 //! CPU memory map (NESdev wiki, "CPU memory map"):
 //!
@@ -21,16 +21,16 @@
 //! | `$4015`       | APU status (read) and channel enable (write)    |
 //! | `$4018-$401F` | test-mode registers (open bus)                  |
 //! | `$4020-$5FFF` | cartridge expansion (open bus)                  |
-//! | `$6000-$7FFF` | PRG RAM                                         |
-//! | `$8000-$FFFF` | PRG ROM                                         |
+//! | `$6000-$7FFF` | PRG RAM (mapper dependent)                      |
+//! | `$8000-$FFFF` | PRG ROM and mapper registers                    |
 //!
 //! Timing: [`Nes::step`] runs one CPU instruction, then catches the PPU up
-//! by 3 dots per CPU cycle and forwards a pending NMI to the CPU, which
-//! services it before the next instruction. Register accesses therefore
+//! by 3 dots per CPU cycle and forwards a pending NMI and the mapper's
+//! IRQ line to the CPU, which services them before the next instruction. Register accesses therefore
 //! see the PPU as of the end of the previous instruction. The APU is
 //! clocked once per CPU bus access, so its registers are accessed on the
 //! right cycle, and caught up to the CPU cycle count after each step; its
-//! IRQ output drives the CPU IRQ line.
+//! IRQ output is OR-ed into the CPU IRQ line.
 
 #![no_std]
 
@@ -39,6 +39,7 @@ extern crate alloc;
 mod apu;
 mod cartridge;
 mod controller;
+pub mod mapper;
 mod ppu;
 
 #[cfg(test)]
@@ -96,10 +97,15 @@ impl fmt::Display for Error {
                 write!(f, "file is {actual} bytes, header needs {expected}")
             }
             Error::UnsupportedMapper { mapper } => {
-                write!(f, "mapper {mapper} is not supported (only mapper 0, NROM)")
+                write!(f, "mapper {mapper} is not supported (supported:")?;
+                for (i, (number, name)) in mapper::SUPPORTED_MAPPERS.iter().enumerate() {
+                    let sep = if i == 0 { " " } else { ", " };
+                    write!(f, "{sep}{number} {name}")?;
+                }
+                write!(f, ")")
             }
             Error::UnsupportedPrgSize { size } => {
-                write!(f, "PRG ROM size {size} is not valid for NROM (16K or 32K)")
+                write!(f, "PRG ROM size {size} is not valid for this mapper")
             }
             Error::UnsupportedSizeEncoding => {
                 write!(f, "NES 2.0 exponent ROM size notation is not supported")
@@ -170,7 +176,7 @@ impl NesBus {
     /// Advances the PPU by `cpu_cycles` CPU cycles (3 dots each).
     fn clock_ppu(&mut self, cpu_cycles: u32) {
         for _ in 0..cpu_cycles * DOTS_PER_CPU_CYCLE {
-            self.ppu.tick(&self.cartridge);
+            self.ppu.tick(&mut self.cartridge);
         }
     }
 
@@ -199,7 +205,7 @@ impl Bus for NesBus {
     fn read(&mut self, addr: u16) -> u8 {
         self.tick_apu();
         let value = match addr {
-            0x2000..=0x3FFF => self.ppu.read_register(addr, &self.cartridge),
+            0x2000..=0x3FFF => self.ppu.read_register(addr, &mut self.cartridge),
             // Only bit 0 is driven (standard pads); bits 5-7 are open bus.
             0x4016 => (self.open_bus & 0xE0) | self.controllers[0].read(),
             0x4017 => (self.open_bus & 0xE0) | self.controllers[1].read(),
@@ -285,6 +291,7 @@ impl Nes {
     /// it triggered if any, and catches the PPU and APU up. Returns the
     /// CPU cycles taken, including DMA stalls.
     pub fn step(&mut self) -> Result<u32, Error> {
+        self.bus.cartridge.begin_instruction(self.cpu.cycles);
         let mut cycles = self.cpu.step(&mut self.bus)?;
         if let Some(page) = self.bus.dma_page.take() {
             // 1 dummy cycle, +1 for alignment when starting on an odd
@@ -299,7 +306,8 @@ impl Nes {
         if self.bus.ppu.take_nmi() {
             self.cpu.trigger_nmi();
         }
-        self.cpu.set_irq(self.bus.apu.irq());
+        self.cpu
+            .set_irq(self.bus.cartridge.irq_pending() || self.bus.apu.irq());
         Ok(cycles)
     }
 

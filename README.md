@@ -31,7 +31,8 @@ crates/
     src/tests.rs           per-instruction-group unit tests
   nes-core/                NES: no_std + alloc, depends on mos6502
     src/lib.rs             Nes, CPU memory map (NesBus), errors
-    src/cartridge.rs       iNES / NES 2.0 header, NROM cartridge
+    src/cartridge.rs       iNES / NES 2.0 header, Cartridge (memory + mapper)
+    src/mapper/            Mapper trait, registration; one file per board
     src/ppu.rs             2C02 PPU: registers, VRAM, OAM, dot renderer
     src/apu.rs             2A03 APU: channels, frame counter, mixer, resampler
     src/controller.rs      standard controller shift register
@@ -57,7 +58,7 @@ official opcodes and the unofficial ones nestest uses (`LAX`, `SAX`, `DCP`,
 unofficial opcodes return `Error::IllegalOpcode` instead of panicking.
 `Config::RP2A03` disables decimal mode, as on the NES. `nes_core::Nes` wires
 the CPU to 2K of mirrored RAM, the PPU, the APU, OAM DMA, two controllers and
-an NROM cartridge.
+the cartridge (see the mapper list in the NES sections).
 
 ## Development environment
 
@@ -205,7 +206,7 @@ cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes testdata
 ```
 
 Any `.nes` file is accepted: the example prints its header (format, mapper,
-PRG/CHR sizes, mirroring) and reports a clear error for mappers other than 0.
+PRG/CHR sizes, mirroring) and reports a clear error for unsupported mappers.
 
 Limitations: cycles are counted per instruction, not per bus access; most
 dummy reads are not performed; interrupt polling has no one-instruction
@@ -238,11 +239,24 @@ prints one warning and runs silently.
 | Select     | `Right Shift` or `Backspace` |
 | (quit)     | `Esc` or close the window    |
 
-Supported cartridges: mapper 0 (NROM-128 and NROM-256) with CHR ROM or 8K
-CHR RAM, horizontal, vertical or four-screen mirroring, and 8K of PRG RAM at
-`$6000-$7FFF`. Any other mapper is rejected with a message such as
-`mapper 1 is not supported (only mapper 0, NROM)`. Many early games are NROM
-(for example the first-generation sports and arcade ports); no game ROMs are
+Supported cartridges (`nes_core::mapper::SUPPORTED_MAPPERS`):
+
+| Mapper | Board | PRG | CHR | Notes |
+|--------|-------|-----|-----|-------|
+| 0 | NROM | 16K (mirrored) or 32K, 8K PRG RAM at `$6000-$7FFF` | 8K ROM or RAM | |
+| 1 | MMC1 | 16K/32K switchable, fixed first or last bank, 8K PRG RAM (enable bit), SUROM 512K | 4K or 8K banks, ROM or RAM | serial register; writes in the same instruction ignored |
+| 2 | UxROM | 16K switchable at `$8000`, last bank fixed at `$C000` | 8K RAM (or ROM) | AND bus conflicts |
+| 3 | CNROM | 16K or 32K fixed | 8K banks switched by `$8000-$FFFF` writes | AND bus conflicts |
+| 7 | AxROM | 32K switchable at `$8000` | 8K RAM | single-screen select; bus conflicts only for NES 2.0 submapper 2 |
+
+Mirroring is horizontal, vertical or four-screen as set in the header.
+Bus conflicts (the written value ANDed with the ROM byte at the address)
+apply unless a NES 2.0 header sets submapper 1 (no conflicts). Any other
+mapper is rejected with a message such as `mapper 5 is not supported
+(supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM)`. Boards live in
+`crates/nes-core/src/mapper/`, one file each, behind the `Mapper` trait
+(CPU `$4020-$FFFF`, CHR, mirroring, IRQ line, PPU A12 notifications); a
+new board adds its file plus one arm in `mapper::create`. No game ROMs are
 included or linked here.
 
 Headless rendering, handy for debugging and for recording test hashes:
@@ -286,8 +300,8 @@ modes, period table) and the DMC (rate table, output unit, sample reader with
 memory reads through the bus, loop and IRQ). The frame counter runs the
 4-step and 5-step sequences with the frame IRQ, IRQ inhibit and the 3 or 4
 cycle `$4017` write delay; `$4015` reports length counters, DMC activity and
-both IRQ flags (reading clears the frame IRQ). The APU IRQ drives the CPU IRQ
-line.
+both IRQ flags (reading clears the frame IRQ). The APU IRQ is OR-ed with the
+mapper IRQ into the CPU IRQ line.
 
 The APU is clocked once per CPU bus access (the 6502 core performs one access
 per cycle), so register reads and writes land on the right cycle, then caught

@@ -8,8 +8,8 @@ machine at a time, each with its own well-tested core:
    of the NES (`nes-core`: iNES loader, mapper 0, memory map) that runs
    `nestest.nes` in automation mode and matches its golden log on every
    line. Milestone 3 added the PPU, controllers and the `nes` frontend, so
-   mapper 0 (NROM) games are playable (see "NES: playing NROM games"); there
-   is no APU (sound) yet.
+   mapper 0 (NROM) games are playable (see "NES: playing NROM games"), with
+   sound from the 2A03 APU.
 3. Next: Klaus Dormann's functional tests and Tom Harte's SingleStepTests
    for the 6502, then the PPU.
 
@@ -33,12 +33,15 @@ crates/
     src/lib.rs             Nes, CPU memory map (NesBus), errors
     src/cartridge.rs       iNES / NES 2.0 header, NROM cartridge
     src/ppu.rs             2C02 PPU: registers, VRAM, OAM, dot renderer
+    src/apu.rs             2A03 APU: channels, frame counter, mixer, resampler
     src/controller.rs      standard controller shift register
     tests/nestest.rs       nestest golden-log runner
     tests/render.rs        headless nestest menu rendering (frame hashes)
+    tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     examples/nestest.rs    run any .nes in nestest automation mode
     examples/screenshot.rs render N frames headlessly to a PPM image
-  nes-frontend/            `nes` binary: window, keyboard, pacing (minifb)
+  nes-frontend/            `nes` binary: window, keyboard, pacing (minifb),
+                           audio output (cpal, src/audio.rs)
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -53,8 +56,8 @@ official opcodes and the unofficial ones nestest uses (`LAX`, `SAX`, `DCP`,
 `ISB`, `SLO`, `RLA`, `SRE`, `RRA`, unofficial `NOP`s, `SBC $EB`); other
 unofficial opcodes return `Error::IllegalOpcode` instead of panicking.
 `Config::RP2A03` disables decimal mode, as on the NES. `nes_core::Nes` wires
-the CPU to 2K of mirrored RAM, the PPU, OAM DMA, two controllers, stubbed APU
-registers (open bus reads, ignored writes) and an NROM cartridge.
+the CPU to 2K of mirrored RAM, the PPU, the APU, OAM DMA, two controllers and
+an NROM cartridge.
 
 ## Development environment
 
@@ -65,13 +68,15 @@ nix develop
 ```
 
 This provides `cargo`, `rustc`, `clippy`, `rustfmt`, `rust-analyzer`,
-`pkg-config` and the X11/Wayland libraries the frontend needs. It also sets
+`pkg-config`, the X11/Wayland libraries the frontends need and `alsa-lib`
+(audio for `nes`, through `cpal`). It also sets
 `LD_LIBRARY_PATH`, because minifb loads `libX11`, `libXcursor`, `libxkbcommon`,
 `libwayland-client` and so on at runtime with `dlopen`. On NixOS, the window
 will not open outside the dev shell unless those libraries can be found.
 
 Without Nix, install a stable Rust toolchain (edition 2024, Rust 1.85 or newer)
-and your distribution's X11/Wayland development packages.
+and your distribution's X11/Wayland and ALSA development packages (for
+example `libasound2-dev` and `pkg-config` on Debian/Ubuntu).
 
 ## Build, test, lint
 
@@ -219,7 +224,10 @@ cargo run --release -p nes-frontend -- roms/some-game.nes
 ```
 
 The window is 256x240 scaled 3x. The console runs at the NTSC frame rate
-(about 60.1 Hz), paced by wall-clock time. There is no audio.
+(about 60.1 Hz), paced by wall-clock time. Sound plays on the default output
+device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
+an audio device or backend (headless machines, CI under Xvfb) the frontend
+prints one warning and runs silently.
 
 | NES button | Key                          |
 |------------|------------------------------|
@@ -268,6 +276,60 @@ Also checked by hand with test ROMs from the
 `sprite_overflow_tests` 1-2, `vbl_nmi_timing` 1 and 4, and `oam_read`. The
 failures are listed under limitations.
 
+### Audio (APU)
+
+`nes_core::Apu` emulates the 2A03 sound hardware (NESdev wiki "APU" pages,
+NTSC): both pulse channels (duty, envelope, sweep with the pulse 1 ones'
+complement and pulse 2 two's complement negate, length counter, muting below
+period 8 or above `$7FF`), the triangle (linear counter), noise (both LFSR
+modes, period table) and the DMC (rate table, output unit, sample reader with
+memory reads through the bus, loop and IRQ). The frame counter runs the
+4-step and 5-step sequences with the frame IRQ, IRQ inhibit and the 3 or 4
+cycle `$4017` write delay; `$4015` reports length counters, DMC activity and
+both IRQ flags (reading clears the frame IRQ). The APU IRQ drives the CPU IRQ
+line.
+
+The APU is clocked once per CPU bus access (the 6502 core performs one access
+per cycle), so register reads and writes land on the right cycle, then caught
+up after each instruction. Every cycle the channels go through the standard
+nonlinear mixer (lookup tables); the result is averaged over each output
+sample period, filtered like the console (high-pass 90 Hz and 440 Hz,
+low-pass 14 kHz) and buffered. `Nes::take_audio(&mut Vec<f32>)` drains the
+mono samples, `Nes::set_audio_sample_rate` sets the rate (default 44.1 kHz,
+0 turns generation off).
+
+Audio pacing in the frontend: video keeps its wall-clock pacing, and the
+samples go into a queue that the `cpal` callback drains. To absorb the drift
+between the sound card clock and the system clock, the frontend adjusts the
+APU output rate by up to 0.5% (inaudible) to keep the queue near 60 ms
+(dynamic rate control). On underrun the callback fades the last sample to
+silence; above 250 ms the oldest samples are dropped; samples are discarded
+until the device first asks for data.
+
+blargg's `apu_test` (from
+[nes-test-roms](https://github.com/christopherpow/nes-test-roms), not
+committed) passes all eight single ROMs: `1-len_ctr`, `2-len_table`,
+`3-irq_flag`, `4-jitter`, `5-len_timing`, `6-irq_flag_timing`,
+`7-dmc_basics` and `8-dmc_rates`. Fetch them and run the checker with:
+
+```sh
+scripts/fetch-apu-testdata.sh   # into testdata/apu_test/
+cargo test -p nes-core --test apu_test -- --nocapture
+```
+
+APU limitations:
+
+- A DMC sample fetch always stalls the CPU 4 cycles (hardware: 1 to 4
+  depending on the CPU cycle it lands on), and the stall is applied after the
+  current instruction instead of in the middle of it. The fetch's extra reads
+  of `$4016`/`$2007` (the DMC/controller conflict) are not modeled.
+- Triangle periods 0 and 1 freeze the sequencer instead of producing an
+  ultrasonic tone (common practice; it avoids aliasing).
+- Not modeled: reading `$4015` on the same cycle the frame IRQ is set, the
+  length counter reload/halt races with a simultaneous half-frame clock,
+  the hardware's slightly different mixer per console revision, expansion
+  audio and PAL timing.
+
 Limitations:
 
 - The CPU is instruction-stepped, so CPU/PPU interactions are resolved to an
@@ -281,7 +343,7 @@ Limitations:
 - Not modeled: PPU open-bus decay (`ppu_open_bus` fails), the power-up
   register warm-up period, color emphasis bits, writes to
   `OAMDATA`/`PPUDATA` during rendering, the `$2002` read race that
-  suppresses NMI, the APU (sound and frame IRQ) and PAL timing.
+  suppresses NMI and PAL timing.
 
 ## 6502 test suites
 
@@ -357,9 +419,14 @@ What the suites changed in `mos6502`:
 ## Dependencies
 
 `chip8-core` and `mos6502` have no dependencies; `nes-core` depends only on
-`mos6502`. Both frontends use only
+`mos6502`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a
 64x32 monochrome display needs. It is much lighter than a `winit` + `pixels`
-(wgpu) stack or SDL2, which needs a C library. Audio was left out so that no
-audio crate (for example `cpal`) has to be added.
+(wgpu) stack or SDL2, which needs a C library.
+
+`nes-frontend` also uses [`cpal`](https://crates.io/crates/cpal) for sound:
+it is the standard pure-Rust audio output crate (ALSA on Linux, CoreAudio on
+macOS, WASAPI on Windows), needs only the system ALSA library on Linux, and
+`minifb` has no audio. The sample queue between the emulator and the audio
+callback is a `Mutex<VecDeque<f32>>` rather than a ring buffer crate.

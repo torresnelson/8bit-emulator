@@ -1,6 +1,6 @@
 [package]
 name = "nes-frontend"
-description = "Windowed NES frontend using minifb (NROM games, no audio)"
+description = "Windowed NES frontend using minifb and cpal (NROM games)"
 version.workspace = true
 edition.workspace = true
 
@@ -11,3 +11,5 @@ path = "src/main.rs"
 [dependencies]
 nes-core = { path = "../nes-core" }
 minifb = "0.28"
+# Audio output (ALSA on Linux, CoreAudio, WASAPI); see README "Dependencies".
+cpal = "0.17"

@@ -61,7 +61,11 @@ fails on the first problem:
    and keeps a 256:240 canvas. Then `snes-*.png` and `gb-phone.png`
    force those machines' aspect and buttons on the running page (the
    NES picture looks stretched there; only the layout matters), and a
-   `.sfc` and a `.gb` file must show "not supported yet". Then
+   `.sfc` file must show "not supported yet". With
+   `testdata/acid2/` fetched (`scripts/fetch-gb-testdata.sh acid2`),
+   `gb-dmg-acid2*.png` and `gbc-cgb-acid2.png` run the real ROMs
+   (160x144 canvas; compare with the `*-reference.png` next to them)
+   and the Node smoke runs them too. Then
    `dark-preference.png`
    and `force-dark.png` (full Chromium with `WebContentsForceDark`,
    checked active on a white probe page): the shell must keep its light

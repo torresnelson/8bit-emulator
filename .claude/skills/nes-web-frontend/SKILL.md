@@ -36,7 +36,8 @@ modules and the wasm has zero imports. Keep it that way unless asked.
 
 ## 2. The C ABI
 
-The global instance is a `Box<dyn Machine>` (`WebNes` is the NES one);
+The global instance is a `Box<dyn Machine>` (`WebNes` for the NES,
+`WebGb` for `SYSTEM_GB`/`SYSTEM_GBC`);
 the `nes_` prefix is historical and serves every machine. Exports (all
 `#[unsafe(no_mangle)] pub extern "C"`): `nes_rom_buffer(len) -> *mut u8`,
 `nes_load_system(system) -> i32` (`SYSTEM_NES` 0, `SYSTEM_GB` 1,

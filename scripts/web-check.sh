@@ -26,6 +26,16 @@ out=$(realpath -m "${2:-$root/target/web-check}")
 echo '== wasm smoke (node)'
 nix shell nixpkgs#nodejs -c node "$root/scripts/web-smoke.mjs" \
   "$root/target/web/nes.wasm" "$rom" 300
+# Game Boy test ROMs from the shared testdata, when fetched
+# (scripts/fetch-gb-testdata.sh acid2); the browser check uses them too.
+for gb in "$root"/testdata/acid2/dmg-acid2.gb "$root"/testdata/acid2/cgb-acid2.gbc; do
+  if [ -f "$gb" ]; then
+    nix shell nixpkgs#nodejs -c node "$root/scripts/web-smoke.mjs" \
+      "$root/target/web/nes.wasm" "$gb" 120
+  else
+    echo "skipping $gb (not fetched)"
+  fi
+done
 
 echo '== browser check (playwright chromium)'
 browsers=$(nix build --no-link --print-out-paths nixpkgs#playwright-driver.browsers)

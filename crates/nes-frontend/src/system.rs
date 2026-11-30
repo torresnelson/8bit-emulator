@@ -3,12 +3,14 @@
 //! The window loop only talks to [`System`]: load ROM bytes, run one
 //! frame, read the picture and the sound, set buttons, reset. The machine
 //! is picked from the ROM file extension ([`Kind::from_path`]) and built by
-//! [`load`]. NES and Game Boy (DMG and CGB, model from the cartridge
-//! header) are implemented; SNES plugs in here once its core is ready
-//! (see the `todo` arm in [`load`]).
+//! [`load`]: NES, Game Boy (DMG and CGB, model from the cartridge header)
+//! and SNES. A machine's picture size may change while it runs (SNES
+//! overscan: 224 or 239 lines), so callers read [`System::screen_size`]
+//! every frame.
 
 use gb_core::GameBoy;
 use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
+use snes_core::Snes;
 
 /// Generic controller buttons, the superset of the NES, Game Boy and SNES
 /// pads. The low byte has the NES report order (`nes_core::buttons`), so
@@ -34,8 +36,9 @@ pub mod pad {
 pub trait System {
     /// Short name for the window title, e.g. `nes`.
     fn name(&self) -> &'static str;
-    /// Picture size in pixels: NES 256x240, Game Boy 160x144, SNES
-    /// 256x224.
+    /// Current picture size in pixels: NES 256x240, Game Boy 160x144,
+    /// SNES 256x224 (256x239 with overscan; it can change between
+    /// frames).
     fn screen_size(&self) -> (usize, usize);
     /// Frames per second the machine runs at.
     fn frame_rate(&self) -> f64;
@@ -80,16 +83,6 @@ impl Kind {
             _ => Self::Nes,
         }
     }
-
-    /// Human readable name for messages.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Nes => "NES",
-            Self::GameBoy => "Game Boy",
-            Self::GameBoyColor => "Game Boy Color",
-            Self::Snes => "SNES",
-        }
-    }
 }
 
 /// Builds the machine for `kind` from ROM bytes.
@@ -98,8 +91,7 @@ pub fn load(kind: Kind, rom: &[u8]) -> Result<Box<dyn System>, String> {
         Kind::Nes => Ok(Box::new(NesSystem::load(rom)?)),
         // The header picks DMG or CGB, whatever the extension says.
         Kind::GameBoy | Kind::GameBoyColor => Ok(Box::new(GbSystem::load(rom)?)),
-        // todo: `snes-core` (`Snes`) once it runs games.
-        Kind::Snes => Err(format!("{} games are not supported yet", kind.label())),
+        Kind::Snes => Ok(Box::new(SnesSystem::load(rom)?)),
     }
 }
 
@@ -247,6 +239,88 @@ impl System for GbSystem {
     }
 }
 
+/// SNES joypad bits (`snes_core::buttons`) for a [`pad`] mask.
+pub fn snes_buttons(mask: u16) -> u16 {
+    use snes_core::buttons as snes;
+    [
+        (pad::A, snes::A),
+        (pad::B, snes::B),
+        (pad::X, snes::X),
+        (pad::Y, snes::Y),
+        (pad::L, snes::L),
+        (pad::R, snes::R),
+        (pad::SELECT, snes::SELECT),
+        (pad::START, snes::START),
+        (pad::UP, snes::UP),
+        (pad::DOWN, snes::DOWN),
+        (pad::LEFT, snes::LEFT),
+        (pad::RIGHT, snes::RIGHT),
+    ]
+    .iter()
+    .filter(|&&(bit, _)| mask & bit != 0)
+    .fold(0, |out, &(_, snes)| out | snes)
+}
+
+/// [`System`] over `snes_core::Snes` (two pads, all 12 buttons).
+pub struct SnesSystem {
+    snes: Snes,
+}
+
+impl SnesSystem {
+    /// Boards with a coprocessor (Super FX, SA-1, DSP-n) are rejected with
+    /// the core's message.
+    pub fn load(rom: &[u8]) -> Result<Self, String> {
+        Snes::new(rom)
+            .map(|snes| Self { snes })
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl System for SnesSystem {
+    fn name(&self) -> &'static str {
+        "snes"
+    }
+
+    fn screen_size(&self) -> (usize, usize) {
+        (self.snes.width(), self.snes.height())
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.snes.frame_rate()
+    }
+
+    fn buttons(&self) -> u16 {
+        pad::BASIC | pad::X | pad::Y | pad::L | pad::R
+    }
+
+    fn run_frame(&mut self) -> Result<(), String> {
+        // `false` means VBlank did not come within two frame times; the
+        // core stays consistent and the next frame carries on.
+        self.snes.run_frame();
+        Ok(())
+    }
+
+    fn frame_rgb(&self, out: &mut [u32]) {
+        out.copy_from_slice(self.snes.framebuffer());
+    }
+
+    fn set_buttons(&mut self, port: usize, mask: u16) {
+        self.snes.set_buttons(port, snes_buttons(mask));
+    }
+
+    fn set_audio_sample_rate(&mut self, hz: f64) {
+        self.snes.set_sample_rate(hz);
+    }
+
+    fn take_audio(&mut self, out: &mut Vec<f32>) {
+        self.snes.take_samples_mono(out);
+    }
+
+    fn reset(&mut self) {
+        self.snes.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,11 +356,58 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_systems_say_so() {
-        let err = load(Kind::Snes, &[]).err().unwrap();
-        assert_eq!(err, "SNES games are not supported yet");
+    fn bad_images_are_rejected() {
         assert!(load(Kind::Nes, b"junk").is_err());
         assert!(load(Kind::GameBoy, b"junk").is_err());
+        let err = load(Kind::Snes, b"junk").err().unwrap();
+        assert!(err.contains("too small"), "{err}");
+    }
+
+    #[test]
+    fn snes_buttons_follow_joypad_bits() {
+        use snes_core::buttons as snes;
+        assert_eq!(snes_buttons(0), 0);
+        assert_eq!(snes_buttons(pad::A | pad::Y), snes::A | snes::Y);
+        assert_eq!(snes_buttons(pad::L | pad::RIGHT), snes::L | snes::RIGHT);
+        assert_eq!(snes_buttons(0x0FFF), snes::ALL);
+    }
+
+    /// 32 KiB LoROM image with a valid header whose reset handler loops
+    /// forever (`BRA -2`).
+    fn idle_snes_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0..2].copy_from_slice(&[0x80, 0xFE]); // $8000: BRA $8000
+        rom[0x7FC0..0x7FD5].copy_from_slice(b"IDLE TEST            ");
+        rom[0x7FD5] = 0x20; // LoROM, slow
+        rom[0x7FD7] = 0x08; // 256 KiB declared (any sane size)
+        rom[0x7FD9] = 0x01; // North America: NTSC
+        rom[0x7FDC..0x7FDE].copy_from_slice(&0xFFFFu16.to_le_bytes()); // complement
+        rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes()); // reset vector
+        rom
+    }
+
+    #[test]
+    fn snes_system_runs_frames() {
+        let mut sys = load(Kind::Snes, &idle_snes_rom()).unwrap();
+        assert_eq!(sys.name(), "snes");
+        assert_eq!(sys.screen_size(), (256, 224));
+        assert!((sys.frame_rate() - 60.0988).abs() < 1e-3);
+        assert_eq!(sys.buttons(), 0x0FFF);
+        sys.set_audio_sample_rate(48_000.0);
+        sys.set_buttons(1, pad::X | pad::R);
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            samples.clear();
+            sys.run_frame().unwrap();
+            sys.take_audio(&mut samples);
+        }
+        assert!((700..=900).contains(&samples.len()), "{}", samples.len());
+        let (w, h) = sys.screen_size();
+        let mut rgb = vec![0xDEAD_BEEF; w * h];
+        sys.frame_rgb(&mut rgb);
+        assert!(rgb.iter().all(|&p| p <= 0xFF_FFFF));
+        sys.reset();
+        sys.run_frame().unwrap();
     }
 
     #[test]

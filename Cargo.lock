@@ -648,6 +648,7 @@ dependencies = [
  "gilrs",
  "minifb",
  "nes-core",
+ "snes-core",
 ]
 
 [[package]]
@@ -656,6 +657,7 @@ version = "0.1.0"
 dependencies = [
  "gb-core",
  "nes-core",
+ "snes-core",
 ]
 
 [[package]]

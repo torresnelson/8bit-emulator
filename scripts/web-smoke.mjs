@@ -57,7 +57,8 @@ for (let i = 0; i < frames; i++) {
   samples += w.nes_audio_len();
 }
 const ms = performance.now() - t0;
-const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), width * height * 4);
+// The height can change while running (SNES overscan): read it again.
+const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), width * w.nes_frame_height() * 4);
 const colors = new Set();
 for (let i = 0; i < px.length; i += 4) colors.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
 console.log(`frames=${frames} ${(ms / frames).toFixed(2)} ms/frame (${(16.64 / (ms / frames)).toFixed(1)}x real time)`);

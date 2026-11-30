@@ -5,7 +5,7 @@
 //! ROM buffers and the frame buffer). Scope (milestone 3): the 2A03 CPU (a
 //! [`mos6502::Cpu`] with decimal mode disabled), 2K of work RAM, iNES /
 //! NES 2.0 header parsing, the mappers in [`mapper::SUPPORTED_MAPPERS`]
-//! (NROM, UxROM, CNROM) with CHR ROM or CHR RAM, the 2C02 PPU ([`Ppu`]), OAM DMA and two standard
+//! (NROM, MMC1, UxROM, CNROM) with CHR ROM or CHR RAM, the 2C02 PPU ([`Ppu`]), OAM DMA and two standard
 //! controllers. The APU is not emulated: its registers read as open bus
 //! and ignore writes.
 //!
@@ -245,6 +245,7 @@ impl Nes {
     /// it triggered if any, and catches the PPU up. Returns the CPU cycles
     /// taken, including the DMA stall.
     pub fn step(&mut self) -> Result<u32, Error> {
+        self.bus.cartridge.begin_instruction(self.cpu.cycles);
         let mut cycles = self.cpu.step(&mut self.bus)?;
         if let Some(page) = self.bus.dma_page.take() {
             // 1 dummy cycle, +1 for alignment when starting on an odd

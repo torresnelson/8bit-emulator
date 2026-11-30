@@ -10,7 +10,16 @@
 set -eo pipefail
 
 root=$(git rev-parse --show-toplevel)
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/8bit-emulator
+cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
+cache=$cache_root/retrobox
+# The repo was renamed from 8bit-emulator; move the old cache (multi-GB
+# testdata) instead of downloading it again. Old worktrees' `testdata`
+# links follow the compatibility link left behind.
+if [ ! -e "$cache" ] && [ -d "$cache_root/8bit-emulator" ] && [ ! -L "$cache_root/8bit-emulator" ]; then
+  if mv -T "$cache_root/8bit-emulator" "$cache" 2>/dev/null; then
+    ln -s retrobox "$cache_root/8bit-emulator"
+  fi
+fi
 mkdir -p "$cache/testdata"
 
 if [ ! -e "$root/testdata" ] && [ ! -L "$root/testdata" ]; then

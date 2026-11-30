@@ -1,7 +1,8 @@
-# 8bit-emulator
+# retrobox
 
-Multi-system 8-bit emulator in Rust (cargo workspace under `crates/`).
-GitHub: `torresnelson/8bit-emulator` (private), default branch `master`.
+Multi-system retro console emulator (NES, Game Boy, Game Boy Color,
+SNES) in Rust (cargo workspace under `crates/`).
+GitHub: `torresnelson/retrobox` (private), default branch `master`.
 
 ## Commands
 

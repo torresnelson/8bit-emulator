@@ -1,0 +1,345 @@
+/* Landscape handheld shell. Every size is a multiple of --u, which is
+   chosen so the whole console fits the viewport in either dimension. */
+:root {
+  --u: min(1vw, 1.9vh);
+  --plastic: #cfcdc6;
+  --plastic-dark: #b3b0a7;
+  --plastic-shadow: #8f8c83;
+  --bezel: #5a5c6e;
+  --bezel-dark: #44465a;
+  --ink: #2d2f86;
+  --ab: #9c2459;
+  --ab-dark: #6e1640;
+  --dpad: #2a2a2e;
+  --pill: #8c8a93;
+  --screen-off: #8b9a5b;
+  --page: #2b2d3a;
+  color-scheme: light dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: radial-gradient(circle at 50% 30%, #3b3e52, var(--page));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-family: "Trebuchet MS", "Segoe UI", Helvetica, Arial, sans-serif;
+  overflow: hidden;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.console {
+  width: calc(var(--u) * 96);
+  height: calc(var(--u) * 46);
+  padding: calc(var(--u) * 1.2) calc(var(--u) * 3);
+  background: linear-gradient(170deg, #dedcd5, var(--plastic) 40%, var(--plastic-dark));
+  border-radius: calc(var(--u) * 4) calc(var(--u) * 4) calc(var(--u) * 12) calc(var(--u) * 4);
+  box-shadow:
+    inset calc(var(--u) * -0.6) calc(var(--u) * -0.8) 0 var(--plastic-shadow),
+    inset calc(var(--u) * 0.4) calc(var(--u) * 0.4) 0 #ecebe6,
+    0 calc(var(--u) * 1.5) calc(var(--u) * 4) rgb(0 0 0 / 0.55);
+  display: grid;
+  grid-template-columns: calc(var(--u) * 22) 1fr calc(var(--u) * 22);
+  grid-template-rows: calc(var(--u) * 5) 1fr calc(var(--u) * 6);
+  grid-template-areas:
+    "top top top"
+    "left screen right"
+    "bottom bottom bottom";
+}
+
+/* Top: the cartridge slot doubles as the ROM picker. */
+.top {
+  grid-area: top;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.cart-slot {
+  position: relative;
+  cursor: pointer;
+  width: calc(var(--u) * 30);
+  height: calc(var(--u) * 3.8);
+  margin-top: calc(var(--u) * -1.2);
+  background: linear-gradient(#3c3d47, #23242c);
+  border-radius: 0 0 calc(var(--u) * 1.2) calc(var(--u) * 1.2);
+  box-shadow: inset 0 calc(var(--u) * -0.4) 0 #000, 0 calc(var(--u) * 0.3) 0 var(--plastic-shadow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cart-slot input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+.cart-label {
+  color: #e6e3d8;
+  font-weight: bold;
+  letter-spacing: 0.25em;
+  font-size: calc(var(--u) * 1.5);
+  pointer-events: none;
+}
+
+.cart-slot:hover .cart-label,
+.cart-slot:focus-within .cart-label { color: #fff; text-shadow: 0 0 calc(var(--u) * 0.8) #9fd0ff; }
+
+/* Middle: screen bezel. */
+.screen-area {
+  grid-area: screen;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bezel {
+  height: 100%;
+  aspect-ratio: 1.12;
+  padding: 0 calc(var(--u) * 3.5);
+  background: linear-gradient(160deg, var(--bezel), var(--bezel-dark));
+  border-radius: calc(var(--u) * 1.6) calc(var(--u) * 1.6) calc(var(--u) * 7) calc(var(--u) * 1.6);
+  box-shadow: inset 0 0 calc(var(--u) * 0.6) rgb(0 0 0 / 0.6);
+  display: flex;
+  flex-direction: column;
+}
+
+.bezel-top {
+  height: calc(var(--u) * 3);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 0.8);
+  color: #b9bccb;
+  font-size: calc(var(--u) * 0.9);
+  letter-spacing: 0.15em;
+}
+
+.led {
+  width: calc(var(--u) * 1);
+  height: calc(var(--u) * 1);
+  border-radius: 50%;
+  background: #3d1a1a;
+  box-shadow: inset 0 0 calc(var(--u) * 0.2) #000;
+}
+
+.led.on { background: #ff3b30; box-shadow: 0 0 calc(var(--u) * 1) #ff3b30; }
+
+.screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--screen-off);
+  box-shadow: inset 0 0 calc(var(--u) * 0.8) rgb(0 0 0 / 0.7);
+  overflow: hidden;
+}
+
+.screen canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  visibility: hidden;
+}
+
+.screen.running canvas { visibility: visible; }
+
+.screen-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: calc(var(--u) * 2);
+  color: #2f3a17;
+  font-family: "Courier New", monospace;
+  font-weight: bold;
+  font-size: calc(var(--u) * 1.6);
+}
+
+.screen.running .screen-msg { display: none; }
+
+.bezel-bottom {
+  height: calc(var(--u) * 3.4);
+  display: flex;
+  align-items: center;
+  color: var(--plastic);
+  font-style: italic;
+  font-weight: bold;
+  letter-spacing: 0.08em;
+  font-size: calc(var(--u) * 1.6);
+}
+
+/* Left: d-pad. */
+.left, .right {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.left { grid-area: left; }
+.right { grid-area: right; }
+
+.dpad {
+  position: relative;
+  width: calc(var(--u) * 16);
+  height: calc(var(--u) * 16);
+  touch-action: none;
+  cursor: pointer;
+}
+
+.dpad::before {
+  /* Recessed well around the cross. */
+  content: "";
+  position: absolute;
+  inset: calc(var(--u) * -1);
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--plastic-dark) 55%, transparent 72%);
+}
+
+.dpad-arm, .dpad-hub {
+  position: absolute;
+  background: var(--dpad);
+  box-shadow: inset 0 calc(var(--u) * -0.4) 0 #000, inset 0 calc(var(--u) * 0.2) 0 #4a4a50;
+}
+
+.dpad-arm { width: 34%; height: 34%; border-radius: calc(var(--u) * 0.6); }
+.dpad-arm.up { left: 33%; top: 0; }
+.dpad-arm.down { left: 33%; bottom: 0; }
+.dpad-arm.left { left: 0; top: 33%; }
+.dpad-arm.right { right: 0; top: 33%; }
+.dpad-hub { left: 32%; top: 32%; width: 36%; height: 36%; box-shadow: none; }
+.dpad-hub::after {
+  content: "";
+  position: absolute;
+  inset: 30%;
+  border-radius: 50%;
+  background: radial-gradient(circle, #1a1a1d, #303036);
+}
+
+.dpad-arm.pressed { filter: brightness(1.8); box-shadow: inset 0 calc(var(--u) * 0.3) 0 #000; }
+
+/* Right: A and B, slanted like a thumb arc. */
+.ab {
+  display: flex;
+  gap: calc(var(--u) * 2.2);
+  transform: rotate(-25deg);
+  padding: calc(var(--u) * 1.2);
+  border-radius: calc(var(--u) * 6);
+  background: var(--plastic-dark);
+  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.5) var(--plastic-shadow);
+}
+
+.btn {
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  touch-action: none;
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn.round {
+  position: relative;
+  width: calc(var(--u) * 7.5);
+  height: calc(var(--u) * 7.5);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #c4467c, var(--ab) 55%, var(--ab-dark));
+  box-shadow: 0 calc(var(--u) * 0.6) 0 var(--ab-dark), 0 calc(var(--u) * 0.9) calc(var(--u) * 0.6) rgb(0 0 0 / 0.35);
+}
+
+.btn.round span {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--u) * -3.4);
+  transform: translateX(-50%) rotate(25deg);
+  color: var(--ink);
+  font-weight: bold;
+  font-size: calc(var(--u) * 1.8);
+}
+
+.btn.pressed, .btn:active { transform: translateY(calc(var(--u) * 0.5)); box-shadow: 0 calc(var(--u) * 0.1) 0 var(--ab-dark); }
+
+/* Bottom: select, start and the speaker grille. */
+.bottom {
+  grid-area: bottom;
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: calc(var(--u) * 4);
+}
+
+.btn.pill {
+  position: relative;
+  width: calc(var(--u) * 6.5);
+  height: calc(var(--u) * 1.8);
+  border-radius: calc(var(--u) * 1);
+  background: linear-gradient(var(--pill), #6c6a72);
+  box-shadow: 0 calc(var(--u) * 0.4) 0 #4d4b52;
+  transform: rotate(-25deg);
+}
+
+.btn.pill.pressed, .btn.pill:active { transform: rotate(-25deg) translateY(calc(var(--u) * 0.4)); box-shadow: none; }
+
+.btn.pill span {
+  position: absolute;
+  top: calc(var(--u) * 2.4);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--ink);
+  font-weight: bold;
+  letter-spacing: 0.1em;
+  font-size: calc(var(--u) * 1.1);
+}
+
+.speaker {
+  position: absolute;
+  right: calc(var(--u) * 6);
+  bottom: calc(var(--u) * 1.6);
+  display: flex;
+  gap: calc(var(--u) * 0.9);
+  transform: rotate(-25deg);
+}
+
+.speaker i {
+  display: block;
+  width: calc(var(--u) * 0.8);
+  height: calc(var(--u) * 5);
+  border-radius: calc(var(--u) * 0.4);
+  background: var(--plastic-shadow);
+  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.3) rgb(0 0 0 / 0.5);
+}
+
+.hint {
+  margin: calc(var(--u) * 1.5) 0 0;
+  max-width: calc(var(--u) * 90);
+  color: #a6a9bd;
+  font-size: max(11px, calc(var(--u) * 1.1));
+  text-align: center;
+}
+
+body.dragging .console { outline: calc(var(--u) * 0.6) dashed #9fd0ff; outline-offset: calc(var(--u) * 1); }
+
+/* Portrait phones: the shell still fits, but suggest rotating. */
+@media (orientation: portrait) {
+  .hint::before { content: "Rotate your device to landscape for bigger controls. "; color: #e6e3d8; }
+}
+
+@media (hover: none) {
+  .hint { display: none; }
+}
+
+@media (hover: none) and (orientation: portrait) {
+  .hint { display: block; }
+}

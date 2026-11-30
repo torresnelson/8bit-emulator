@@ -6,6 +6,7 @@ members = [
     "crates/mos6502",
     "crates/nes-core",
     "crates/nes-frontend",
+    "crates/nes-web",
 ]
 
 [workspace.package]

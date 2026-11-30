@@ -38,6 +38,8 @@ crates/
     src/controller.rs      standard controller shift register
     tests/nestest.rs       nestest golden-log runner
     tests/render.rs        headless nestest menu rendering (frame hashes)
+  nes-web/                 nes-core as a wasm32 C ABI for the browser page
+web/                       browser frontend (HTML, CSS, JS, audio worklet)
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     examples/nestest.rs    run any .nes in nestest automation mode
@@ -111,6 +113,9 @@ toolchain and `chip8-core` tests inside `nix develop`) only when
 `.github/workflows/suites.yml` runs the full 6502 reference suites (Klaus
 functional and decimal, every SingleStepTests `nes6502` case with a cached
 1.1 GB data set) weekly, on demand, and when `crates/mos6502` changes.
+
+`.github/workflows/pages.yml` builds the browser frontend on pull requests
+that touch it and publishes it to GitHub Pages from `master`.
 
 ## Run
 
@@ -230,6 +235,24 @@ The window is 256x240 scaled 3x. The console runs at the NTSC frame rate
 device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
 an audio device or backend (headless machines, CI under Xvfb) the frontend
 prints one warning and runs silently.
+
+### In the browser
+
+`crates/nes-web` compiles `nes-core` to WebAssembly with a plain C ABI (no
+bindings generator), and `web/` is a landscape handheld-style page around
+it: `LOAD ROM` on top opens a `.nes` file from the device (or drop one on
+the page), the d-pad is on the left, B and A on the right, Select and Start
+at the bottom. It takes touch, the keyboard (player 1 keys below) and
+gamepads, and plays sound through an `AudioWorklet`. ROMs never leave the
+browser. `?rom=<url>` loads a ROM from a URL (same origin or CORS).
+
+```sh
+scripts/dev bash scripts/build-web.sh          # -> target/web
+python3 -m http.server -d target/web 8000      # open http://localhost:8000
+```
+
+Pushes to `master` publish it at
+<https://torresnelson.github.io/8bit-emulator/>.
 
 ### NES controls
 

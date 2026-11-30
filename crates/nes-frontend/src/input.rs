@@ -1,8 +1,8 @@
 //! Controller input: remappable keyboard bindings and gamepads, merged
-//! into the two NES button masks passed to `Nes::set_buttons`.
+//! into the two [`pad`] button masks passed to `System::set_buttons`.
 //!
 //! The mapping logic is pure (config parsing, key names, stick deadzone,
-//! gamepad button to NES button, slot assignment) so it is unit tested
+//! gamepad button to pad button, slot assignment) so it is unit tested
 //! without a window or real hardware; only [`Gamepads`] talks to `gilrs`.
 
 use std::fmt::Write as _;
@@ -10,7 +10,8 @@ use std::path::PathBuf;
 
 use gilrs::{Axis, Button, GamepadId, Gilrs, MappingSource};
 use minifb::Key;
-use nes_core::buttons;
+
+use crate::system::pad;
 
 /// Stick travel (0.0 to 1.0) above which a direction counts as pressed.
 pub const DEADZONE: f32 = 0.5;
@@ -18,9 +19,17 @@ pub const DEADZONE: f32 = 0.5;
 /// Config file name below `$XDG_CONFIG_HOME/8bit-emulator/`.
 pub const CONFIG_FILE: &str = "nes-input.conf";
 
-/// Button names as used in the config file, in `nes_core::buttons` bit
-/// order (the index is the bit number).
-pub const BUTTON_NAMES: [&str; 8] = ["a", "b", "select", "start", "up", "down", "left", "right"];
+/// Number of [`pad`] buttons.
+pub const BUTTON_COUNT: usize = 12;
+
+/// Button names as used in the config file, in [`pad`] bit order (the
+/// index is the bit number).
+pub const BUTTON_NAMES: [&str; BUTTON_COUNT] = [
+    "a", "b", "select", "start", "up", "down", "left", "right", "x", "y", "l", "r",
+];
+
+/// Hotkey that resets the machine; it cannot be bound to a button.
+pub const RESET_KEY: Key = Key::F5;
 
 /// Host keys that can be bound. Names are matched case-insensitively.
 const KEY_NAMES: &[(&str, Key)] = &[
@@ -64,7 +73,6 @@ const KEY_NAMES: &[(&str, Key)] = &[
     ("F2", Key::F2),
     ("F3", Key::F3),
     ("F4", Key::F4),
-    ("F5", Key::F5),
     ("F6", Key::F6),
     ("F7", Key::F7),
     ("F8", Key::F8),
@@ -131,6 +139,8 @@ pub fn parse_key(name: &str) -> Result<Key, String> {
             let reason = if name.eq_ignore_ascii_case("escape") || name.eq_ignore_ascii_case("esc")
             {
                 "Escape is reserved for quitting".to_string()
+            } else if name.eq_ignore_ascii_case("f5") {
+                "F5 is reserved for reset".to_string()
             } else {
                 format!("unknown key name `{name}`")
             };
@@ -147,16 +157,17 @@ fn key_name(key: Key) -> &'static str {
 }
 
 /// Keyboard bindings for both players: `keys[player][bit]` lists the keys
-/// that press the NES button with mask `1 << bit`.
+/// that press the [`pad`] button with mask `1 << bit`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Controls {
-    keys: [[Vec<Key>; 8]; 2],
+    keys: [[Vec<Key>; BUTTON_COUNT]; 2],
 }
 
 impl Default for Controls {
     fn default() -> Self {
-        // Order: A, B, Select, Start, Up, Down, Left, Right.
-        let player = |keys: [&[Key]; 8]| keys.map(<[Key]>::to_vec);
+        // Order: A, B, Select, Start, Up, Down, Left, Right, X, Y, L, R.
+        // X, Y, L and R only matter on machines that have them (SNES).
+        let player = |keys: [&[Key]; BUTTON_COUNT]| keys.map(<[Key]>::to_vec);
         Self {
             keys: [
                 player([
@@ -168,6 +179,10 @@ impl Default for Controls {
                     &[Key::Down],
                     &[Key::Left],
                     &[Key::Right],
+                    &[Key::F],
+                    &[Key::V],
+                    &[Key::Q],
+                    &[Key::E],
                 ]),
                 player([
                     &[Key::K],
@@ -178,6 +193,10 @@ impl Default for Controls {
                     &[Key::S],
                     &[Key::A],
                     &[Key::D],
+                    &[Key::I],
+                    &[Key::U],
+                    &[Key::O],
+                    &[Key::P],
                 ]),
             ],
         }
@@ -186,7 +205,7 @@ impl Default for Controls {
 
 impl Controls {
     /// Button mask of keyboard `player` (0 or 1) given the key state.
-    pub fn keyboard_mask(&self, player: usize, is_down: impl Fn(Key) -> bool) -> u8 {
+    pub fn keyboard_mask(&self, player: usize, is_down: impl Fn(Key) -> bool) -> u16 {
         self.keys[player]
             .iter()
             .enumerate()
@@ -267,17 +286,20 @@ impl Controls {
     /// Human readable effective mapping (keyboard and gamepad).
     pub fn describe(&self) -> String {
         let mut out = String::new();
-        for (player, pad) in self.keys.iter().enumerate() {
+        for (player, bindings) in self.keys.iter().enumerate() {
             let _ = writeln!(out, "player {} keyboard:", player + 1);
-            for (bit, keys) in pad.iter().enumerate() {
+            for (bit, keys) in bindings.iter().enumerate() {
                 let names: Vec<&str> = keys.iter().map(|&k| key_name(k)).collect();
                 let _ = writeln!(out, "  {:<6} = {}", BUTTON_NAMES[bit], names.join(", "));
             }
         }
         out.push_str(
             "gamepads (first -> player 1, second -> player 2): d-pad or left stick,\n  \
-             South = A, West or East = B, Start = Start, Select/Back = Select\n\
-             quit: Esc",
+             South = A, West or East = B, Start = Start, Select/Back = Select;\n  \
+             with X and Y (SNES): East = B, West = Y, North = X;\n  \
+             L and R: shoulder buttons or triggers\n\
+             x, y, l and r only act on machines that have them\n\
+             reset: F5, quit: Esc",
         );
         out
     }
@@ -320,43 +342,72 @@ pub fn load_controls(explicit: Option<&str>) -> Result<Controls, String> {
 }
 
 /// Direction bits for one stick or hat; y is positive up (gilrs).
-pub fn stick_to_dpad(x: f32, y: f32) -> u8 {
+pub fn stick_to_dpad(x: f32, y: f32) -> u16 {
     let mut mask = 0;
     if x <= -DEADZONE {
-        mask |= buttons::LEFT;
+        mask |= pad::LEFT;
     }
     if x >= DEADZONE {
-        mask |= buttons::RIGHT;
+        mask |= pad::RIGHT;
     }
     if y <= -DEADZONE {
-        mask |= buttons::DOWN;
+        mask |= pad::DOWN;
     }
     if y >= DEADZONE {
-        mask |= buttons::UP;
+        mask |= pad::UP;
     }
     mask
 }
 
-/// NES button for a gamepad button (both West and East map to B so that
-/// Xbox and Nintendo style layouts work).
-pub fn button_to_nes(button: Button) -> u8 {
-    match button {
-        Button::South => buttons::A,
-        Button::West | Button::East => buttons::B,
-        Button::Start => buttons::START,
-        Button::Select => buttons::SELECT,
-        Button::DPadUp => buttons::UP,
-        Button::DPadDown => buttons::DOWN,
-        Button::DPadLeft => buttons::LEFT,
-        Button::DPadRight => buttons::RIGHT,
+/// How the gamepad face buttons map, chosen from the running machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceLayout {
+    /// Two face buttons (NES, Game Boy): South = A, West or East = B, so
+    /// that Xbox and Nintendo style layouts both work.
+    TwoButton,
+    /// Four face buttons (SNES): South = A, East = B, West = Y, North = X.
+    FourButton,
+}
+
+impl FaceLayout {
+    /// The layout for a machine that reads the [`pad`] buttons `buttons`.
+    pub fn for_buttons(buttons: u16) -> Self {
+        if buttons & (pad::X | pad::Y) != 0 {
+            Self::FourButton
+        } else {
+            Self::TwoButton
+        }
+    }
+}
+
+/// [`pad`] button for a gamepad button.
+pub fn button_to_pad(button: Button, face: FaceLayout) -> u16 {
+    match (button, face) {
+        (Button::South, _) => pad::A,
+        (Button::East, _) | (Button::West, FaceLayout::TwoButton) => pad::B,
+        (Button::West, FaceLayout::FourButton) => pad::Y,
+        (Button::North, FaceLayout::FourButton) => pad::X,
+        (Button::LeftTrigger | Button::LeftTrigger2, _) => pad::L,
+        (Button::RightTrigger | Button::RightTrigger2, _) => pad::R,
+        (Button::Start, _) => pad::START,
+        (Button::Select, _) => pad::SELECT,
+        (Button::DPadUp, _) => pad::UP,
+        (Button::DPadDown, _) => pad::DOWN,
+        (Button::DPadLeft, _) => pad::LEFT,
+        (Button::DPadRight, _) => pad::RIGHT,
         _ => 0,
     }
 }
 
-const MAPPED_BUTTONS: [Button; 9] = [
+const MAPPED_BUTTONS: [Button; 14] = [
     Button::South,
     Button::West,
     Button::East,
+    Button::North,
+    Button::LeftTrigger,
+    Button::LeftTrigger2,
+    Button::RightTrigger,
+    Button::RightTrigger2,
     Button::Start,
     Button::Select,
     Button::DPadUp,
@@ -365,12 +416,17 @@ const MAPPED_BUTTONS: [Button; 9] = [
     Button::DPadRight,
 ];
 
-/// NES mask from gamepad state: buttons, left stick and hat axes.
-pub fn pad_mask(is_pressed: impl Fn(Button) -> bool, stick: (f32, f32), hat: (f32, f32)) -> u8 {
+/// [`pad`] mask from gamepad state: buttons, left stick and hat axes.
+pub fn pad_mask(
+    is_pressed: impl Fn(Button) -> bool,
+    stick: (f32, f32),
+    hat: (f32, f32),
+    face: FaceLayout,
+) -> u16 {
     let from_buttons = MAPPED_BUTTONS
         .iter()
         .filter(|&&b| is_pressed(b))
-        .fold(0, |mask, &b| mask | button_to_nes(b));
+        .fold(0, |mask, &b| mask | button_to_pad(b, face));
     from_buttons | stick_to_dpad(stick.0, stick.1) | stick_to_dpad(hat.0, hat.1)
 }
 
@@ -476,7 +532,7 @@ impl Gamepads {
     }
 
     /// Button mask of the pad assigned to `port`, 0 when none.
-    pub fn mask(&self, port: usize) -> u8 {
+    pub fn mask(&self, port: usize, face: FaceLayout) -> u16 {
         let (Some(gilrs), Some(id)) = (&self.gilrs, self.slots[port]) else {
             return 0;
         };
@@ -485,6 +541,7 @@ impl Gamepads {
             |b| pad.is_pressed(b),
             (pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY)),
             (pad.value(Axis::DPadX), pad.value(Axis::DPadY)),
+            face,
         )
     }
 }
@@ -500,25 +557,39 @@ mod tests {
         assert_eq!(c.keyboard_mask(0, |_| false), 0);
         assert_eq!(
             c.keyboard_mask(0, down(&[Key::X, Key::Enter, Key::Left])),
-            buttons::A | buttons::START | buttons::LEFT
+            pad::A | pad::START | pad::LEFT
         );
-        assert_eq!(c.keyboard_mask(0, down(&[Key::Z])), buttons::B);
-        assert_eq!(c.keyboard_mask(0, down(&[Key::Backspace])), buttons::SELECT);
-        assert_eq!(
-            c.keyboard_mask(0, down(&[Key::RightShift])),
-            buttons::SELECT
-        );
+        assert_eq!(c.keyboard_mask(0, down(&[Key::Z])), pad::B);
+        assert_eq!(c.keyboard_mask(0, down(&[Key::Backspace])), pad::SELECT);
+        assert_eq!(c.keyboard_mask(0, down(&[Key::RightShift])), pad::SELECT);
         assert_eq!(c.keyboard_mask(0, down(&[Key::W])), 0);
         assert_eq!(
             c.keyboard_mask(1, down(&[Key::W, Key::D, Key::K, Key::J])),
-            buttons::UP | buttons::RIGHT | buttons::A | buttons::B
+            pad::UP | pad::RIGHT | pad::A | pad::B
         );
         assert_eq!(
             c.keyboard_mask(1, down(&[Key::Space, Key::LeftShift, Key::S, Key::A])),
-            buttons::START | buttons::SELECT | buttons::DOWN | buttons::LEFT
+            pad::START | pad::SELECT | pad::DOWN | pad::LEFT
         );
-        assert_eq!(c.keyboard_mask(0, |_| true), 0xFF);
-        assert_eq!(c.keyboard_mask(1, |_| true), 0xFF);
+        assert_eq!(
+            c.keyboard_mask(0, down(&[Key::F, Key::V, Key::Q, Key::E])),
+            pad::X | pad::Y | pad::L | pad::R
+        );
+        assert_eq!(
+            c.keyboard_mask(1, down(&[Key::I, Key::U, Key::O, Key::P])),
+            pad::X | pad::Y | pad::L | pad::R
+        );
+        assert_eq!(c.keyboard_mask(0, |_| true), 0x0FFF);
+        assert_eq!(c.keyboard_mask(1, |_| true), 0x0FFF);
+    }
+
+    #[test]
+    fn reset_key_is_reserved() {
+        let err = Controls::from_config("p1.l = F5").unwrap_err();
+        assert!(err.contains("reserved for reset"), "{err}");
+        let defaults = Controls::default();
+        assert_eq!(defaults.keyboard_mask(0, |k| k == RESET_KEY), 0);
+        assert_eq!(defaults.keyboard_mask(1, |k| k == RESET_KEY), 0);
     }
 
     #[test]
@@ -530,9 +601,9 @@ mod tests {
     fn config_valid_with_comments() {
         let text = "# my keys\n\n p1.a = c  # south paw\nP2.Select = Tab, LeftCtrl\n";
         let c = Controls::from_config(text).unwrap();
-        assert_eq!(c.keyboard_mask(0, |k| k == Key::C), buttons::A);
+        assert_eq!(c.keyboard_mask(0, |k| k == Key::C), pad::A);
         assert_eq!(c.keyboard_mask(0, |k| k == Key::X), 0);
-        assert_eq!(c.keyboard_mask(1, |k| k == Key::LeftCtrl), buttons::SELECT);
+        assert_eq!(c.keyboard_mask(1, |k| k == Key::LeftCtrl), pad::SELECT);
         assert_eq!(c.keyboard_mask(1, |k| k == Key::LeftShift), 0);
         assert_eq!(Controls::from_config("").unwrap(), Controls::default());
     }
@@ -610,40 +681,66 @@ mod tests {
     fn stick_deadzone() {
         assert_eq!(stick_to_dpad(0.0, 0.0), 0);
         assert_eq!(stick_to_dpad(0.49, -0.49), 0);
-        assert_eq!(stick_to_dpad(0.5, 0.0), buttons::RIGHT);
-        assert_eq!(stick_to_dpad(-0.9, 0.0), buttons::LEFT);
-        assert_eq!(stick_to_dpad(0.0, 0.7), buttons::UP);
-        assert_eq!(stick_to_dpad(0.0, -1.0), buttons::DOWN);
-        assert_eq!(stick_to_dpad(1.0, 1.0), buttons::RIGHT | buttons::UP);
+        assert_eq!(stick_to_dpad(0.5, 0.0), pad::RIGHT);
+        assert_eq!(stick_to_dpad(-0.9, 0.0), pad::LEFT);
+        assert_eq!(stick_to_dpad(0.0, 0.7), pad::UP);
+        assert_eq!(stick_to_dpad(0.0, -1.0), pad::DOWN);
+        assert_eq!(stick_to_dpad(1.0, 1.0), pad::RIGHT | pad::UP);
     }
 
     #[test]
-    fn gamepad_buttons_map_to_nes() {
-        assert_eq!(button_to_nes(Button::South), buttons::A);
-        assert_eq!(button_to_nes(Button::West), buttons::B);
-        assert_eq!(button_to_nes(Button::East), buttons::B);
-        assert_eq!(button_to_nes(Button::North), 0);
-        assert_eq!(button_to_nes(Button::Start), buttons::START);
-        assert_eq!(button_to_nes(Button::Select), buttons::SELECT);
-        assert_eq!(button_to_nes(Button::DPadRight), buttons::RIGHT);
-        assert_eq!(pad_mask(|_| true, (0.0, 0.0), (0.0, 0.0)), 0xFF);
+    fn gamepad_buttons_map_two_button() {
+        let two = |b| button_to_pad(b, FaceLayout::TwoButton);
+        assert_eq!(two(Button::South), pad::A);
+        assert_eq!(two(Button::West), pad::B);
+        assert_eq!(two(Button::East), pad::B);
+        assert_eq!(two(Button::North), 0);
+        assert_eq!(two(Button::Start), pad::START);
+        assert_eq!(two(Button::Select), pad::SELECT);
+        assert_eq!(two(Button::DPadRight), pad::RIGHT);
+        assert_eq!(two(Button::LeftTrigger), pad::L);
+        assert_eq!(two(Button::RightTrigger2), pad::R);
+        let all = pad_mask(|_| true, (0.0, 0.0), (0.0, 0.0), FaceLayout::TwoButton);
+        assert_eq!(all, pad::BASIC | pad::L | pad::R);
         let some = pad_mask(
             |b| b == Button::South || b == Button::Start,
             (-1.0, 0.0),
             (0.0, 1.0),
+            FaceLayout::TwoButton,
         );
-        assert_eq!(
-            some,
-            buttons::A | buttons::START | buttons::LEFT | buttons::UP
-        );
+        assert_eq!(some, pad::A | pad::START | pad::LEFT | pad::UP);
+    }
+
+    #[test]
+    fn gamepad_buttons_map_four_button() {
+        let four = |b| button_to_pad(b, FaceLayout::FourButton);
+        assert_eq!(four(Button::South), pad::A);
+        assert_eq!(four(Button::East), pad::B);
+        assert_eq!(four(Button::West), pad::Y);
+        assert_eq!(four(Button::North), pad::X);
+        assert_eq!(four(Button::LeftTrigger2), pad::L);
+        assert_eq!(four(Button::RightTrigger), pad::R);
+        let all = pad_mask(|_| true, (0.0, 0.0), (0.0, 0.0), FaceLayout::FourButton);
+        assert_eq!(all, 0x0FFF);
+    }
+
+    #[test]
+    fn face_layout_follows_machine_buttons() {
+        assert_eq!(FaceLayout::for_buttons(pad::BASIC), FaceLayout::TwoButton);
+        assert_eq!(FaceLayout::for_buttons(0x0FFF), FaceLayout::FourButton);
     }
 
     #[test]
     fn merged_keyboard_and_pad() {
         let c = Controls::default();
         let kb = c.keyboard_mask(0, |k| k == Key::X);
-        let pad = pad_mask(|b| b == Button::East, (0.0, 0.0), (0.0, 0.0));
-        assert_eq!(kb | pad, buttons::A | buttons::B);
+        let from_pad = pad_mask(
+            |b| b == Button::East,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            FaceLayout::TwoButton,
+        );
+        assert_eq!(kb | from_pad, pad::A | pad::B);
     }
 
     #[test]

@@ -36,13 +36,29 @@ modules and the wasm has zero imports. Keep it that way unless asked.
 
 ## 2. The C ABI
 
-Exports (all `#[unsafe(no_mangle)] pub extern "C"`): `nes_rom_buffer(len)
--> *mut u8`, `nes_load() -> i32` (0 ok, 1 error), `nes_run_frame() -> i32`
-(0 ok, 1 stopped, 2 no game), `nes_frame_ptr() -> *const u32` (256x240
-RGBA words, little-endian R,G,B,A bytes for `ImageData`),
+The global instance is a `Box<dyn Machine>` (`WebNes` is the NES one);
+the `nes_` prefix is historical and serves every machine. Exports (all
+`#[unsafe(no_mangle)] pub extern "C"`): `nes_rom_buffer(len) -> *mut u8`,
+`nes_load_system(system) -> i32` (`SYSTEM_NES` 0, `SYSTEM_GB` 1,
+`SYSTEM_GBC` 2, `SYSTEM_SNES` 3; 0 ok, 1 error or not supported yet, the
+reason in the message), `nes_load()` (= NES), `nes_frame_width()`,
+`nes_frame_height()`, `nes_frame_rate() -> f64`, `nes_button_mask()` (the
+`pad` bits the machine reads; 0 before a load), `nes_run_frame() -> i32`
+(0 ok, 1 stopped, 2 no game), `nes_frame_ptr() -> *const u32` (width x
+height RGBA words, little-endian R,G,B,A bytes for `ImageData`),
 `nes_audio_ptr()`/`nes_audio_len()` (mono f32 of the last frame),
-`nes_set_sample_rate(f64)`, `nes_set_buttons(port, mask)`, `nes_reset()`,
-`nes_message_ptr()`/`nes_message_len()` (UTF-8 error text).
+`nes_set_sample_rate(f64)`, `nes_set_buttons(port, mask)` (12-bit `pad`
+mask: A, B, Select, Start, Up, Down, Left, Right, X, Y, L, R; NES drops
+X/Y/L/R), `nes_reset()`, `nes_message_ptr()`/`nes_message_len()` (UTF-8
+error text).
+
+Adding a machine: implement `Machine` for a wrapper over the core (RGBA
+picture, `frame_size`, `frame_rate`, `buttons`), return it from
+`load_machine` for its id instead of "not supported yet", and unit test it
+natively like `nes_machine_reports_its_shape`. `main.js` already maps the
+extension to the id, sizes the canvas and the `--ar-w`/`--ar-h` aspect
+from the core, and shows X/Y (`.has-xy`) and L/R (`.has-lr`) only when
+`nes_button_mask()` has them.
 
 Adding an export:
 
@@ -73,7 +89,9 @@ view from `wasm.memory.buffer` (never cache views across calls).
   desktop defaults), on-screen pointers (`held` map for buttons,
   `dpadDirection` from the pointer offset, diagonals allowed), Gamepad API
   standard mapping (0 = A, 1 or 2 = B, 8 = Select, 9 = Start, 12-15 or the
-  left stick for the d-pad; pad 0 -> player 1, pad 1 -> player 2).
+  left stick for the d-pad, 4/6 = L and 5/7 = R; on machines with X/Y,
+  2 = Y and 3 = X instead of 2 = B; pad 0 -> player 1, pad 1 -> player 2).
+  Keyboard X/Y/L/R: F, V, Q, E as on the desktop.
 - Pacing: rAF with a time budget of 1000 / (39375000 / 655171) ms per
   frame, capped at 100 ms per tick and never negative.
 - Audio starts from a user gesture and the game never waits for it

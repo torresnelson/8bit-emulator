@@ -136,6 +136,20 @@ fn cgb_vram_banks() {
     assert_eq!(bus.ppu.vram()[0x2000], 0xBB);
 }
 
+#[test]
+fn post_boot_div_phase() {
+    // DIV reads $AB at $0100 and steps to $AC 14 M-cycles later
+    // (Mooneye `boot_div-dmgABCmgb`).
+    let mut bus = dmg_bus();
+    assert_eq!(bus.timer.counter(), POST_BOOT_DMG_COUNTER);
+    assert_eq!(bus.read(0xFF04), 0xAB);
+    bus.tick(13);
+    assert_eq!(bus.read(0xFF04), 0xAB);
+    bus.tick(1);
+    assert_eq!(bus.read(0xFF04), 0xAC);
+    assert_eq!(cgb_bus().timer.counter(), 0x1EA0);
+}
+
 // ---- Interrupts ----
 
 #[test]

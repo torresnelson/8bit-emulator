@@ -1,5 +1,8 @@
 [package]
 name = "snes-apu"
-description = "SNES audio unit without the SPC700: ARAM, SMP registers, timers, IPL ROM, S-DSP, no I/O"
+description = "SNES audio unit: SPC700 + ARAM, SMP registers, timers, IPL ROM, S-DSP, SPC files, no I/O"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+spc700 = { path = "../spc700" }

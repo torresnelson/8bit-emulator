@@ -9,8 +9,7 @@
 //! HDMA. A CPU core drives it with [`GbBus::read`], [`GbBus::write`] and
 //! [`GbBus::tick`] (one call per M-cycle), dispatches
 //! [`GbBus::pending_interrupts`] and calls [`GbBus::speed_switch`] from
-//! `STOP`. Sound registers are stored with their read masks only
-//! ([`ApuRegs`]); no sound is produced yet.
+//! `STOP`. Sound comes from the [`gb_apu`] crate ([`GbBus::apu`]).
 //!
 //! [`GameBoy`] wires the [`sm83`] CPU to the bus: load a ROM, run frames,
 //! read the frame buffer, press buttons.
@@ -38,7 +37,6 @@ mod tests;
 
 use core::fmt;
 
-pub use apu::ApuRegs;
 pub use bus::{
     GbBus, HDMA_BLOCK_MCYCLES, HRAM_SIZE, OAM_DMA_MCYCLES, SPEED_SWITCH_MCYCLES, WRAM_SIZE,
 };
@@ -46,6 +44,8 @@ pub use cartridge::{
     CartType, Cartridge, CgbSupport, HEADER_END, HEADER_START, Header, MBC2_RAM_SIZE, MbcKind,
     RAM_BANK_SIZE, ROM_BANK_SIZE,
 };
+/// The APU crate, re-exported for frontends.
+pub use gb_apu;
 pub use joypad::{Joypad, buttons};
 pub use mbc::{Mbc, Rtc};
 pub use ppu::{

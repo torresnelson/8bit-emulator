@@ -420,7 +420,10 @@ fn wave_plays_ram_nibbles_with_volume_shift() {
     apu.write(0xFF1C, 0x20); // 100%
     apu.write(0xFF1D, 0xFF);
     apu.write(0xFF1E, 0x87); // period 2 T-cycles
-    apu.tick(2); // position 1: low nibble of byte 0
+    // The first read comes a period plus 6 T-cycles after the trigger.
+    apu.tick(7);
+    assert_eq!(apu.pcm34() & 0x0F, 0, "old sample buffer");
+    apu.tick(1); // position 1: low nibble of byte 0
     assert_eq!(apu.pcm34() & 0x0F, 0x0F);
     apu.tick(2); // position 2: high nibble of byte 1
     assert_eq!(apu.pcm34() & 0x0F, 1);
@@ -429,6 +432,78 @@ fn wave_plays_ram_nibbles_with_volume_shift() {
     apu.write(0xFF1C, 0x60); // 25%
     apu.tick(2);
     assert_eq!(apu.pcm34() & 0x0F, 0x0F >> 2);
+}
+
+/// An APU with wave RAM bytes `$00, $11, .., $FF`, channel 3 on at
+/// frequency `freq` (period `2 * (2048 - freq)` T-cycles), triggered.
+fn wave_playing(model: Model, freq: u16) -> Apu {
+    let mut apu = apu(model);
+    for i in 0..16u16 {
+        apu.write(0xFF30 + i, i as u8 * 0x11);
+    }
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1C, 0x20);
+    apu.write(0xFF1D, freq as u8);
+    apu.write(0xFF1E, 0x80 | (freq >> 8) as u8);
+    apu
+}
+
+#[test]
+fn dmg_wave_ram_only_reachable_on_the_read_cycle() {
+    // Period 4: reads at T = 10 (byte 0), 14 (byte 1), 18 (byte 1).
+    let mut apu = wave_playing(Model::Dmg, 0x7FE);
+    apu.tick(9);
+    assert_eq!(apu.read(0xFF3A), 0xFF);
+    apu.tick(1);
+    assert_eq!(apu.read(0xFF3A), 0x00, "current byte, any address");
+    apu.tick(1);
+    assert_eq!(apu.read(0xFF30), 0xFF);
+    apu.write(0xFF30, 0xAB);
+    apu.tick(3);
+    apu.write(0xFF3F, 0xCD);
+    apu.write(0xFF1A, 0x00); // DAC off stops the channel
+    assert_eq!(apu.read(0xFF30), 0x00, "write outside the window lost");
+    assert_eq!(apu.read(0xFF31), 0xCD, "write in the window hit byte 1");
+}
+
+#[test]
+fn cgb_wave_ram_reads_current_byte_any_time() {
+    let mut apu = wave_playing(Model::Cgb, 0x7FE);
+    apu.tick(11);
+    assert_eq!(apu.read(0xFF3A), 0x00);
+    apu.tick(4);
+    assert_eq!(apu.read(0xFF30), 0x11);
+}
+
+#[test]
+fn dmg_retrigger_before_a_read_corrupts_wave_ram() {
+    // Period 2: position k is read at T = 8 + 2 (k - 1), and right
+    // after each read the next one is one 2 MHz tick away.
+    let mut apu = wave_playing(Model::Dmg, 0x7FF);
+    apu.tick(8); // position 1; next read: byte 1
+    apu.write(0xFF1E, 0x87);
+    apu.write(0xFF1A, 0x00);
+    assert_eq!(apu.read(0xFF30), 0x11, "byte 0 <- byte 1");
+    assert_eq!(apu.read(0xFF31), 0x11);
+
+    let mut apu = wave_playing(Model::Dmg, 0x7FF);
+    apu.tick(20); // position 7; next read: byte 4
+    apu.write(0xFF1E, 0x87);
+    apu.write(0xFF1A, 0x00);
+    let ram: Vec<u8> = (0xFF30..=0xFF37).map(|a| apu.read(a)).collect();
+    assert_eq!(ram, [0x44, 0x55, 0x66, 0x77, 0x44, 0x55, 0x66, 0x77]);
+
+    // Not just before a read, or on CGB: no corruption.
+    let mut apu = wave_playing(Model::Dmg, 0x7FE);
+    apu.tick(11);
+    apu.write(0xFF1E, 0x87);
+    apu.write(0xFF1A, 0x00);
+    assert_eq!(apu.read(0xFF30), 0x00);
+    let mut apu = wave_playing(Model::Cgb, 0x7FF);
+    apu.tick(20);
+    apu.write(0xFF1E, 0x87);
+    apu.write(0xFF1A, 0x00);
+    assert_eq!(apu.read(0xFF30), 0x00);
 }
 
 // ---- Frame sequencer and output ----

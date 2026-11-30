@@ -69,6 +69,10 @@ web/                       browser frontend (HTML, CSS, JS, audio worklet)
     tests/system.rs        hand-assembled ROMs: timing, NMI, DMA, STP/reset, audio
     tests/peterlemon.rs    krom's CPU test ROMs (PASS/FAIL from VRAM), ROM smoke run
     examples/screenshot.rs render N frames headlessly to a PNG
+  snes-dsp1/               SNES DSP-1 math coprocessor (HLE): no_std, no dependencies
+    src/lib.rs             Dsp1: DR/SR protocol, command table, address decode
+    src/ops.rs             the DSP-1 commands (projection, mode 7 raster, ...)
+    src/math.rs            fixed-point sin/cos, inverse, normalize, data ROM words
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -626,7 +630,7 @@ cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.
 | Suite | Source | Runner | Result |
 |-------|--------|--------|--------|
 | Blargg `cpu_instrs` (combined), `instr_timing`, `mem_timing`, `mem_timing-2` | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) | `tests/blargg.rs` | 4 / 4 `Passed`, plus the 11 individual `cpu_instrs` ROMs |
-| Mooneye acceptance | [mts-20240926-1737-443f6e1](https://gekkio.fi/files/mooneye-test-suite/) | `tests/mooneye.rs` | 50 / 75 pass (all CPU, timer, interrupt and OAM DMA tests except `di_timing-GS`, `halt_ime0_nointr_timing`, `halt_ime1_timing2-GS`, `timer/rapid_toggle`); most `ppu/*` and the other models' `boot_*` fail |
+| Mooneye acceptance | [mts-20240926-1737-443f6e1](https://gekkio.fi/files/mooneye-test-suite/) | `tests/mooneye.rs` | 52 / 75 pass (all CPU, timer, interrupt and OAM DMA tests except `di_timing-GS`, `halt_ime0_nointr_timing`, `halt_ime1_timing2-GS`, `timer/rapid_toggle`; `ppu/lcdon_timing-GS`, `ppu/lcdon_write_timing-GS`, `ppu/stat_irq_blocking`, `ppu/vblank_stat_intr-GS`); the other `ppu/*` and the other models' `boot_*` fail |
 | Blargg `dmg_sound`, `cgb_sound` (single ROMs) | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) | `tests/sound.rs` | 20 / 24: all but `dmg/09`, `dmg/10`, `dmg/12` (DMG wave RAM access quirks) and `cgb/09-wave read while on` |
 | dmg-acid2, cgb-acid2 | [mattcurrie/dmg-acid2](https://github.com/mattcurrie/dmg-acid2) v1.0, [cgb-acid2](https://github.com/mattcurrie/cgb-acid2) v1.1 | `tests/acid2.rs` | both match the reference image pixel for pixel |
 
@@ -733,9 +737,29 @@ its `STP` case, as its screen asks). `smoke_all_roms` runs every
 fetched ROM for 120 frames (`SNES_SMOKE_FRAMES`, `SNES_FILTER`). Both
 skip when the data is missing.
 
+## SNES DSP-1 (snes-dsp1)
+
+`snes-dsp1` is a high-level emulation of the DSP-1 math coprocessor
+(Super Mario Kart, Pilotwings and about 15 other games): the command
+set is implemented directly from the reverse-engineered fixed-point
+routines, so no NEC uPD77C25 program or data ROM is needed. The few
+data ROM words the routines read (powers of two, reciprocal seeds,
+square roots, four constants) are rebuilt from formulas.
+
+- `Dsp1::write_data`, `read_data`, `read_status` and `reset`: the DR
+  and SR ports as the SNES sees them (16-bit words LSB first, RQM, DRS
+  and DRC status bits, `$80` after a command, continuous raster).
+- `decode(Dsp1Map, rom_size, addr)`: which port a 24-bit address hits
+  on the LoROM (`$30-$3F:$8000-$FFFF`, or `$60-$6F:$0000-$7FFF` above
+  1M) and HiROM (`$00-$1F:$6000-$7FFF`) boards.
+
+Results are ready immediately (no execution time) and the DSP-1/1A bug
+of command `$28` is not modeled (the DSP-1B routine is used). Tests:
+`cargo test -p snes-dsp1`.
+
 ## Dependencies
 
-`chip8-core`, `mos6502`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
+`chip8-core`, `mos6502`, `snes-dsp1`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
 `mos6502`, `snes-apu` only on `spc700`, `snes-core` on `wdc65816` and
 `snes-apu`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`

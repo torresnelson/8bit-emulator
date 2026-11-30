@@ -49,9 +49,9 @@ pub use gb_apu;
 pub use joypad::{Joypad, buttons};
 pub use mbc::{Mbc, Rtc};
 pub use ppu::{
-    DMG_GREEN, DMG_GREY, DOTS_PER_FRAME, DOTS_PER_LINE, LINES_PER_FRAME, MODE3_MIN_DOTS, Mode,
-    OAM_SCAN_DOTS, OAM_SIZE, Ppu, SCREEN_HEIGHT, SCREEN_WIDTH, VRAM_SIZE, lcdc, rgb555_to_rgb888,
-    stat,
+    DMG_GREEN, DMG_GREY, DOTS_PER_FRAME, DOTS_PER_LINE, LCD_ON_LINE_DOTS, LINES_PER_FRAME, LY_DOT,
+    MODE2_DOT, MODE3_DOT, MODE3_MIN_DOTS, Mode, OAM_SCAN_DOTS, OAM_SIZE, Ppu, RENDER_DOT,
+    SCREEN_HEIGHT, SCREEN_WIDTH, VRAM_SIZE, lcdc, rgb555_to_rgb888, stat,
 };
 pub use serial::Serial;
 /// The CPU crate, re-exported for frontends and debuggers.

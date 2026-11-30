@@ -181,7 +181,7 @@ fn stat_registers() {
 }
 
 #[test]
-fn placeholder_line_shows_backdrop_with_brightness() {
+fn empty_line_shows_backdrop_with_brightness() {
     let mut ppu = Ppu::new();
     ppu.write(0x21, 0);
     ppu.write(0x22, 0x1F);

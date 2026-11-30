@@ -647,3 +647,32 @@ fn hdma_cancels_general_dma_on_same_channel() {
     step_to(&mut bus, 0, 20);
     assert!(!bus.dma_pending());
 }
+
+// ---- Rendering through the bus ---------------------------------------------
+
+#[test]
+fn frame_renders_through_bus_with_hdma_backdrop_gradient() {
+    let mut bus = lorom_bus();
+    // Full brightness, backdrop only; HDMA mode 3 writes $2121, $2121,
+    // $2122, $2122 each line: CGRAM color 0 = a red ramp.
+    bus.write(0x00_2100, 0x0F);
+    // Table: repeat 127 lines of 4-byte entries: index 0, 0, lo, hi.
+    let mut table = vec![0xFF];
+    for line in 0..127u16 {
+        let color = line & 0x1F; // red ramp
+        table.extend_from_slice(&[0, 0, color as u8, (color >> 8) as u8]);
+    }
+    table.push(0);
+    bus.wram[0x1000..0x1000 + table.len()].copy_from_slice(&table);
+    setup_dma(&mut bus, 0, 0x03, 0x21, 0x7E_1000, 0);
+    bus.write(0x00_420C, 0x01);
+    bus.step(1364 * 262);
+    assert!(bus.ppu.take_frame_ready());
+    let fb = bus.ppu.frame_buffer();
+    // Display line V (row V - 1) renders before that line's HDMA, so
+    // row r shows the entry written on line r.
+    assert_eq!(fb[0], 0);
+    let r5 = |v: u32| ((v << 3) | (v >> 2)) << 16;
+    assert_eq!(fb[5 * SCREEN_WIDTH], r5(5));
+    assert_eq!(fb[20 * SCREEN_WIDTH + 100], r5(20));
+}

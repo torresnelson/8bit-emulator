@@ -1,0 +1,7 @@
+[package]
+name = "snes-dsp1"
+description = "SNES DSP-1 math coprocessor, high-level emulation: no I/O, no dependencies"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

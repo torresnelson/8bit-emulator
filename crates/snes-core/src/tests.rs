@@ -159,6 +159,101 @@ fn hirom_mapping_and_sram() {
 
 // ---- Bus memory map ----------------------------------------------------
 
+// ---- DSP-1 ------------------------------------------------------------
+
+/// A DSP board image (chipset `$03`) with the given title.
+fn dsp_rom(mode: MapMode, size: usize, title: &[u8]) -> Vec<u8> {
+    let mut rom = make_rom(mode, size, 0, 1);
+    let hdr = if mode == MapMode::LoRom {
+        LOROM_HEADER
+    } else {
+        HIROM_HEADER
+    };
+    rom[hdr..hdr + 21].fill(b' ');
+    rom[hdr..hdr + title.len()].copy_from_slice(title);
+    rom[hdr + 0x16] = 0x03;
+    rom
+}
+
+fn dsp_bus(mode: MapMode, size: usize) -> SnesBus {
+    let cart = Cartridge::from_bytes(&dsp_rom(mode, size, b"SUPER MARIO KART")).unwrap();
+    SnesBus::new(cart)
+}
+
+#[test]
+fn dsp1_boards_load_but_dsp2_3_4_titles_do_not() {
+    let cart = Cartridge::from_bytes(&dsp_rom(MapMode::LoRom, 0x8_0000, b"PILOTWINGS")).unwrap();
+    assert_eq!(cart.header.coprocessor, Some(Coprocessor::Dsp));
+    assert_eq!(cart.dsp1_map(), Some(Dsp1Map::LoRom));
+    assert!(cart.require_supported().is_ok());
+    let cart =
+        Cartridge::from_bytes(&dsp_rom(MapMode::HiRom, 0x8_0000, b"SUZUKA 8 HOURS")).unwrap();
+    assert_eq!(cart.dsp1_map(), Some(Dsp1Map::HiRom));
+
+    let titles: [&[u8]; 3] = [
+        b"DUNGEON MASTER",
+        b"TOP GEAR 3000",
+        b"SD\x83K\x83\x93\x83_\x83\x80GX",
+    ];
+    for title in titles {
+        let cart = Cartridge::from_bytes(&dsp_rom(MapMode::LoRom, 0x8_0000, title)).unwrap();
+        assert_eq!(cart.dsp1_map(), None, "{}", cart.header.title_str());
+        assert_eq!(
+            cart.require_supported(),
+            Err(Error::UnsupportedCoprocessor(Coprocessor::Dsp))
+        );
+    }
+    // No DSP-1 on a plain board.
+    let cart = Cartridge::from_bytes(&make_rom(MapMode::LoRom, 0x8_0000, 0, 1)).unwrap();
+    assert_eq!(cart.dsp1_map(), None);
+    assert!(SnesBus::new(cart).dsp1.is_none());
+}
+
+/// Multiplies `$4000 * $2000` through DR at `dr`, checking SR at `sr`.
+fn dsp1_multiply(bus: &mut SnesBus, dr: u32, sr: u32) {
+    assert_eq!(bus.read(sr), 0x84, "RQM | DRC when idle");
+    for b in [0x00, 0x00, 0x40, 0x00, 0x20] {
+        bus.write(dr, b);
+    }
+    assert_eq!(bus.peek(sr), 0x80);
+    assert_eq!([bus.read(dr), bus.read(dr)], [0x00, 0x10]);
+    assert_eq!(bus.read(sr), 0x84);
+    assert_eq!(bus.read(dr), 0x80);
+}
+
+#[test]
+fn dsp1_lorom_ports() {
+    let mut bus = dsp_bus(MapMode::LoRom, 0x8_0000);
+    dsp1_multiply(&mut bus, 0x30_8000, 0x30_C000);
+    dsp1_multiply(&mut bus, 0xBF_BFFF, 0xBF_FFFF);
+    // ROM is still below bank $30 and the SR write is ignored.
+    assert_eq!(bus.read(0x00_8000), 0x78);
+    bus.write(0x30_C000, 0x00);
+    assert_eq!(bus.read(0x30_C000), 0x84);
+
+    // Above 1M the chip moves to banks $60-$6F.
+    let mut bus = dsp_bus(MapMode::LoRom, 0x20_0000);
+    dsp1_multiply(&mut bus, 0x60_0000, 0x60_4000);
+    dsp1_multiply(&mut bus, 0xEF_3FFF, 0xEF_7FFF);
+}
+
+#[test]
+fn dsp1_hirom_ports() {
+    let mut bus = dsp_bus(MapMode::HiRom, 0x8_0000);
+    dsp1_multiply(&mut bus, 0x00_6000, 0x00_7000);
+    dsp1_multiply(&mut bus, 0x9F_6FFF, 0x9F_7FFF);
+    assert_eq!(bus.peek(0x20_6000), bus.mdr, "no SRAM, no DSP at $20");
+}
+
+#[test]
+fn dsp1_resets_with_the_console() {
+    let mut bus = dsp_bus(MapMode::LoRom, 0x8_0000);
+    bus.write(0x30_8000, 0x00);
+    assert_eq!(bus.read(0x30_C000), 0x80);
+    bus.reset_io();
+    assert_eq!(bus.read(0x30_C000), 0x84);
+}
+
 #[test]
 fn wram_mirrors() {
     let mut bus = lorom_bus();

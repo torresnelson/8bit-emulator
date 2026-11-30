@@ -240,9 +240,9 @@ impl<A: ApuPort> SnesBus<A> {
     /// Frame start: copies each `HDMAEN` channel's table address and
     /// loads its first entry.
     pub(crate) fn hdma_init(&mut self) {
-        for ch in 0..8 {
-            self.dma[ch].hdma_do_transfer = false;
-            self.dma[ch].hdma_terminated = false;
+        for c in &mut self.dma {
+            c.hdma_do_transfer = false;
+            c.hdma_terminated = false;
         }
         if self.hdmaen == 0 {
             return;

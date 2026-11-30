@@ -1,6 +1,6 @@
 [package]
 name = "nes-core"
-description = "NES core: iNES loader, NROM, CPU memory map (no PPU/APU yet), no I/O"
+description = "NES core: iNES loader, NROM, CPU memory map, PPU, controllers (no APU), no I/O"
 version.workspace = true
 edition.workspace = true
 

@@ -50,7 +50,23 @@ cargo build --workspace --release
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+bash scripts/check-repo.sh
 ```
+
+`scripts/check-repo.sh` checks that tracked files are ASCII only and that the
+Claude agent and skill definitions in `.claude/` are well formed.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to
+`master`:
+
+| Job | What it checks |
+|-----|----------------|
+| Repo checks | `scripts/check-repo.sh` |
+| Rust | `cargo fmt --check`, clippy with `-D warnings`, tests, release build |
+| Frontend smoke test | runs the release `chip8` binary on a tiny ROM for 3 s under Xvfb |
+| Nix dev shell | `nix flake check` and the test suite inside `nix develop` |
 
 ## Run
 

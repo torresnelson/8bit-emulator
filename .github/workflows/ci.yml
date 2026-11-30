@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  repo:
+    name: Repo checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/check-repo.sh
+
+  rust:
+    name: Rust (fmt, clippy, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build release
+        run: cargo build --workspace --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chip8-linux-x86_64
+          path: target/release/chip8
+          retention-days: 7
+
+  smoke:
+    name: Frontend smoke test (Xvfb)
+    needs: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: chip8-linux-x86_64
+      - name: Install X11 runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth \
+            libx11-6 libxcursor1 libxrandr2 libxi6 libxkbcommon0
+      - name: Run a ROM in a virtual display
+        run: |
+          chmod +x chip8
+          # CLS, then jump to self: a minimal valid program.
+          printf '\x00\xe0\x12\x02' > loop.ch8
+          set +e
+          xvfb-run -a timeout 3 ./chip8 loop.ch8
+          rc=$?
+          set -e
+          # 124 = still running when timeout fired, i.e. the window opened
+          # and the emulator loop ran without errors.
+          if [ "$rc" -ne 124 ]; then
+            echo "chip8 exited early with status $rc" >&2
+            exit 1
+          fi
+          echo "chip8 ran for 3s under Xvfb"
+
+  nix:
+    name: Nix dev shell
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Flake check
+        run: nix flake check --no-build
+      - name: Test inside the dev shell
+        run: nix develop --command cargo test --workspace --locked

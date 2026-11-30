@@ -36,7 +36,9 @@ workspace; there is no Python code or pytest here.
 | Frontend build | `cargo build -p chip8-frontend` |
 
 A change is verified only when the format check, lint and full suite all
-pass.
+pass. Also run `bash scripts/check-repo.sh` when touching `.claude/` or any
+docs. CI (`.github/workflows/ci.yml`) runs all of these plus a release
+build, an Xvfb frontend smoke test and the suite inside `nix develop`.
 
 ## Change-To-Test Mapping
 

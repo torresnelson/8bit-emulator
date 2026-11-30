@@ -1,0 +1,7 @@
+[package]
+name = "gb-apu"
+description = "Game Boy / Game Boy Color APU (sound): no I/O, no dependencies"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

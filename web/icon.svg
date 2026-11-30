@@ -2,17 +2,17 @@
   <!-- App icon: the landscape handheld shell. Full-bleed background, art
        inside the central 80% so it also works as a maskable icon. Shell
        and bezel have the large bottom-right corner of the page's shell. -->
-  <rect width="512" height="512" fill="#262933"/>
+  <rect width="512" height="512" fill="#2b2d3a"/>
   <g transform="translate(256 256) scale(0.92) translate(-256 -256)">
-  <path d="M88 164H424a24 24 0 0 1 24 24V300a64 64 0 0 1-64 64H88a24 24 0 0 1-24-24V188a24 24 0 0 1 24-24z" fill="#7b776f"/>
-  <path d="M88 148H424a24 24 0 0 1 24 24V284a64 64 0 0 1-64 64H88a24 24 0 0 1-24-24V172a24 24 0 0 1 24-24z" fill="#bfbcb3"/>
-  <path d="M174 170H338a8 8 0 0 1 8 8V294a36 36 0 0 1-36 36H174a8 8 0 0 1-8-8V178a8 8 0 0 1 8-8z" fill="#5d6273"/>
+  <path d="M88 164H424a24 24 0 0 1 24 24V300a64 64 0 0 1-64 64H88a24 24 0 0 1-24-24V188a24 24 0 0 1 24-24z" fill="#8f8c83"/>
+  <path d="M88 148H424a24 24 0 0 1 24 24V284a64 64 0 0 1-64 64H88a24 24 0 0 1-24-24V172a24 24 0 0 1 24-24z" fill="#cfcdc6"/>
+  <path d="M174 170H338a8 8 0 0 1 8 8V294a36 36 0 0 1-36 36H174a8 8 0 0 1-8-8V178a8 8 0 0 1 8-8z" fill="#5a5c6e"/>
   <rect x="180" y="184" width="152" height="132" fill="#8b9a5b"/>
   <rect x="196" y="236" width="40" height="28" fill="#2f3a17"/>
   <rect x="256" y="212" width="60" height="16" fill="#2f3a17"/>
   <rect x="256" y="272" width="44" height="16" fill="#2f3a17"/>
-  <path d="M94 230h22v-22h20v22h22v20h-22v22h-20v-22h-22z" fill="#232327"/>
-  <circle cx="380" cy="262" r="17" fill="#a1235e"/>
-  <circle cx="416" cy="232" r="17" fill="#a1235e"/>
+  <path d="M94 230h22v-22h20v22h22v20h-22v22h-20v-22h-22z" fill="#2a2a2e"/>
+  <circle cx="380" cy="262" r="17" fill="#9c2459"/>
+  <circle cx="416" cy="232" r="17" fill="#9c2459"/>
   </g>
 </svg>

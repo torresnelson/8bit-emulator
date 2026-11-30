@@ -20,21 +20,6 @@ use gb_core::GameBoy;
 /// about 60 million).
 const MAX_MCYCLES: u64 = 150_000_000;
 
-/// The result text of ROMs that report through cartridge RAM instead of
-/// serial (`mem_timing-2`): signature `DE B0 61` at `$A001`, status at
-/// `$A000` (`$80` while running), zero-terminated text from `$A004`.
-fn sram_result(gb: &GameBoy) -> Option<String> {
-    let sig = [0xA001, 0xA002, 0xA003].map(|a| gb.bus.peek(a));
-    if sig != [0xDE, 0xB0, 0x61] || gb.bus.peek(0xA000) == 0x80 {
-        return None;
-    }
-    let text: Vec<u8> = (0xA004..0xC000u16)
-        .map(|a| gb.bus.peek(a))
-        .take_while(|&b| b != 0)
-        .collect();
-    Some(String::from_utf8_lossy(&text).into_owned())
-}
-
 /// Runs a ROM until its serial output (or cartridge RAM report) says
 /// `Passed` or `Failed`.
 fn run_rom(path: &Path) -> Result<(String, u64), String> {
@@ -44,7 +29,7 @@ fn run_rom(path: &Path) -> Result<(String, u64), String> {
     while mcycles < MAX_MCYCLES {
         gb.run_frame().map_err(|e| e.to_string())?;
         mcycles = gb.bus.mcycles();
-        if let Some(text) = sram_result(&gb) {
+        if let Some(text) = common::sram_result(&gb) {
             return Ok((text, mcycles));
         }
         let text = String::from_utf8_lossy(gb.serial_output());

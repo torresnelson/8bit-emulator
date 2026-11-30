@@ -5,4 +5,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+gb-apu = { path = "../gb-apu" }
 sm83 = { path = "../sm83" }

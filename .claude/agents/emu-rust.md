@@ -110,8 +110,9 @@ Follow the repository skills in `.claude/skills/` (preloaded above):
    failures.
 7. Ship each slice yourself, following the Workflow section of
    `CLAUDE.md`: branch from `origin/master`, commit, push, open a PR with
-   `gh pr create`, and fix the branch until CI is green. Never push to
-   `master` or force-push.
+   `gh pr create`, fix the branch until CI is green, then merge it yourself
+   with `gh pr merge <n> --merge` after confirming it merges cleanly with
+   `origin/master`. Never push to `master`, force-push, or merge a red PR.
 
 # Style rules (from the project owner)
 - Minimal, maintainable changes; no new dependencies without clear reason.

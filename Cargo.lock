@@ -327,6 +327,9 @@ version = "0.1.0"
 [[package]]
 name = "gb-core"
 version = "0.1.0"
+dependencies = [
+ "sm83",
+]
 
 [[package]]
 name = "getrandom"

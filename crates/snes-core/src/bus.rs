@@ -32,7 +32,7 @@ use crate::apu_port::{ApuLatches, ApuPort};
 use crate::cartridge::{Cartridge, Region};
 use crate::dma::DmaChannel;
 use crate::joypad::Joypad;
-use crate::ppu::Ppu;
+use crate::ppu::{Ppu, inidisp};
 
 /// Size of the work RAM.
 pub const WRAM_SIZE: usize = 128 * 1024;
@@ -552,6 +552,29 @@ impl<A: ApuPort> SnesBus<A> {
             0x420D => self.memsel = value,
             _ => {}
         }
+    }
+
+    // ---- Reset ----------------------------------------------------------
+
+    /// Reset button, bus side: the CPU I/O registers (`$4200-$420D`)
+    /// return to their power-on values, pending NMI/IRQ and DMA are
+    /// dropped and the PPU enters forced blank. WRAM, VRAM, the DMA
+    /// channel registers, the cartridge and the clock are kept, as on
+    /// hardware. The sound side is reset by the caller.
+    pub fn reset_io(&mut self) {
+        self.nmitimen = 0;
+        self.wrio = 0xFF;
+        self.htime = 0x1FF;
+        self.vtime = 0x1FF;
+        self.mdmaen = 0;
+        self.hdmaen = 0;
+        self.memsel = 0;
+        self.rdnmi = false;
+        self.timeup = false;
+        self.nmi_pending = false;
+        self.wmadd = 0;
+        self.stall = 0;
+        self.ppu.write(0x00, inidisp::FORCE_BLANK);
     }
 
     // ---- Front-end helpers ----------------------------------------------

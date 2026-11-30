@@ -7,8 +7,8 @@ workspace; there is no Python code or pytest here.
 
 - Preferred: `nix develop` from the repo root provides cargo, rustc,
   clippy, rustfmt, pkg-config, the X11/Wayland runtime libraries and
-  `alsa-lib` (needed to build `nes-frontend`, which uses `cpal`; without
-  Nix install `libasound2-dev` and `pkg-config`).
+  `alsa-lib` and `udev` (needed to build `nes-frontend`, which uses `cpal` and `gilrs`; without
+  Nix install `libasound2-dev`, `libudev-dev` and `pkg-config`).
   Flakes only see git-tracked files, so `flake.nix` must be committed.
 - Fallback when `cargo` is not on `PATH`: prefix every command with
 
@@ -57,6 +57,8 @@ workspace; there is no Python code or pytest here.
 | SingleStepTests, some opcodes, all cases | `SST_OPCODE=6b,a9 SST_LIMIT=0 cargo test -p mos6502 --test single_step -- --nocapture` |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| NES input unit tests | `cargo test -p nes-frontend input::` |
+| NES controls dump | `cargo run -p nes-frontend -- --print-controls [--input-config <file>]` |
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
 | APU test data | `scripts/fetch-apu-testdata.sh` |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
@@ -119,7 +121,7 @@ case weekly and when `crates/mos6502` changes.
   2 s in debug) and compares two recorded frame hashes; without the ROM it
   prints `skipping render test: ...`. Run with `--nocapture` to tell the
   cases apart.
-- `nes-frontend`: 6 unit tests (key mapping, 3x scaling, argument
+- `nes-frontend`: 19 unit tests (input mapping, config parsing, gamepad slots, 3x scaling, argument
   parsing, audio rate control, underrun fade, latency). The Xvfb smoke run
   exits 124 (still running after the timeout) when the window opens and
   frames run; exit 1 with a message means a load or window error. Without

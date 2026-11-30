@@ -1,20 +1,23 @@
-//! Windowed NES frontend: `nes [--mute] <rom.nes>`.
+//! Windowed NES frontend:
+//! `nes [--mute] [--input-config <path>] [--print-controls] <rom.nes>`.
 //!
 //! Shows the 256x240 picture scaled 3x and runs the console at the NTSC
 //! frame rate (about 60.1 Hz), paced by wall-clock time independently of
-//! the window refresh rate. Controller 1 is mapped to the keyboard. Sound
+//! the window refresh rate. Both controllers can be driven by the keyboard
+//! (remappable) and by gamepads, see [`input`]. Sound
 //! goes to the default output device through `cpal` (see [`audio`] for how
 //! it stays in sync); without a device it prints one warning and runs
 //! silently. Only the mappers listed by `nes_core::SUPPORTED_MAPPERS` are
 //! supported; other cartridges are rejected with an error message.
 
 mod audio;
+mod input;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use minifb::{Key, Window, WindowOptions};
-use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH, buttons};
+use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 /// Integer scale factor (minifb has no 3x scale mode, so the frontend
 /// scales the buffer itself).
@@ -27,57 +30,47 @@ const FRAME_RATE: f64 = 39_375_000.0 / 655_171.0;
 /// (dragging, suspend) does not cause a burst of catch-up frames.
 const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
 
-/// Host keys for controller 1. Several keys may map to one button.
-const KEYMAP: [(Key, u8); 9] = [
-    (Key::Up, buttons::UP),
-    (Key::Down, buttons::DOWN),
-    (Key::Left, buttons::LEFT),
-    (Key::Right, buttons::RIGHT),
-    (Key::Z, buttons::B),
-    (Key::X, buttons::A),
-    (Key::Enter, buttons::START),
-    (Key::RightShift, buttons::SELECT),
-    (Key::Backspace, buttons::SELECT),
-];
-
 fn usage() -> String {
-    "usage: nes [--mute] <rom.nes>\n\
+    "usage: nes [--mute] [--input-config <path>] [--print-controls] <rom.nes>\n\
      --mute: no sound (does not open an audio device)\n\
-     controls: arrows = d-pad, Z = B, X = A, Enter = Start,\n          \
-     Right Shift or Backspace = Select, Esc = quit"
+     --input-config <path>: keyboard mapping file (default:\n  \
+     $XDG_CONFIG_HOME/8bit-emulator/nes-input.conf if it exists)\n\
+     --print-controls: print the effective controls and exit\n\
+     Esc = quit; see --print-controls for the keys and gamepad mapping"
         .to_string()
 }
 
 /// Command line options.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Options {
-    rom: String,
+    rom: Option<String>,
     mute: bool,
+    input_config: Option<String>,
+    print_controls: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
-    let mut rom = None;
-    let mut mute = false;
-    for arg in args {
+    let mut opts = Options::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Err(usage()),
-            "--mute" => mute = true,
-            _ if rom.is_none() && !arg.starts_with('-') => rom = Some(arg),
+            "--mute" => opts.mute = true,
+            "--print-controls" => opts.print_controls = true,
+            "--input-config" => {
+                opts.input_config = Some(
+                    args.next()
+                        .ok_or_else(|| format!("--input-config needs a path\n{}", usage()))?,
+                );
+            }
+            _ if opts.rom.is_none() && !arg.starts_with('-') => opts.rom = Some(arg),
             _ => return Err(format!("unexpected argument: {arg}\n{}", usage())),
         }
     }
-    Ok(Options {
-        rom: rom.ok_or_else(usage)?,
-        mute,
-    })
-}
-
-/// Controller 1 button mask from the keys reported down by `is_down`.
-fn pressed_buttons(is_down: impl Fn(Key) -> bool) -> u8 {
-    KEYMAP
-        .iter()
-        .filter(|(key, _)| is_down(*key))
-        .fold(0, |mask, (_, button)| mask | button)
+    if opts.rom.is_none() && !opts.print_controls {
+        return Err(usage());
+    }
+    Ok(opts)
 }
 
 /// Converts palette indices to `0x00RRGGBB` and scales by [`SCALE`] with
@@ -98,7 +91,16 @@ fn scale_frame(frame: &[u8], out: &mut [u32]) {
 }
 
 fn run() -> Result<(), String> {
-    let Options { rom: path, mute } = parse_args(std::env::args().skip(1))?;
+    let opts = parse_args(std::env::args().skip(1))?;
+    let controls = input::load_controls(opts.input_config.as_deref())?;
+    if opts.print_controls {
+        println!("{}", controls.describe());
+        return Ok(());
+    }
+    let Some(path) = opts.rom else {
+        return Err(usage());
+    };
+    let mute = opts.mute;
     let rom = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let mut nes = Nes::from_ines(&rom).map_err(|e| format!("cannot load {path}: {e}"))?;
 
@@ -112,6 +114,8 @@ fn run() -> Result<(), String> {
         WindowOptions::default(),
     )
     .map_err(|e| format!("cannot open window: {e}"))?;
+    println!("{}", controls.describe());
+    let mut pads = input::Gamepads::new();
     // Caps the update loop; emulation speed comes from the time budget.
     window.set_target_fps(60);
 
@@ -136,7 +140,11 @@ fn run() -> Result<(), String> {
     let mut last = Instant::now();
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
-        nes.set_buttons(0, pressed_buttons(|key| window.is_key_down(key)));
+        pads.poll();
+        for port in 0..2 {
+            let keys = controls.keyboard_mask(port, |key| window.is_key_down(key));
+            nes.set_buttons(port, keys | pads.mask(port));
+        }
 
         let now = Instant::now();
         time_budget += (now - last).min(MAX_FRAME_TIME).as_secs_f64();
@@ -175,21 +183,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keymap_sets_button_bits() {
-        assert_eq!(pressed_buttons(|_| false), 0);
-        let mask = pressed_buttons(|k| matches!(k, Key::X | Key::Enter | Key::Left));
-        assert_eq!(mask, buttons::A | buttons::START | buttons::LEFT);
-        assert_eq!(pressed_buttons(|k| k == Key::Backspace), buttons::SELECT);
-        assert_eq!(pressed_buttons(|k| k == Key::RightShift), buttons::SELECT);
-        assert_eq!(pressed_buttons(|_| true), 0xFF);
-    }
-
-    #[test]
-    fn parses_rom_and_mute_flag() {
+    fn parses_flags_and_rom() {
         let args = |a: &[&str]| parse_args(a.iter().map(|s| s.to_string()));
         let rom = |mute| Options {
-            rom: "game.nes".into(),
+            rom: Some("game.nes".into()),
             mute,
+            ..Options::default()
         };
         assert_eq!(args(&["game.nes"]), Ok(rom(false)));
         assert_eq!(args(&["--mute", "game.nes"]), Ok(rom(true)));
@@ -197,6 +196,11 @@ mod tests {
         assert!(args(&[]).is_err());
         assert!(args(&["--loud", "game.nes"]).is_err());
         assert!(args(&["a.nes", "b.nes"]).is_err());
+        let o = args(&["--input-config", "k.conf", "game.nes"]).unwrap();
+        assert_eq!(o.input_config.as_deref(), Some("k.conf"));
+        assert!(args(&["game.nes", "--input-config"]).is_err());
+        let o = args(&["--print-controls"]).unwrap();
+        assert!(o.print_controls && o.rom.is_none());
     }
 
     #[test]

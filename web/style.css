@@ -2,7 +2,9 @@
    tall as the viewport allows, at the NES 256:240 aspect) and the
    controls take the space beside it (landscape) or below it (portrait).
    Decorative sizes are multiples of --u; control sizes use container
-   query units of the column they sit in, so they grow with that space. */
+   query units of the column they sit in, so they grow with that space.
+   The look follows the classic late-80s grey handheld turned sideways,
+   drawn from scratch: no logos or trademarked wording. */
 :root {
   /* Dynamic viewport units exclude the mobile browser bars. */
   --vw: 1vw;
@@ -14,7 +16,9 @@
   --sal: env(safe-area-inset-left, 0px);
   --hint-h: 0px;
   --pad: calc(var(--u) * 1.5);
+  /* Bezel frame: thin on the right, wider on the left for the LED. */
   --frame: max(calc(var(--u) * 1.6), 5px);
+  --frame-l: max(calc(var(--u) * 6), 24px);
   --strip-top: max(calc(var(--u) * 4.5), 14px);
   --strip-bot: max(calc(var(--u) * 3.5), 12px);
   --ctl-h: clamp(30px, calc(var(--u) * 8), 44px);
@@ -26,20 +30,29 @@
   /* Landscape: full height, unless the side columns would get too thin. */
   --canvas-w: min(
     calc((var(--inner-h) - var(--strip-top) - var(--strip-bot)) * 16 / 15),
-    calc(var(--inner-w) - 2 * var(--frame) - 2 * var(--side-min)));
+    calc(var(--inner-w) - var(--frame) - var(--frame-l) - 2 * var(--side-min)));
   --canvas-h: calc(var(--canvas-w) * 15 / 16);
-  --plastic: #cfcdc6;
-  --plastic-dark: #b3b0a7;
-  --plastic-shadow: #8f8c83;
-  --bezel: #5a5c6e;
-  --bezel-dark: #44465a;
-  --ink: #2d2f86;
-  --ab: #9c2459;
-  --ab-dark: #6e1640;
-  --dpad: #2a2a2e;
-  --pill: #8c8a93;
+  /* Palette of the classic grey handheld. */
+  --plastic: #bfbcb3;        /* shell: warm light grey plastic */
+  --plastic-hi: #d3d0c8;     /* lit top-left of the shell */
+  --plastic-dark: #a29e94;   /* shell edges, recesses, d-pad well */
+  --plastic-shadow: #7b776f; /* deep shadow, grooves, speaker slots */
+  --bezel: #5d6273;          /* screen bezel: dark slate blue-grey */
+  --bezel-dark: #464a59;
+  --line-a: #8c2858;         /* bezel line pair: maroon over navy */
+  --line-b: #343a8a;
+  --ink: #262c78;            /* printed labels: navy */
+  --ab: #a1235e;             /* A and B: deep magenta */
+  --ab-hi: #c9508a;
+  --ab-dark: #6a1440;
+  --dpad: #232327;           /* near-black d-pad */
+  --dpad-hi: #4a4a52;
+  --pill: #8d8b92;           /* Select and Start rubber */
+  --pill-dark: #646269;
   --screen-off: #8b9a5b;
-  --page: #2b2d3a;
+  --led-on: #ff3b30;
+  --led-off: #4a1c22;
+  --page: #262933;           /* page around the shell, theme-color */
   color-scheme: light dark;
 }
 
@@ -50,9 +63,11 @@
   }
 }
 
-/* Portrait: full width, at most about half the height for the screen. */
+/* Portrait: full width, at most about half the height for the screen;
+   the LED moves to the top strip, so both frames are thin. */
 @media (orientation: portrait) {
   :root {
+    --frame-l: var(--frame);
     --canvas-w: min(
       calc(var(--inner-w) - 2 * var(--frame)),
       calc((var(--inner-h) * 0.55 - var(--strip-top) - var(--strip-bot)) * 16 / 15));
@@ -75,7 +90,7 @@ html, body {
 
 body {
   height: calc(var(--vh) * 100);
-  background: radial-gradient(circle at 50% 30%, #3b3e52, var(--page));
+  background: radial-gradient(circle at 50% 30%, #363a47, var(--page));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -96,11 +111,16 @@ body {
   padding:
     calc(var(--pad) + var(--sat)) calc(var(--pad) + var(--sar))
     calc(var(--pad) + var(--sab)) calc(var(--pad) + var(--sal));
-  background: linear-gradient(170deg, #dedcd5, var(--plastic) 40%, var(--plastic-dark));
-  border-radius: calc(var(--u) * 3) calc(var(--u) * 3) calc(var(--u) * 10) calc(var(--u) * 3);
+  /* Matte plastic: lit from the top left, darker toward the corner. */
+  background:
+    radial-gradient(ellipse at 20% 10%, rgb(255 255 255 / 0.22), transparent 55%),
+    linear-gradient(165deg, var(--plastic-hi), var(--plastic) 35%, var(--plastic) 70%, var(--plastic-dark));
+  border-radius: calc(var(--u) * 2.5) calc(var(--u) * 2.5) calc(var(--u) * 13) calc(var(--u) * 2.5);
   box-shadow:
-    inset calc(var(--u) * -0.5) calc(var(--u) * -0.6) 0 var(--plastic-shadow),
-    inset calc(var(--u) * 0.3) calc(var(--u) * 0.3) 0 #ecebe6;
+    inset calc(var(--u) * -0.6) calc(var(--u) * -0.8) 0 var(--plastic-dark),
+    inset calc(var(--u) * -0.9) calc(var(--u) * -1.2) calc(var(--u) * 0.8) rgb(0 0 0 / 0.18),
+    inset calc(var(--u) * 0.3) calc(var(--u) * 0.3) 0 rgb(255 255 255 / 0.55),
+    0 calc(var(--u) * 0.6) calc(var(--u) * 2) rgb(0 0 0 / 0.45);
   display: grid;
   column-gap: var(--pad);
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -110,6 +130,24 @@ body {
     "left   screen right"
     "select screen start";
 }
+
+/* Engraved grooves along the top edge, behind the top tabs. */
+.console::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--u) * 2.5);
+  right: calc(var(--u) * 2.5);
+  top: calc(var(--sat) + var(--u) * 0.9);
+  height: calc(var(--u) * 2.4);
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--plastic-shadow) 0 1px,
+    rgb(255 255 255 / 0.5) 1px 2px,
+    transparent 2px max(calc(var(--u) * 0.9), 4px));
+  pointer-events: none;
+}
+
+.console > * { position: relative; z-index: 1; }
 
 @media (orientation: portrait) {
   .console {
@@ -135,9 +173,11 @@ body {
   padding: 0;
   cursor: pointer;
   font: inherit;
-  background: linear-gradient(#3c3d47, #23242c);
+  background: linear-gradient(var(--bezel), var(--bezel-dark));
   border-radius: 0 0 calc(var(--u) * 1.2) calc(var(--u) * 1.2);
-  box-shadow: inset 0 calc(var(--u) * -0.4) 0 #000, 0 calc(var(--u) * 0.3) 0 var(--plastic-shadow);
+  box-shadow:
+    inset 0 calc(var(--u) * -0.4) 0 rgb(0 0 0 / 0.45),
+    0 calc(var(--u) * 0.3) 0 var(--plastic-shadow);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -149,13 +189,13 @@ body {
 .fs-btn {
   grid-area: full;
   width: min(100%, max(calc(var(--u) * 20), 100px));
-  background: linear-gradient(#5d5e69, #3b3c45);
+  background: linear-gradient(var(--pill), var(--pill-dark));
 }
 
 .cart-slot input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 
 .cart-label, .fs-btn span {
-  color: #e6e3d8;
+  color: #ecebe6;
   font-weight: bold;
   letter-spacing: 0.2em;
   font-size: clamp(10px, calc(var(--u) * 2.4), 15px);
@@ -168,7 +208,13 @@ body {
 .cart-slot:focus-within .cart-label,
 .fs-btn:hover span { color: #fff; text-shadow: 0 0 calc(var(--u) * 0.8) #9fd0ff; }
 
-/* Middle: screen bezel, sized around the canvas. */
+.cart-slot:active, .fs-btn:active {
+  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.4) rgb(0 0 0 / 0.5);
+}
+
+/* Middle: screen bezel, sized around the canvas. Small corners except
+   the large bottom-right one, a line pair across the top and the power
+   LED in the wide left frame. */
 .screen-area {
   grid-area: screen;
   display: flex;
@@ -177,10 +223,14 @@ body {
 }
 
 .bezel {
-  padding: 0 var(--frame);
-  background: linear-gradient(160deg, var(--bezel), var(--bezel-dark));
-  border-radius: calc(var(--u) * 1.4) calc(var(--u) * 1.4) calc(var(--u) * 5) calc(var(--u) * 1.4);
-  box-shadow: inset 0 0 calc(var(--u) * 0.6) rgb(0 0 0 / 0.6);
+  position: relative;
+  padding: 0 var(--frame) 0 var(--frame-l);
+  background: linear-gradient(170deg, var(--bezel), var(--bezel-dark));
+  border-radius: calc(var(--u) * 1.2) calc(var(--u) * 1.2) calc(var(--u) * 7) calc(var(--u) * 1.2);
+  box-shadow:
+    inset 0 calc(var(--u) * 0.25) 0 rgb(255 255 255 / 0.12),
+    inset 0 0 calc(var(--u) * 0.6) rgb(0 0 0 / 0.5),
+    0 0 0 calc(var(--u) * 0.25) var(--plastic-dark);
   display: flex;
   flex-direction: column;
 }
@@ -189,21 +239,60 @@ body {
   height: var(--strip-top);
   display: flex;
   align-items: center;
-  gap: calc(var(--u) * 0.8);
-  color: #b9bccb;
-  font-size: clamp(7px, calc(var(--u) * 1.6), 12px);
-  letter-spacing: 0.15em;
+}
+
+.bezel-top::before {
+  /* Two thin printed lines, maroon over navy. */
+  content: "";
+  flex: 1;
+  height: max(calc(var(--u) * 1.2), 6px);
+  background: linear-gradient(
+    to bottom,
+    var(--line-a) 0 33%, transparent 33% 67%, var(--line-b) 67% 100%);
+}
+
+.power {
+  position: absolute;
+  left: 0;
+  top: calc(var(--strip-top) + var(--canvas-h) * 0.22);
+  width: var(--frame-l);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--u) * 0.6);
 }
 
 .led {
   width: clamp(6px, calc(var(--u) * 1.4), 11px);
   height: clamp(6px, calc(var(--u) * 1.4), 11px);
   border-radius: 50%;
-  background: #3d1a1a;
+  background: radial-gradient(circle at 35% 35%, #6e2b33, var(--led-off));
   box-shadow: inset 0 0 calc(var(--u) * 0.2) #000;
 }
 
-.led.on { background: #ff3b30; box-shadow: 0 0 calc(var(--u) * 1) #ff3b30; }
+.led.on {
+  background: radial-gradient(circle at 35% 35%, #ffb3ad, var(--led-on) 60%);
+  box-shadow: 0 0 calc(var(--u) * 1) var(--led-on);
+}
+
+.led-label {
+  color: #b5b9c8;
+  font-size: clamp(6px, calc(var(--u) * 1.3), 10px);
+  font-weight: bold;
+  letter-spacing: 0.1em;
+}
+
+/* Portrait: the LED sits at the left of the top line pair. */
+@media (orientation: portrait) {
+  .power {
+    position: static;
+    order: -1;
+    width: auto;
+    flex-direction: row;
+    margin-right: calc(var(--u) * 1.5);
+  }
+  .bezel-top { gap: 0; }
+}
 
 .screen {
   position: relative;
@@ -277,35 +366,57 @@ body {
 }
 
 .dpad::before {
-  /* Recessed well around the cross. */
+  /* Recessed circular well around the cross. */
   content: "";
   position: absolute;
-  inset: -6%;
+  inset: -7%;
   border-radius: 50%;
-  background: radial-gradient(circle, var(--plastic-dark) 55%, transparent 72%);
+  background: radial-gradient(circle, var(--plastic-dark) 52%, rgb(162 158 148 / 0.5) 64%, transparent 72%);
+  box-shadow: inset 0 calc(var(--u) * 0.4) calc(var(--u) * 0.8) rgb(0 0 0 / 0.12);
 }
 
 .dpad-arm, .dpad-hub {
   position: absolute;
-  background: var(--dpad);
-  box-shadow: inset 0 calc(var(--u) * -0.4) 0 #000, inset 0 calc(var(--u) * 0.2) 0 #4a4a50;
+  background: linear-gradient(160deg, #303036, var(--dpad) 60%);
+  box-shadow:
+    inset 0 calc(var(--u) * -0.4) 0 #000,
+    inset 0 calc(var(--u) * 0.2) 0 var(--dpad-hi),
+    0 calc(var(--u) * 0.5) calc(var(--u) * 0.6) rgb(0 0 0 / 0.35);
 }
 
-.dpad-arm { width: 34%; height: 34%; border-radius: 8%; }
+.dpad-arm { width: 34%; height: 34%; border-radius: 9%; }
 .dpad-arm.up { left: 33%; top: 0; }
 .dpad-arm.down { left: 33%; bottom: 0; }
 .dpad-arm.left { left: 0; top: 33%; }
 .dpad-arm.right { right: 0; top: 33%; }
-.dpad-hub { left: 32%; top: 32%; width: 36%; height: 36%; box-shadow: none; }
+.dpad-hub { left: 32%; top: 32%; width: 36%; height: 36%; box-shadow: none; background: var(--dpad); }
 .dpad-hub::after {
   content: "";
   position: absolute;
   inset: 30%;
   border-radius: 50%;
-  background: radial-gradient(circle, #1a1a1d, #303036);
+  background: radial-gradient(circle, #161619, #2e2e34);
 }
 
-.dpad-arm.pressed { filter: brightness(1.8); box-shadow: inset 0 calc(var(--u) * 0.3) 0 #000; }
+/* Small embossed arrows on the arms. */
+.dpad-arm::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border: solid transparent;
+  border-width: 0 calc(var(--u) * 0.9) calc(var(--u) * 1.1);
+  border-bottom-color: #3c3c43;
+  transform: translate(-50%, -60%);
+}
+.dpad-arm.down::after { transform: translate(-50%, -40%) rotate(180deg); }
+.dpad-arm.left::after { transform: translate(-60%, -50%) rotate(-90deg); }
+.dpad-arm.right::after { transform: translate(-40%, -50%) rotate(90deg); }
+
+.dpad-arm.pressed {
+  background: #3a3a41;
+  box-shadow: inset 0 calc(var(--u) * 0.4) calc(var(--u) * 0.3) #000;
+}
 
 /* Right: A and B, slanted like a thumb arc. */
 .ab {
@@ -313,10 +424,10 @@ body {
   display: flex;
   gap: calc(var(--ab-size) * 0.25);
   transform: rotate(-25deg);
-  padding: calc(var(--ab-size) * 0.15);
+  padding: calc(var(--ab-size) * 0.12);
   border-radius: var(--ab-size);
-  background: var(--plastic-dark);
-  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.5) var(--plastic-shadow);
+  background: linear-gradient(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.12));
+  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.5) rgb(0 0 0 / 0.18);
 }
 
 /* Browsers without container query units (before 2023). */
@@ -339,8 +450,10 @@ body {
   width: var(--ab-size);
   height: var(--ab-size);
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #c4467c, var(--ab) 55%, var(--ab-dark));
-  box-shadow: 0 calc(var(--u) * 0.6) 0 var(--ab-dark), 0 calc(var(--u) * 0.9) calc(var(--u) * 0.6) rgb(0 0 0 / 0.35);
+  background: radial-gradient(circle at 35% 30%, var(--ab-hi), var(--ab) 55%, var(--ab-dark));
+  box-shadow:
+    0 calc(var(--u) * 0.6) 0 var(--ab-dark),
+    0 calc(var(--u) * 0.9) calc(var(--u) * 0.6) rgb(0 0 0 / 0.35);
 }
 
 .btn.round span {
@@ -349,52 +462,83 @@ body {
   bottom: calc(var(--ab-size) * -0.42);
   transform: translateX(-50%) rotate(25deg);
   color: var(--ink);
+  font-style: italic;
   font-weight: bold;
   font-size: clamp(11px, calc(var(--ab-size) * 0.22), 20px);
 }
 
-.btn.pressed, .btn:active { transform: translateY(calc(var(--u) * 0.5)); box-shadow: 0 calc(var(--u) * 0.1) 0 var(--ab-dark); }
+.btn.round.pressed, .btn.round:active {
+  transform: translateY(calc(var(--u) * 0.5));
+  background: radial-gradient(circle at 35% 30%, var(--ab), var(--ab-dark));
+  box-shadow: 0 calc(var(--u) * 0.1) 0 var(--ab-dark);
+}
 
-/* Bottom: select and start next to the screen, speaker in the corner. */
+/* Bottom: Select and Start beside the screen. The button is a thumb
+   sized transparent target; its label holds the slanted rubber pill
+   (::before) with the navy wording printed under it. */
 .btn.pill {
-  position: relative;
   width: min(100%, max(calc(var(--u) * 16), 76px));
-  height: var(--ctl-h);
-  border-radius: var(--ctl-h);
-  background: linear-gradient(var(--pill), #6c6a72);
-  box-shadow: 0 calc(var(--u) * 0.4) 0 #4d4b52;
-  margin-bottom: calc(var(--u) * 0.4);
+  height: calc(var(--ctl-h) * 1.4);
+  background: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .btn.pill.select { grid-area: select; justify-self: end; }
 .btn.pill.start { grid-area: start; justify-self: start; }
-.btn.pill.pressed, .btn.pill:active { box-shadow: none; }
 
 .btn.pill span {
-  color: #f0eee8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--ctl-h) * 0.1);
+  transform: rotate(-25deg);
+  color: var(--ink);
+  font-style: italic;
   font-weight: bold;
   letter-spacing: 0.1em;
-  font-size: clamp(9px, calc(var(--u) * 2), 13px);
+  font-size: clamp(8px, calc(var(--u) * 1.8), 12px);
   pointer-events: none;
 }
 
+.btn.pill span::before {
+  content: "";
+  width: calc(var(--ctl-h) * 1.25);
+  height: calc(var(--ctl-h) * 0.36);
+  border-radius: var(--ctl-h);
+  background: linear-gradient(#a3a1a8, var(--pill) 45%, var(--pill-dark));
+  box-shadow:
+    0 calc(var(--u) * 0.35) 0 #4d4b52,
+    0 0 0 calc(var(--u) * 0.35) rgb(123 119 111 / 0.35);
+}
+
+.btn.pill.pressed span::before, .btn.pill:active span::before {
+  transform: translateY(calc(var(--u) * 0.3));
+  background: linear-gradient(var(--pill-dark), var(--pill));
+  box-shadow: 0 0 0 calc(var(--u) * 0.35) rgb(123 119 111 / 0.35);
+}
+
+/* Diagonal speaker slots in the big rounded corner. */
 .speaker {
   position: absolute;
-  right: calc(var(--u) * 5 + var(--sar));
-  bottom: calc(var(--u) * 2.5 + var(--sab));
+  right: calc(var(--u) * 5.5 + var(--sar));
+  bottom: calc(var(--u) * 3 + var(--sab));
   display: flex;
-  gap: calc(var(--u) * 0.9);
-  transform: rotate(-25deg);
+  gap: calc(var(--u) * 1);
+  transform: rotate(-30deg);
   pointer-events: none;
 }
 
 .speaker i {
   display: block;
-  width: calc(var(--u) * 0.8);
-  height: calc(var(--u) * 5);
-  border-radius: calc(var(--u) * 0.4);
-  background: var(--plastic-shadow);
-  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.3) rgb(0 0 0 / 0.5);
+  width: calc(var(--u) * 0.9);
+  height: calc(var(--u) * 6);
+  border-radius: calc(var(--u) * 0.45);
+  background: linear-gradient(90deg, #4f4c46, var(--plastic-shadow));
+  box-shadow:
+    inset calc(var(--u) * 0.2) calc(var(--u) * 0.3) calc(var(--u) * 0.3) rgb(0 0 0 / 0.55),
+    calc(var(--u) * 0.15) calc(var(--u) * 0.15) 0 rgb(255 255 255 / 0.45);
 }
 
 @media (orientation: portrait) {

@@ -1,29 +1,64 @@
 //! PPU: LCD timing, STAT / LY / LYC, VRAM, OAM, palettes and a scanline
 //! renderer.
 //!
-//! Timing per line (456 dots, 154 lines per frame): mode 2 (OAM scan)
-//! for dots 0-79, mode 3 (drawing) from dot 80 for `172 + SCX % 8 + 6 *
-//! sprites` dots, then mode 0 (HBlank); lines 144-153 are mode 1
-//! (VBlank). The whole line is rendered when mode 3 starts, from the
-//! registers at that moment; mid-line register changes are not seen.
+//! # Timing
+//!
+//! 456 dots per line, 154 lines per frame. Dots below count from the
+//! start of a line as the PPU sees it (the DMG timeline measured by
+//! SameBoy and Mooneye's `ppu/*` tests). On lines 0-143:
+//!
+//! | Dot          | Event                                                |
+//! |--------------|------------------------------------------------------|
+//! | 3            | LY changes, STAT reads mode 0, OAM reads blocked,    |
+//! |              | LY = LYC flag clears, mode 2 interrupt (lines 1-143) |
+//! | 4            | STAT mode 2, LY = LYC compared, OAM writes blocked,  |
+//! |              | mode 2 interrupt on line 0                           |
+//! | 80           | VRAM reads blocked, OAM writes allowed again (DMG)   |
+//! | 84           | STAT mode 3, VRAM and OAM blocked                    |
+//! | 89           | pixel transfer starts (the line is rendered here)    |
+//! | 256 + p      | STAT mode 0, VRAM and OAM open, HBlank DMA           |
+//! | 257 + p      | mode 0 interrupt                                     |
+//!
+//! `p` is the mode 3 penalty: `SCX % 8`, 6 dots when the window starts
+//! on the line, and per object 6 dots plus `5 - x % 8` (floored at 0)
+//! for the first object in each BG or window tile (Pan Docs, "Mode 3
+//! length"). So mode 3 lasts `172 + p` dots.
+//!
+//! Lines 144-152: LY changes at dot 2 and is compared at dot 4; line 144
+//! enters mode 1 and requests VBlank at dot 5. Line 153 reads LY = 153
+//! only for dots 2-5 and 0 after that; LYC = 153 matches during dots
+//! 6-7 and LYC = 0 from dot 12.
+//!
+//! Turning the LCD on starts line 0 without mode 2: STAT reads mode 0
+//! until dot 79, mode 3 runs from dot 79 (rendering at 84) and the line
+//! is 449 dots long, so later lines start 7 dots earlier than usual.
 //!
 //! The STAT interrupt is the rising edge of the OR of the enabled
-//! sources (LY = LYC, mode 0, mode 1, mode 2), so a source that turns on
-//! while another holds the line high is "blocked". Line 144 also counts
-//! as a mode 2 source for one dot (the VBlank-start OAM quirk).
+//! sources (the LY = LYC line and the current mode's source), so a
+//! source that turns on while another holds the line high is
+//! "blocked". STAT and VBlank interrupts reach IF 2 dots after the
+//! event: an interim offset that lines them up with where the `sm83`
+//! core samples interrupts (after the last M-cycle of an instruction)
+//! for the Mooneye tests that already pass.
+//!
+//! CPU access: [`Ppu::cpu_read_vram`] and friends return `$FF` (reads)
+//! or drop the write while the PPU owns VRAM or OAM, and CGB palette
+//! data is blocked during mode 3.
 //!
 //! Colors are `0x00RRGGBB` (the same convention as `nes-core`'s
 //! palette, ready for `minifb`). DMG shades come from
 //! [`Ppu::set_dmg_shades`] (default [`DMG_GREEN`]); CGB colors convert
 //! RGB555 by bit replication, without LCD color correction.
 //!
-//! Not modeled: VRAM / OAM / palette access blocking during modes 2-3,
-//! the blank first frame after turning the LCD on, the LY = 153 -> 0
-//! early switch, the DMG STAT write interrupt bug, and exact mode 3
-//! length (window and fine sprite penalties).
+//! Not modeled: mid-line register changes (the whole line is rendered
+//! at dot 89 from the registers at that moment), CGB-specific PPU
+//! timing (a CGB uses the DMG timeline above), the blank first frame
+//! after turning the LCD on, the DMG STAT write interrupt bug, the OAM
+//! corruption bug and window corner cases (`WX` = 0 or 166).
 //!
 //! Reference: Pan Docs, "Rendering", "LCD Control", "LCD Status
-//! Registers", "Palettes", "VRAM Tile Data", "VRAM Tile Maps", "OAM".
+//! Registers", "Palettes", "VRAM Tile Data", "VRAM Tile Maps", "OAM";
+//! SameBoy `Core/display.c`.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -42,6 +77,34 @@ pub const MODE3_MIN_DOTS: u32 = 172;
 /// VRAM size: one 8 KiB bank on DMG, two on CGB.
 pub const VRAM_SIZE: usize = 0x4000;
 pub const OAM_SIZE: usize = 0xA0;
+
+/// Dot of a visible line where LY changes.
+pub const LY_DOT: u32 = 3;
+/// Dot of a visible line where STAT starts reading mode 2.
+pub const MODE2_DOT: u32 = 4;
+/// Dot of a visible line where STAT starts reading mode 3.
+pub const MODE3_DOT: u32 = MODE2_DOT + OAM_SCAN_DOTS;
+/// Dot of a visible line where the pixel transfer (and rendering)
+/// starts.
+pub const RENDER_DOT: u32 = MODE3_DOT + 5;
+/// Dots from [`RENDER_DOT`] to mode 0 without any penalty.
+const TRANSFER_DOTS: u32 = MODE3_MIN_DOTS - 5;
+/// Dot where VRAM reads become blocked (DMG).
+const VRAM_READ_BLOCK_DOT: u32 = MODE3_DOT - 4;
+/// Dot where CGB palette data becomes blocked.
+const PALETTE_BLOCK_DOT: u32 = MODE3_DOT + 3;
+/// Length of line 0 after the LCD is turned on.
+pub const LCD_ON_LINE_DOTS: u32 = DOTS_PER_LINE - 7;
+/// Dot of the LCD-on line 0 where STAT starts reading mode 3.
+const LCD_ON_MODE3_DOT: u32 = 79;
+/// Dot of the LCD-on line 0 where rendering starts.
+const LCD_ON_RENDER_DOT: u32 = 84;
+/// Dot of a visible line where the next line's mode 2 source is armed.
+const MODE2_ARM_DOT: u32 = DOTS_PER_LINE - 2;
+/// [`MODE2_ARM_DOT`] for the LCD-on line 0.
+const LCD_ON_MODE2_ARM_DOT: u32 = LCD_ON_LINE_DOTS - 2;
+/// Dots between a PPU interrupt event and its IF bit.
+const IRQ_DELAY_DOTS: u8 = 2;
 
 /// Classic green DMG shades, lightest first.
 pub const DMG_GREEN: [u32; 4] = [0xE0F8D0, 0x88C070, 0x346856, 0x081820];
@@ -87,6 +150,26 @@ struct ObjPixel {
     behind_bg: bool,
 }
 
+/// Which CPU accesses the PPU currently blocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Blocked {
+    oam_read: bool,
+    oam_write: bool,
+    vram_read: bool,
+    vram_write: bool,
+    palette: bool,
+}
+
+impl Blocked {
+    const ALL: Blocked = Blocked {
+        oam_read: true,
+        oam_write: true,
+        vram_read: true,
+        vram_write: true,
+        palette: true,
+    };
+}
+
 #[derive(Debug, Clone)]
 pub struct Ppu {
     vram: Vec<u8>,
@@ -97,6 +180,7 @@ pub struct Ppu {
     stat: u8,
     scy: u8,
     scx: u8,
+    /// LY as the CPU reads it.
     ly: u8,
     lyc: u8,
     bgp: u8,
@@ -111,11 +195,27 @@ pub struct Ppu {
     /// OPRI bit 0: 1 = DMG-style sprite priority by X.
     opri: u8,
     cgb: bool,
+    /// Mode as STAT bits 0-1 read it.
     mode: Mode,
+    /// Line being timed (0-153); LY follows it a few dots later.
+    line: u8,
     /// Dot within the current line.
     dot: u32,
-    mode3_dots: u32,
+    /// The current line is line 0 right after the LCD was turned on.
+    lcd_on_line: bool,
+    /// Dot where mode 3 of the current line ends.
+    mode0_dot: u32,
+    /// Value compared with LYC, or `None` while the comparison is
+    /// between lines (the flag reads 0).
+    ly_compare: Option<u8>,
+    /// STAT bit 2.
+    lyc_flag: bool,
+    /// The LY = LYC interrupt source.
+    lyc_line: bool,
+    /// Mode whose STAT interrupt source is active, if any.
+    irq_mode: Option<Mode>,
     stat_line: bool,
+    blocked: Blocked,
     window_line: u8,
     /// LY matched WY at some point this frame.
     wy_triggered: bool,
@@ -127,14 +227,19 @@ pub struct Ppu {
     dmg_shades: [u32; 4],
     /// Interrupt bits requested since the last [`Ppu::take_interrupts`].
     interrupts: u8,
+    /// Interrupt bits on their way to [`Ppu::interrupts`].
+    delayed_irq: u8,
+    /// Dots until `delayed_irq` is delivered.
+    delayed_irq_dots: u8,
     /// Mode 0 started since the last [`Ppu::take_hblank`].
     hblank: bool,
 }
 
 impl Ppu {
-    /// A PPU in the post-boot state (LCD on, LCDC = `$91`, BGP = `$FC`).
-    /// `cgb` selects CGB mode (VRAM bank 1, color palettes, CGB
-    /// priorities).
+    /// A PPU in the post-boot state (LCD on, LCDC = `$91`, BGP = `$FC`)
+    /// at dot 3 of line 0, in the dot phase the boot ROM's LCD-on write
+    /// leaves (see [`Ppu::write_register`]). `cgb` selects CGB mode
+    /// (VRAM bank 1, color palettes, CGB priorities).
     pub fn new(cgb: bool) -> Self {
         Ppu {
             vram: vec![0; VRAM_SIZE],
@@ -157,10 +262,20 @@ impl Ppu {
             ocps: 0,
             opri: 0,
             cgb,
-            mode: Mode::OamScan,
-            dot: 0,
-            mode3_dots: MODE3_MIN_DOTS,
+            mode: Mode::HBlank,
+            line: 0,
+            dot: LY_DOT,
+            lcd_on_line: false,
+            mode0_dot: u32::MAX,
+            ly_compare: Some(0),
+            lyc_flag: true,
+            lyc_line: true,
+            irq_mode: None,
             stat_line: false,
+            blocked: Blocked {
+                oam_read: true,
+                ..Blocked::default()
+            },
             window_line: 0,
             wy_triggered: false,
             off_dots: 0,
@@ -169,6 +284,8 @@ impl Ppu {
             frame_count: 0,
             dmg_shades: DMG_GREEN,
             interrupts: 0,
+            delayed_irq: 0,
+            delayed_irq_dots: 0,
             hblank: false,
         }
     }
@@ -177,15 +294,24 @@ impl Ppu {
         self.cgb
     }
 
+    /// Mode as STAT reports it.
     pub fn mode(&self) -> Mode {
         self.mode
     }
 
+    /// LY as the CPU reads it.
     pub fn ly(&self) -> u8 {
         self.ly
     }
 
-    /// Dot within the current line (0-455).
+    /// Line being timed (0-153). Differs from [`Ppu::ly`] for a few
+    /// dots at each line start and on line 153.
+    pub fn line(&self) -> u8 {
+        self.line
+    }
+
+    /// Dot within the current line (0-455; the line after LCD-on ends
+    /// at [`LCD_ON_LINE_DOTS`]).
     pub fn dot(&self) -> u32 {
         self.dot
     }
@@ -251,24 +377,60 @@ impl Ppu {
         usize::from(self.vram_bank) * 0x2000 + usize::from(addr & 0x1FFF)
     }
 
-    /// Reads `$8000-$9FFF` in the bank selected by VBK.
+    /// Reads `$8000-$9FFF` in the bank selected by VBK, ignoring PPU
+    /// blocking (DMA, debuggers).
     pub fn read_vram(&self, addr: u16) -> u8 {
         self.vram[self.vram_index(addr)]
     }
 
-    /// Writes `$8000-$9FFF` in the bank selected by VBK.
+    /// Writes `$8000-$9FFF` in the bank selected by VBK, ignoring PPU
+    /// blocking (DMA, tests).
     pub fn write_vram(&mut self, addr: u16, value: u8) {
         let i = self.vram_index(addr);
         self.vram[i] = value;
     }
 
-    /// Reads `$FE00-$FE9F` (low address byte, modulo the OAM size).
+    /// CPU read of VRAM: `$FF` while the PPU owns it.
+    pub fn cpu_read_vram(&self, addr: u16) -> u8 {
+        if self.blocked.vram_read {
+            0xFF
+        } else {
+            self.read_vram(addr)
+        }
+    }
+
+    /// CPU write to VRAM: dropped while the PPU owns it.
+    pub fn cpu_write_vram(&mut self, addr: u16, value: u8) {
+        if !self.blocked.vram_write {
+            self.write_vram(addr, value);
+        }
+    }
+
+    /// Reads `$FE00-$FE9F` (low address byte, modulo the OAM size),
+    /// ignoring PPU blocking.
     pub fn read_oam(&self, addr: u16) -> u8 {
         self.oam[usize::from(addr & 0xFF) % OAM_SIZE]
     }
 
+    /// Writes OAM, ignoring PPU blocking (OAM DMA, tests).
     pub fn write_oam(&mut self, addr: u16, value: u8) {
         self.oam[usize::from(addr & 0xFF) % OAM_SIZE] = value;
+    }
+
+    /// CPU read of OAM: `$FF` while the PPU owns it.
+    pub fn cpu_read_oam(&self, addr: u16) -> u8 {
+        if self.blocked.oam_read {
+            0xFF
+        } else {
+            self.read_oam(addr)
+        }
+    }
+
+    /// CPU write to OAM: dropped while the PPU owns it.
+    pub fn cpu_write_oam(&mut self, addr: u16, value: u8) {
+        if !self.blocked.oam_write {
+            self.write_oam(addr, value);
+        }
     }
 
     /// Reads a PPU register (`$FF40-$FF4B`, `$FF4F`, `$FF68-$FF6C`).
@@ -276,13 +438,8 @@ impl Ppu {
         match addr {
             0xFF40 => self.lcdc,
             0xFF41 => {
-                let mode = if self.lcd_on() { self.mode as u8 } else { 0 };
-                let lyc = if self.ly == self.lyc {
-                    stat::LYC_EQUAL
-                } else {
-                    0
-                };
-                0x80 | self.stat | lyc | mode
+                let lyc = if self.lyc_flag { stat::LYC_EQUAL } else { 0 };
+                0x80 | self.stat | lyc | self.mode as u8
             }
             0xFF42 => self.scy,
             0xFF43 => self.scx,
@@ -295,23 +452,37 @@ impl Ppu {
             0xFF4B => self.wx,
             0xFF4F if self.cgb => 0xFE | self.vram_bank,
             0xFF68 if self.cgb => 0x40 | self.bcps,
-            0xFF69 if self.cgb => self.bg_palette[usize::from(self.bcps & 0x3F)],
+            0xFF69 if self.cgb && !self.blocked.palette => {
+                self.bg_palette[usize::from(self.bcps & 0x3F)]
+            }
             0xFF6A if self.cgb => 0x40 | self.ocps,
-            0xFF6B if self.cgb => self.obj_palette[usize::from(self.ocps & 0x3F)],
+            0xFF6B if self.cgb && !self.blocked.palette => {
+                self.obj_palette[usize::from(self.ocps & 0x3F)]
+            }
             0xFF6C if self.cgb => 0xFE | self.opri,
             _ => 0xFF,
         }
     }
 
     /// Writes a PPU register. `$FF46` (OAM DMA) belongs to the bus.
+    ///
+    /// Turning the LCD on starts line 0 at dot 0 at the moment of the
+    /// write, so with the bus ticking 4 dots before each CPU access the
+    /// CPU sees dots that are multiples of 4 from then on.
     pub fn write_register(&mut self, addr: u16, value: u8) {
         match addr {
             0xFF40 => self.write_lcdc(value),
-            0xFF41 => self.stat = value & 0x78,
+            0xFF41 => {
+                self.stat = value & 0x78;
+                self.update_stat();
+            }
             0xFF42 => self.scy = value,
             0xFF43 => self.scx = value,
             0xFF44 => {}
-            0xFF45 => self.lyc = value,
+            0xFF45 => {
+                self.lyc = value;
+                self.update_stat();
+            }
             0xFF47 => self.bgp = value,
             0xFF48 => self.obp0 = value,
             0xFF49 => self.obp1 = value,
@@ -320,35 +491,46 @@ impl Ppu {
             0xFF4F if self.cgb => self.vram_bank = value & 0x01,
             0xFF68 if self.cgb => self.bcps = value & 0xBF,
             0xFF69 if self.cgb => {
-                self.bg_palette[usize::from(self.bcps & 0x3F)] = value;
+                // A blocked write is lost but still advances the index.
+                if !self.blocked.palette {
+                    self.bg_palette[usize::from(self.bcps & 0x3F)] = value;
+                }
                 self.bcps = auto_increment(self.bcps);
             }
             0xFF6A if self.cgb => self.ocps = value & 0xBF,
             0xFF6B if self.cgb => {
-                self.obj_palette[usize::from(self.ocps & 0x3F)] = value;
+                if !self.blocked.palette {
+                    self.obj_palette[usize::from(self.ocps & 0x3F)] = value;
+                }
                 self.ocps = auto_increment(self.ocps);
             }
             0xFF6C if self.cgb => self.opri = value & 0x01,
             _ => {}
         }
-        self.update_stat_line();
     }
 
     fn write_lcdc(&mut self, value: u8) {
         let was_on = self.lcd_on();
         self.lcdc = value;
         if was_on && !self.lcd_on() {
-            // LY resets and the screen goes blank (lightest color).
+            // LY resets, STAT reads mode 0 and the screen goes blank
+            // (lightest color). The LY = LYC flag keeps its value.
             self.ly = 0;
+            self.line = 0;
             self.dot = 0;
             self.mode = Mode::HBlank;
+            self.blocked = Blocked::default();
             self.off_dots = 0;
+            self.interrupts |= core::mem::take(&mut self.delayed_irq);
+            self.delayed_irq_dots = 0;
             let blank = self.blank_color();
             self.frame.fill(blank);
         } else if !was_on && self.lcd_on() {
-            self.ly = 0;
+            self.line = 0;
             self.dot = 0;
-            self.mode = Mode::OamScan;
+            self.lcd_on_line = true;
+            self.mode0_dot = u32::MAX;
+            self.irq_mode = None;
             self.window_line = 0;
             self.wy_triggered = false;
         }
@@ -382,55 +564,231 @@ impl Ppu {
             }
             return;
         }
-        self.dot += 1;
-        if self.dot == DOTS_PER_LINE {
-            self.dot = 0;
-            self.next_line();
-        } else if self.ly < SCREEN_HEIGHT as u8 {
-            if self.dot == OAM_SCAN_DOTS {
-                self.mode = Mode::Drawing;
-                self.render_line();
-            } else if self.mode == Mode::Drawing && self.dot == OAM_SCAN_DOTS + self.mode3_dots {
-                self.mode = Mode::HBlank;
-                self.hblank = true;
+        if self.delayed_irq_dots > 0 {
+            self.delayed_irq_dots -= 1;
+            if self.delayed_irq_dots == 0 {
+                self.interrupts |= core::mem::take(&mut self.delayed_irq);
             }
         }
-        self.update_stat_line();
-    }
-
-    fn next_line(&mut self) {
-        self.ly += 1;
-        if self.ly == SCREEN_HEIGHT as u8 {
-            self.mode = Mode::VBlank;
-            self.interrupts |= interrupt::VBLANK;
-            self.frame_ready = true;
-            self.frame_count += 1;
-        } else if self.ly == LINES_PER_FRAME {
-            self.ly = 0;
-            self.mode = Mode::OamScan;
-            self.window_line = 0;
-            self.wy_triggered = false;
-        } else if self.ly < SCREEN_HEIGHT as u8 {
-            self.mode = Mode::OamScan;
+        self.dot += 1;
+        let line_dots = if self.lcd_on_line {
+            LCD_ON_LINE_DOTS
+        } else {
+            DOTS_PER_LINE
+        };
+        if self.dot == line_dots {
+            self.dot = 0;
+            self.lcd_on_line = false;
+            self.line += 1;
+            if self.line == LINES_PER_FRAME {
+                self.line = 0;
+                self.window_line = 0;
+                self.wy_triggered = false;
+            }
+        }
+        match self.line {
+            0..=143 if self.lcd_on_line => self.lcd_on_line_event(),
+            0..=143 => self.visible_line_event(),
+            144..=152 => self.vblank_line_event(),
+            _ => self.last_line_event(),
         }
     }
 
-    fn update_stat_line(&mut self) {
-        let line = self.lcd_on()
-            && ((self.stat & stat::LYC_INT != 0 && self.ly == self.lyc)
-                || match self.mode {
-                    Mode::HBlank => self.stat & stat::MODE0_INT != 0,
-                    Mode::VBlank => {
-                        self.stat & stat::MODE1_INT != 0
-                            || (self.stat & stat::MODE2_INT != 0
-                                && self.ly == SCREEN_HEIGHT as u8
-                                && self.dot == 0)
-                    }
-                    Mode::OamScan => self.stat & stat::MODE2_INT != 0,
-                    Mode::Drawing => false,
-                });
+    /// Lines 0-143.
+    fn visible_line_event(&mut self) {
+        match self.dot {
+            LY_DOT => {
+                self.ly = self.line;
+                self.mode = Mode::HBlank;
+                self.blocked.oam_read = true;
+                if self.line != 0 {
+                    // The mode 2 interrupt comes one dot before STAT
+                    // changes, except on line 0.
+                    self.irq_mode = Some(Mode::OamScan);
+                    self.ly_compare = None;
+                } else {
+                    self.ly_compare = Some(0);
+                }
+                self.update_stat();
+            }
+            MODE2_DOT => {
+                self.mode = Mode::OamScan;
+                self.blocked.oam_write = true;
+                self.ly_compare = Some(self.line);
+                self.irq_mode = Some(Mode::OamScan);
+                self.update_stat();
+                self.irq_mode = None;
+                self.update_stat();
+            }
+            VRAM_READ_BLOCK_DOT => {
+                self.blocked.vram_read = !self.cgb;
+                self.blocked.oam_write = self.cgb;
+            }
+            MODE3_DOT => {
+                self.mode = Mode::Drawing;
+                self.blocked = Blocked {
+                    palette: false,
+                    ..Blocked::ALL
+                };
+                self.update_stat();
+            }
+            PALETTE_BLOCK_DOT => self.blocked.palette = true,
+            RENDER_DOT => self.start_transfer(),
+            // The mode 2 source is armed at the end of the line (but
+            // only checked when something updates the STAT line).
+            MODE2_ARM_DOT => {
+                if self.line != 143 {
+                    self.irq_mode = Some(Mode::OamScan);
+                }
+            }
+            dot => self.mode0_event(dot),
+        }
+    }
+
+    /// Line 0 right after the LCD is turned on: no mode 2.
+    fn lcd_on_line_event(&mut self) {
+        match self.dot {
+            1 => {
+                self.mode = Mode::HBlank;
+                self.irq_mode = None;
+                self.blocked = Blocked::default();
+                self.ly_compare = Some(0);
+                self.update_stat();
+            }
+            77 => self.blocked.oam_write = true,
+            LCD_ON_MODE3_DOT => {
+                self.mode = Mode::Drawing;
+                self.blocked = Blocked {
+                    vram_read: !self.cgb,
+                    vram_write: !self.cgb,
+                    palette: false,
+                    ..Blocked::ALL
+                };
+            }
+            81 => self.blocked.palette = true,
+            LCD_ON_RENDER_DOT => {
+                self.blocked.vram_read = true;
+                self.blocked.vram_write = true;
+                self.start_transfer();
+            }
+            LCD_ON_MODE2_ARM_DOT => self.irq_mode = Some(Mode::OamScan),
+            dot => self.mode0_event(dot),
+        }
+    }
+
+    fn mode0_event(&mut self, dot: u32) {
+        if dot == self.mode0_dot {
+            self.mode = Mode::HBlank;
+            self.irq_mode = Some(Mode::HBlank);
+            self.blocked = Blocked::default();
+            self.hblank = true;
+        } else if dot == self.mode0_dot.wrapping_add(1) {
+            self.update_stat();
+        }
+    }
+
+    /// Renders the line and schedules the end of mode 3.
+    fn start_transfer(&mut self) {
+        let penalty = self.render_line();
+        self.mode0_dot = self.dot + TRANSFER_DOTS + penalty;
+    }
+
+    /// Lines 144-152.
+    fn vblank_line_event(&mut self) {
+        match self.dot {
+            0 => {
+                self.ly_compare = None;
+                self.update_stat();
+            }
+            2 => {
+                self.ly = self.line;
+                // VBlank start also counts as a mode 2 event.
+                if self.line == 144 && !self.stat_line && self.stat & stat::MODE2_INT != 0 {
+                    self.raise(interrupt::STAT);
+                }
+            }
+            4 => {
+                self.ly_compare = Some(self.line);
+                self.update_stat();
+            }
+            5 if self.line == 144 => {
+                self.mode = Mode::VBlank;
+                self.raise(interrupt::VBLANK);
+                if !self.stat_line && self.stat & stat::MODE2_INT != 0 {
+                    self.raise(interrupt::STAT);
+                }
+                self.irq_mode = Some(Mode::VBlank);
+                self.update_stat();
+                self.frame_ready = true;
+                self.frame_count += 1;
+            }
+            _ => {}
+        }
+    }
+
+    /// Line 153: LY reads 0 early.
+    fn last_line_event(&mut self) {
+        match self.dot {
+            0 => {
+                self.ly_compare = None;
+                self.update_stat();
+            }
+            2 => self.ly = 153,
+            6 => {
+                self.ly = 0;
+                self.ly_compare = Some(153);
+                self.update_stat();
+            }
+            8 => {
+                self.ly_compare = None;
+                self.update_stat();
+            }
+            12 => {
+                self.ly_compare = Some(0);
+                self.update_stat();
+            }
+            _ => {}
+        }
+    }
+
+    /// Requests `bits` after [`IRQ_DELAY_DOTS`].
+    fn raise(&mut self, bits: u8) {
+        if IRQ_DELAY_DOTS == 0 {
+            self.interrupts |= bits;
+            return;
+        }
+        self.delayed_irq |= bits;
+        if self.delayed_irq_dots == 0 {
+            self.delayed_irq_dots = IRQ_DELAY_DOTS;
+        }
+    }
+
+    /// Recomputes the LY = LYC flag and the STAT interrupt line, and
+    /// requests the STAT interrupt on its rising edge. Frozen while the
+    /// LCD is off.
+    fn update_stat(&mut self) {
+        if !self.lcd_on() {
+            return;
+        }
+        match self.ly_compare {
+            Some(ly) => {
+                self.lyc_flag = ly == self.lyc;
+                self.lyc_line = self.lyc_flag;
+            }
+            // Between lines the flag reads 0 but the interrupt source
+            // keeps its level.
+            None => self.lyc_flag = false,
+        }
+        let mode_source = match self.irq_mode {
+            Some(Mode::HBlank) => stat::MODE0_INT,
+            Some(Mode::VBlank) => stat::MODE1_INT,
+            Some(Mode::OamScan) => stat::MODE2_INT,
+            Some(Mode::Drawing) | None => 0,
+        };
+        let line =
+            self.stat & mode_source != 0 || (self.stat & stat::LYC_INT != 0 && self.lyc_line);
         if line && !self.stat_line {
-            self.interrupts |= interrupt::STAT;
+            self.raise(interrupt::STAT);
         }
         self.stat_line = line;
     }
@@ -466,7 +824,9 @@ impl Ppu {
         (found, count)
     }
 
-    fn render_line(&mut self) {
+    /// Draws line LY into the frame and returns the mode 3 penalty in
+    /// dots (fine scroll, window start, objects).
+    fn render_line(&mut self) -> u32 {
         let ly = usize::from(self.ly);
         let mut bg_index = [0u8; SCREEN_WIDTH];
         let mut bg_priority = [false; SCREEN_WIDTH];
@@ -550,7 +910,18 @@ impl Ppu {
             8
         };
         let (mut sprites, count) = self.scan_oam(height);
-        self.mode3_dots = MODE3_MIN_DOTS + u32::from(self.scx & 7) + 6 * count as u32;
+        let mut penalty = u32::from(self.scx & 7);
+        let window_start = if window_drawn {
+            penalty += 6;
+            Some(u32::from(self.wx.saturating_sub(7)))
+        } else {
+            None
+        };
+        // The DMG skips object fetches when objects are off; the CGB
+        // still pays for them.
+        if self.cgb || self.lcdc & lcdc::OBJ_ENABLE != 0 {
+            penalty += self.obj_penalty(&sprites[..count], window_start);
+        }
 
         if self.lcdc & lcdc::OBJ_ENABLE != 0 && count > 0 {
             let by_x = !self.cgb || self.opri & 1 != 0;
@@ -586,6 +957,40 @@ impl Ppu {
         }
 
         self.frame[ly * SCREEN_WIDTH..(ly + 1) * SCREEN_WIDTH].copy_from_slice(&row);
+        penalty
+    }
+
+    /// Mode 3 dots spent fetching `sprites` (Pan Docs, "Mode 3 length"):
+    /// 6 per object, plus, for the first object whose leftmost pixel
+    /// falls in a given BG or window tile, the pixels of that tile right
+    /// of it minus 2 (at least 0). OAM X = 0 counts as the tile's first
+    /// pixel whatever SCX is; X >= 168 is never fetched.
+    /// `window_start` is the screen X where the window begins.
+    fn obj_penalty(&self, sprites: &[u8], window_start: Option<u32>) -> u32 {
+        let scx = u32::from(self.scx & 7);
+        // Bits 0-21: BG tiles; bits 32-52: window tiles.
+        let mut seen: u64 = 0;
+        let mut dots = 0;
+        for &index in sprites {
+            let x = u32::from(self.oam[usize::from(index) * 4 + 1]);
+            if x >= 168 {
+                continue;
+            }
+            let (tile, offset) = match window_start {
+                Some(start) if x >= start + 8 => {
+                    let p = x - 8 - start;
+                    (32 + p / 8, p % 8)
+                }
+                _ if x == 0 => (0, 0),
+                _ => ((x + scx) / 8, (x + scx) % 8),
+            };
+            if seen & (1 << tile) == 0 {
+                seen |= 1 << tile;
+                dots += 5u32.saturating_sub(offset);
+            }
+            dots += 6;
+        }
+        dots
     }
 
     fn draw_sprite(&self, index: usize, height: i16, obj: &mut [Option<ObjPixel>; SCREEN_WIDTH]) {

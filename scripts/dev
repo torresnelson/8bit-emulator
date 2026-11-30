@@ -5,6 +5,8 @@
 #   instantly instead of re-evaluating the flake on every call.
 # - Links `testdata/` to a cache shared by every worktree, so ROMs and test
 #   suites are downloaded once.
+# - Seeds a new worktree's `target/` from the main checkout's build, so
+#   agents rebuild only what changed instead of every dependency.
 set -eo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -13,6 +15,15 @@ mkdir -p "$cache/testdata"
 
 if [ ! -e "$root/testdata" ] && [ ! -L "$root/testdata" ]; then
   ln -s "$cache/testdata" "$root/testdata"
+fi
+
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+if [ "$main" != "$root" ] && [ ! -e "$root/target" ] && [ -d "$main/target" ]; then
+  # -a keeps mtimes so cargo's fingerprints still treat dependencies as
+  # fresh; reflinks make it instant where the filesystem supports them.
+  echo "scripts/dev: seeding target/ from $main/target" >&2
+  cp -a --reflink=auto "$main/target" "$root/target.tmp.$$"
+  mv "$root/target.tmp.$$" "$root/target"
 fi
 
 key=$(cat "$root/flake.nix" "$root/flake.lock" | sha256sum | cut -c1-16)

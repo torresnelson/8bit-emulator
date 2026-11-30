@@ -49,13 +49,16 @@ workspace; there is no Python code or pytest here.
   feeds `crates/sm83/tests/single_step.rs`; `testdata/cpu_instrs/`
   (Blargg's individual ROMs) feeds `crates/sm83/tests/cpu_instrs.rs`.
   CI does not fetch them, so both runners skip there.
+- `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB; README
+  "SPC700 test suite") feeds `crates/spc700/tests/single_step.rs`. CI does
+  not fetch it, so the runner skips there.
 
 ## Commands
 
 | Purpose | Command |
 |---------|---------|
 | Full suite | `cargo test --workspace` |
-| One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`) |
+| One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`, `spc700`) |
 | Filter by name | `cargo test -p mos6502 <substring>` |
 | NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mmc3 m227 mapper a12` |
 | nestest golden log | `cargo test -p nes-core --test nestest -- --nocapture` |
@@ -72,6 +75,7 @@ workspace; there is no Python code or pytest here.
 | SM83 unit tests | `cargo test -p sm83 --lib` |
 | SM83 SingleStepTests | `cargo test -p sm83 --test single_step -- --nocapture` (`SST_OPCODE=3e,cb11`, `SST_LIMIT=n`, `SST_SM83_DIR`) |
 | Blargg cpu_instrs | `cargo test -p sm83 --test cpu_instrs -- --nocapture` |
+| SPC700 SingleStepTests | `cargo test -p spc700 --test single_step -- --nocapture` (filter: `SST_OPCODE=9e,cf`, `SST_LIMIT=<n>`) |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | NES input unit tests | `cargo test -p nes-frontend input::` |
@@ -109,6 +113,7 @@ case weekly and when `crates/mos6502` changes.
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
 | `crates/sm83/**` | `cargo test -p sm83` with the SM83 suite data present (`--nocapture` to see the counts), then the full suite |
 | `scripts/fetch-sm83-testdata.sh` | `bash scripts/fetch-sm83-testdata.sh 3e cb11 cpu_instrs`, then `cargo test -p sm83 -- --nocapture` |
+| `crates/spc700/**` | `cargo test -p spc700` with `testdata/spc700/v1` present (all 256,000 cases), then the full suite |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
 | `scripts/fetch-apu-testdata.sh` | `bash scripts/fetch-apu-testdata.sh`, then `cargo test -p nes-core --test apu_test -- --nocapture` |
@@ -144,6 +149,10 @@ case weekly and when `crates/mos6502` changes.
   models them as one-byte no-ops), and all 11 `cpu_instrs` ROMs print
   `Passed` (about 0.9 s). Without data each prints `skipping ...` and
   passes.
+- `spc700`: 36 unit tests plus 1 test in `tests/single_step.rs`, all
+  passing. With the data present it passes 256,000 / 256,000 cases (all
+  256 opcodes: registers, RAM, cycle count and every bus cycle) in about
+  0.5 s; without it, it prints `skipping SingleStepTests spc700: ...`.
 - `nes-core`: 155 unit tests (including the mapper tests, the A12/IRQ
   wiring checks with a probe mapper and 34 APU tests in
   `src/apu/tests.rs`) plus 2 integration tests in

@@ -43,6 +43,10 @@ crates/
     tests/nestest.rs       nestest golden-log runner
     tests/render.rs        headless nestest menu rendering (frame hashes)
   nes-web/                 nes-core as a wasm32 C ABI for the browser page
+  spc700/                  Sony SPC700 CPU (SNES sound CPU): no_std, no dependencies
+    src/lib.rs             registers, Bus trait (read/write/idle), all 256 opcodes
+    src/opcodes.rs         opcode mnemonics
+    tests/single_step.rs   SingleStepTests spc700 runner
 web/                       browser frontend (HTML, CSS, JS, audio worklet)
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
@@ -571,9 +575,31 @@ cargo test -p sm83 --test cpu_instrs -- --nocapture
 | SingleStepTests `sm83/v1` | [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) | `crates/sm83/tests/single_step.rs` | 498,000 / 498,000 cases (registers, RAM, M-cycles, per-cycle bus accesses); `STOP` and `HALT` skipped (the suite models them as 1-byte no-ops) |
 | Blargg `cpu_instrs` | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) `cpu_instrs/individual/` | `crates/sm83/tests/cpu_instrs.rs` | 11 / 11 ROMs print `Passed` (minimal bus: flat RAM, timer, serial capture, `LY = 144`) |
 
+## SPC700 test suite
+
+`spc700` is checked against Tom Harte's
+[SingleStepTests/spc700](https://github.com/SingleStepTests/spc700) (MIT,
+`v1/`, 256 files of 1000 cases, about 80 MB unpacked). Fetch it into the
+gitignored `testdata/spc700/` (shared across worktrees by `scripts/dev`):
+
+```sh
+mkdir -p testdata/spc700
+curl -L https://codeload.github.com/SingleStepTests/spc700/tar.gz/refs/heads/main \
+  | tar xz -C testdata/spc700 --strip-components=1
+cargo test -p spc700 --test single_step -- --nocapture
+SST_OPCODE=9e,cf cargo test -p spc700 --test single_step -- --nocapture
+```
+
+Each case runs one `Cpu::step` and compares the registers, the listed RAM,
+the cycle count and every bus cycle (reads and writes with address and
+value, `wait` cycles against `Bus::idle`). `SLEEP`/`STOP` cases record
+7 cycles of the halted loop, so the runner keeps stepping until it has
+run as many. Result: 256,000 / 256,000 cases (all 256 opcodes), about
+0.5 s. Without the data the runner prints `skipping ...` and passes.
+
 ## Dependencies
 
-`chip8-core`, `mos6502` and `wdc65816` have no dependencies; `nes-core` depends only on
+`chip8-core`, `mos6502`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
 `mos6502`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a

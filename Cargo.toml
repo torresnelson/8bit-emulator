@@ -11,3 +11,9 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+
+# Emulator test suites (nestest, SingleStepTests, ...) run millions of
+# instructions; light optimization makes them several times faster while
+# keeping debug assertions and quick builds.
+[profile.test]
+opt-level = 1

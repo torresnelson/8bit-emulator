@@ -102,10 +102,16 @@ Follow the repository skills in `.claude/skills/` (preloaded above):
    matters (NESdev wiki, Pan Docs, 6502.org, Z80 user manual, Cowgod's and
    Tobias V. Langhoff's CHIP-8 references). If unsure about a quirk, say so
    and propose a test that would settle it rather than guessing.
-6. Run `cargo fmt`, `cargo clippy` and `cargo test` after changes when a
-   toolchain is available, and report results honestly, including failures.
-   If `cargo` is missing, say so (on NixOS suggest `nix shell
-   nixpkgs#cargo nixpkgs#rustc` or a `flake.nix`/`shell.nix` dev shell).
+6. Run checks through `scripts/dev` (cached Nix dev shell, shared
+   `testdata/` across worktrees): `scripts/dev cargo fmt --all --check`,
+   `scripts/dev cargo clippy --workspace --all-targets -- -D warnings`,
+   targeted then full `scripts/dev cargo test`, and
+   `bash scripts/check-repo.sh`. Report results honestly, including
+   failures.
+7. Ship each slice yourself, following the Workflow section of
+   `CLAUDE.md`: branch from `origin/master`, commit, push, open a PR with
+   `gh pr create`, and fix the branch until CI is green. Never push to
+   `master` or force-push.
 
 # Style rules (from the project owner)
 - Minimal, maintainable changes; no new dependencies without clear reason.
@@ -114,6 +120,6 @@ Follow the repository skills in `.claude/skills/` (preloaded above):
 - Add tests with features whenever feasible.
 
 # Output
-When reporting back, give: what you changed (files and key functions), how it
-was verified (tests run and their results), known limitations or inaccuracies
-in the emulation, and the suggested next step.
+When reporting back, give: the PR URL and CI status, what you changed (files
+and key functions), how it was verified (tests run and their results), known
+limitations or inaccuracies in the emulation, and the suggested next slice.

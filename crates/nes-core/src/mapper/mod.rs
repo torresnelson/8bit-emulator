@@ -16,6 +16,7 @@ use crate::cartridge::{Header, Mirroring};
 
 mod axrom;
 mod cnrom;
+mod m227;
 mod mmc1;
 mod mmc3;
 mod nrom;
@@ -23,6 +24,7 @@ mod uxrom;
 
 pub use axrom::Axrom;
 pub use cnrom::Cnrom;
+pub use m227::M227;
 pub use mmc1::Mmc1;
 pub use mmc3::{A12_LOW_FILTER_DOTS, IrqBehavior, Mmc3};
 pub use nrom::Nrom;
@@ -37,6 +39,7 @@ pub const SUPPORTED_MAPPERS: &[(u16, &str)] = &[
     (3, "CNROM"),
     (4, "MMC3"),
     (7, "AxROM"),
+    (227, "multicart 227"),
 ];
 
 /// Builds the board for `header.mapper` after checking that the ROM sizes
@@ -49,6 +52,7 @@ pub fn create(header: &Header, mem: &CartMemory) -> Result<Box<dyn Mapper>, Erro
         3 => Box::new(Cnrom::new(header, mem)?),
         4 => Box::new(Mmc3::new(header, mem)?),
         7 => Box::new(Axrom::new(header, mem)?),
+        227 => Box::new(M227::new(header, mem)?),
         mapper => return Err(Error::UnsupportedMapper { mapper }),
     })
 }
@@ -109,6 +113,14 @@ pub trait Mapper: fmt::Debug + MapperClone {
     fn notify_ppu_a12(&mut self, addr: u16, ppu_cycle: u64) {
         let _ = (addr, ppu_cycle);
     }
+
+    /// Called by [`Nes::reset`] (the console's reset button). Boards whose
+    /// registers are cleared by the reset line (many multicarts return to
+    /// their menu) override this; the default keeps every register, as on
+    /// boards that only reset at power-on.
+    ///
+    /// [`Nes::reset`]: crate::Nes::reset
+    fn reset(&mut self) {}
 }
 
 /// Lets `Box<dyn Mapper>` be cloned; implemented for every `Clone`

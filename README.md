@@ -320,14 +320,17 @@ Supported cartridges (`nes_core::mapper::SUPPORTED_MAPPERS`):
 | 3 | CNROM | 16K or 32K fixed | 8K banks switched by `$8000-$FFFF` writes | AND bus conflicts |
 | 4 | MMC3 (TxROM) | four 8K windows: two switchable, second-last bank at `$8000` or `$C000`, last fixed; 8K PRG RAM (enable / write-protect) | 2x 2K + 4x 1K banks, halves swappable, ROM or RAM | scanline IRQ from filtered PPU A12 rises; Sharp IRQ behavior, NEC MMC3A for NES 2.0 submapper 4 |
 | 7 | AxROM | 32K switchable at `$8000` | 8K RAM | single-screen select; bus conflicts only for NES 2.0 submapper 2 |
+| 227 | multicart address latch (e.g. 1200-in-1) | 16K/32K NROM or UNROM-like (`$C000` fixed to inner bank 0 or 7) in 128K outer blocks, up to 1M; 8K PRG RAM only with battery | 8K RAM, write-protected in NROM modes on multicarts | mirroring from the latch; the reset button returns to the menu; solder-pad menu select (submapper 1) not emulated |
 
 Mirroring is horizontal, vertical or four-screen as set in the header.
 Bus conflicts (the written value ANDed with the ROM byte at the address)
 apply unless a NES 2.0 header sets submapper 1 (no conflicts). Any other
 mapper is rejected with a message such as `mapper 5 is not supported
-(supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM)`. Boards live in
+(supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 227 multicart
+227)`. Boards live in
 `crates/nes-core/src/mapper/`, one file each, behind the `Mapper` trait
-(CPU `$4020-$FFFF`, CHR, mirroring, IRQ line, PPU A12 notifications); a
+(CPU `$4020-$FFFF`, CHR, mirroring, IRQ line, PPU A12 notifications,
+reset button); a
 new board adds its file plus one arm in `mapper::create`. No game ROMs are
 included or linked here.
 

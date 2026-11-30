@@ -60,6 +60,9 @@ struct OamDma {
     active: bool,
     /// M-cycles before the first byte moves.
     delay: u8,
+    /// OAM is cut off from the CPU: from the first transfer cycle to the
+    /// last one, and through the start-up cycle of a restart.
+    blocking: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -297,7 +300,7 @@ impl GbBus {
             0x8000..=0x9FFF => self.ppu.read_vram(addr),
             0xC000..=0xFDFF => self.wram[self.wram_index(addr)],
             0xFE00..=0xFE9F => {
-                if self.dma.active {
+                if self.dma.blocking {
                     0xFF
                 } else {
                     self.ppu.read_oam(addr)
@@ -325,7 +328,7 @@ impl GbBus {
                 self.wram[i] = value;
             }
             0xFE00..=0xFE9F => {
-                if !self.dma.active {
+                if !self.dma.blocking {
                     self.ppu.write_oam(addr, value);
                 }
             }
@@ -404,10 +407,13 @@ impl GbBus {
             index: 0,
             active: true,
             delay: 1,
+            // A restart keeps OAM blocked through its start-up cycle.
+            blocking: self.dma.blocking,
         };
     }
 
-    /// OAM DMA in progress (OAM reads `$FF` to the CPU).
+    /// OAM DMA in progress (OAM reads `$FF` to the CPU while bytes
+    /// move).
     pub fn oam_dma_active(&self) -> bool {
         self.dma.active
     }
@@ -420,13 +426,19 @@ impl GbBus {
             self.dma.delay -= 1;
             return;
         }
+        // OAM stays blocked for the CPU access of the last transfer
+        // cycle and is released one M-cycle later (Mooneye
+        // `oam_dma_timing`).
+        if usize::from(self.dma.index) == OAM_SIZE {
+            self.dma.active = false;
+            self.dma.blocking = false;
+            return;
+        }
+        self.dma.blocking = true;
         let i = self.dma.index;
         let value = self.dma_source_read(self.dma.source + u16::from(i));
         self.ppu.write_oam(u16::from(i), value);
         self.dma.index += 1;
-        if usize::from(self.dma.index) == OAM_SIZE {
-            self.dma.active = false;
-        }
     }
 
     /// What a DMA unit reads at `addr`: ROM, VRAM, cartridge RAM or WRAM;

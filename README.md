@@ -29,6 +29,10 @@ crates/
     src/lib.rs             registers, Bus trait, addressing, execution
     src/opcodes.rs         opcode decoder (mnemonic, mode, base cycles)
     src/tests.rs           per-instruction-group unit tests
+  wdc65816/                WDC 65C816 CPU (SNES 5A22): no_std, no dependencies
+    src/lib.rs             registers, Bus trait (24-bit, idle cycles), interrupts
+    src/exec.rs            addressing modes, decoder and execution
+    tests/single_step.rs   SingleStepTests 65816 runner
   nes-core/                NES: no_std + alloc, depends on mos6502
     src/lib.rs             Nes, CPU memory map (NesBus), errors
     src/cartridge.rs       iNES / NES 2.0 header, Cartridge (memory + mapper)
@@ -526,6 +530,29 @@ What the suites changed in `mos6502`:
   "AND with high byte + 1, corrupt the high byte on page cross" model, as
   SingleStepTests do; real chips vary on these.
 
+## 65816 test suite
+
+The `wdc65816` crate (the SNES CPU core) is checked against Tom Harte's
+[SingleStepTests/65816](https://github.com/SingleStepTests/65816): one
+file per opcode and mode (`v1/<op>.n.json`, `v1/<op>.e.json`), 10000
+cases each (200 for `MVN`/`MVP`), about 3.1 GB. Not committed; fetch it
+into the shared `testdata/` folder:
+
+```sh
+git clone --depth 1 https://github.com/SingleStepTests/65816 testdata/65816
+cargo test -p wdc65816 --test single_step -- --nocapture
+SST_OPCODE=54,a9.e SST_LIMIT=0 cargo test -p wdc65816 --test single_step -- --nocapture
+```
+
+All 5,080,400 cases pass: registers, RAM and every bus cycle (address,
+value and read/write for memory cycles, address for internal cycles;
+the trailing address-less cycle after `WAI`/`STP` is not counted).
+`MVN`/`MVP` cases step until `PC` leaves the instruction. Environment
+variables: `SST65816_DIR` (data folder, default `testdata/65816/v1`),
+`SST_OPCODE` (hex opcodes, optional `.n`/`.e` suffix) and `SST_LIMIT`
+(cases per file, default 1000, `0` for all). Interrupts, `WAI` wake-up
+and `STP` are not in the suite; unit tests cover them.
+
 ## SM83 CPU
 
 `crates/sm83` is the Sharp SM83 core of the Game Boy and Game Boy Color
@@ -572,7 +599,7 @@ run as many. Result: 256,000 / 256,000 cases (all 256 opcodes), about
 
 ## Dependencies
 
-`chip8-core`, `mos6502` and `spc700` have no dependencies; `nes-core` depends only on
+`chip8-core`, `mos6502`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
 `mos6502`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a

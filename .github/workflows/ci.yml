@@ -22,14 +22,14 @@ jobs:
     name: Repo checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: bash scripts/check-repo.sh
 
   rust:
     name: Rust (fmt, clippy, test, build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -42,7 +42,7 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build release
         run: cargo build --workspace --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: chip8-linux-x86_64
           path: target/release/chip8
@@ -53,7 +53,7 @@ jobs:
     needs: rust
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: chip8-linux-x86_64
       - name: Install X11 runtime
@@ -82,7 +82,7 @@ jobs:
     name: Nix dev shell
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
       - name: Flake check
         run: nix flake check --no-build

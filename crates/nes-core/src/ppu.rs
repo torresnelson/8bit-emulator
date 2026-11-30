@@ -18,8 +18,13 @@
 //! Every address the PPU drives (rendering fetches, `PPUADDR` and
 //! `PPUDATA` accesses) is reported to the cartridge through
 //! [`Cartridge::notify_ppu_a12`] with a running dot counter, so mappers
-//! that watch A12 (MMC3) need no PPU changes. The sprite fetches of dots
-//! 257-320 are reported together at dot 257.
+//! that watch A12 (MMC3) need no PPU changes. Sprite pattern bytes are
+//! read at dot 257, but their addresses are reported at the dots the
+//! hardware fetches them (dots 257-320: garbage nametable fetches on the
+//! first 4 dots of each 8-dot slot, pattern fetches on the last 4), so
+//! the MMC3 counter clocks at dot 261 with sprites at `$1000`. Outside
+//! rendering, `v` drives the address bus, so the new `v` after a
+//! `PPUDATA` access is reported too.
 //!
 //! Output is a 256x240 buffer of palette indices (`$00-$3F`); convert with
 //! [`NES_PALETTE`].
@@ -149,6 +154,9 @@ pub struct Ppu {
     // Sprites for the scanline being drawn.
     sprites: [LineSprite; 8],
     sprite_count: usize,
+    /// Pattern addresses of the 8 sprite slots fetched on dots 257-320
+    /// (tile `$FF` for unused slots), reported to the mapper there.
+    sprite_fetch_addrs: [u16; 8],
 
     frame_buffer: Vec<u8>,
 }
@@ -193,6 +201,7 @@ impl Ppu {
             at_shift_hi: 0,
             sprites: [LineSprite::default(); 8],
             sprite_count: 0,
+            sprite_fetch_addrs: [0; 8],
             frame_buffer: vec![0; SCREEN_WIDTH * SCREEN_HEIGHT],
         }
     }
@@ -312,7 +321,7 @@ impl Ppu {
                     self.read_buffer = self.fetch(addr, cart);
                     buffered
                 };
-                self.increment_v();
+                self.increment_v_on_bus(cart);
                 value
             }
             // Write-only registers return the I/O latch.
@@ -394,7 +403,7 @@ impl Ppu {
             }
             _ => {
                 self.vram_write(self.v & 0x3FFF, value, cart);
-                self.increment_v();
+                self.increment_v_on_bus(cart);
             }
         }
     }
@@ -508,7 +517,10 @@ impl Ppu {
                 } else {
                     self.sprite_count = 0;
                 }
-                self.fetch_empty_sprite_slots(cart);
+                self.fill_empty_sprite_slots();
+            }
+            if (257..=320).contains(&dot) {
+                self.sprite_fetch_bus(dot, cart);
             }
         } else if dot == 257 {
             self.sprite_count = 0;
@@ -672,7 +684,9 @@ impl Ppu {
                 };
                 table + u16::from(tile) * 16 + row
             };
-            let (mut lo, mut hi) = (self.fetch(addr, cart), self.fetch(addr + 8, cart));
+            // The mapper sees these addresses later, on the slot's dots.
+            self.sprite_fetch_addrs[self.sprite_count] = addr;
+            let (mut lo, mut hi) = (self.vram_read(addr, cart), self.vram_read(addr + 8, cart));
             if attr & 0x40 != 0 {
                 lo = lo.reverse_bits();
                 hi = hi.reverse_bits();
@@ -691,7 +705,7 @@ impl Ppu {
     /// The hardware fetches tile `$FF` for each unused sprite slot (also
     /// on the pre-render line), so A12 follows the sprite pattern table
     /// every rendered scanline. Only the mapper sees these fetches.
-    fn fetch_empty_sprite_slots(&mut self, cart: &mut Cartridge) {
+    fn fill_empty_sprite_slots(&mut self) {
         let addr = if self.sprite_height() == 16 {
             // Tile $FF: odd => table $1000, tile pair $FE/$FF.
             0x1FE0
@@ -700,9 +714,31 @@ impl Ppu {
         } else {
             0x0FF0
         };
-        for _ in self.sprite_count..8 {
-            cart.notify_ppu_a12(addr, self.cycle);
-            cart.notify_ppu_a12(addr + 8, self.cycle);
+        for slot in self.sprite_count..8 {
+            self.sprite_fetch_addrs[slot] = addr;
+        }
+    }
+
+    /// Reports the address bus of dots 257-320 to the mapper: per 8-dot
+    /// slot, two garbage nametable fetches then the pattern low and high
+    /// bytes.
+    fn sprite_fetch_bus(&mut self, dot: u16, cart: &mut Cartridge) {
+        let offset = dot - 257;
+        let addr = self.sprite_fetch_addrs[usize::from(offset / 8)];
+        match offset % 8 {
+            0 | 2 => cart.notify_ppu_a12(0x2000 | (self.v & 0x0FFF), self.cycle),
+            4 => cart.notify_ppu_a12(addr, self.cycle),
+            6 => cart.notify_ppu_a12(addr + 8, self.cycle),
+            _ => {}
+        }
+    }
+
+    /// Outside rendering `v` drives the PPU address bus, so a `PPUDATA`
+    /// increment can raise A12 (MMC3 counter clock).
+    fn increment_v_on_bus(&mut self, cart: &mut Cartridge) {
+        self.increment_v();
+        if !self.rendering_enabled() {
+            cart.notify_ppu_a12(self.v & 0x3FFF, self.cycle);
         }
     }
 

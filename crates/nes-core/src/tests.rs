@@ -130,7 +130,7 @@ fn rejects_unsupported_mapper() {
     );
     assert_eq!(
         alloc::format!("{}", Error::UnsupportedMapper { mapper: 5 }),
-        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM)"
+        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM)"
     );
 }
 
@@ -502,19 +502,20 @@ fn a12_rises(cart: &Cartridge) -> u16 {
 
 #[test]
 fn ppu_reports_one_a12_rise_per_rendered_line() {
-    // Background at $0000, sprites at $1000: A12 rises once per line at
-    // the sprite fetches, empty slots included (240 visible lines plus
-    // the pre-render line).
+    // Background at $0000, sprites at $1000: A12 rises at each of the 8
+    // sprite slot fetches of a line (garbage nametable fetches pull it low
+    // in between; the MMC3 filter only counts the first), empty slots
+    // included, on 240 visible lines plus the pre-render line.
     let mut cart = probe_cart(&ines(1, 1, 0, 0));
     let mut ppu = Ppu::new();
     ppu.write_register(0, ctrl::SPRITE_TABLE, &mut cart);
     ppu.write_register(1, mask::SHOW_BG | mask::SHOW_SPRITES, &mut cart);
     assert_eq!(frame_length(&mut ppu, &mut cart), 341 * 262);
-    assert_eq!(a12_rises(&cart), 241);
+    assert_eq!(a12_rises(&cart), 241 * 8);
     // Rendering off: the PPU drives no fetches.
     ppu.write_register(1, 0, &mut cart);
     frame_length(&mut ppu, &mut cart);
-    assert_eq!(a12_rises(&cart), 241);
+    assert_eq!(a12_rises(&cart), 241 * 8);
 }
 
 #[test]
@@ -528,6 +529,30 @@ fn ppuaddr_and_ppudata_report_a12() {
     ppu.read_register(7, &mut cart); // and a read at $0001
     set_addr(&mut ppu, &mut cart, 0x1FFF);
     assert_eq!(a12_rises(&cart), 2);
+    // With rendering off `v` drives the bus, so the PPUDATA increment from
+    // $0FFF to $1000 raises A12 (blargg mmc3_test_2 3-A12_clocking #5/#6).
+    set_addr(&mut ppu, &mut cart, 0x0FFF);
+    ppu.read_register(7, &mut cart);
+    assert_eq!(a12_rises(&cart), 3);
+    set_addr(&mut ppu, &mut cart, 0x0FFF);
+    ppu.write_register(7, 0, &mut cart);
+    assert_eq!(a12_rises(&cart), 4);
+}
+
+#[test]
+fn sprite_fetch_a12_rise_is_at_dot_261() {
+    // Background at $0000, sprites at $1000: the first sprite pattern
+    // fetch (slot 0, dot 261) is the first A12 rise of the line.
+    let mut cart = probe_cart(&ines(1, 1, 0, 0));
+    let mut ppu = Ppu::new();
+    ppu.write_register(0, ctrl::SPRITE_TABLE, &mut cart);
+    ppu.write_register(1, mask::SHOW_BG | mask::SHOW_SPRITES, &mut cart);
+    while !(ppu.scanline() == 0 && ppu.dot() == 261) {
+        ppu.tick(&mut cart);
+    }
+    assert_eq!(a12_rises(&cart), 0);
+    ppu.tick(&mut cart);
+    assert_eq!(a12_rises(&cart), 1);
 }
 
 #[test]

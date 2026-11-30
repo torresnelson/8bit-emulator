@@ -25,6 +25,13 @@ workspace; there is no Python code or pytest here.
 - `testdata/nestest/nestest.nes` and `testdata/nestest/nestest.log` (8991
   lines) feed `crates/nes-core/tests/nestest.rs`. Download commands are in
   `README.md` ("NES CPU: nestest"); CI fetches them before the Test step.
+- 6502 suites (README "6502 test suites"), fetched by
+  `scripts/fetch-6502-testdata.sh`: `testdata/klaus/` (Klaus Dormann
+  functional test and the assembled decimal test, `decimal` target needs
+  `dasm`) feeds `crates/mos6502/tests/klaus.rs`;
+  `testdata/single-step/nes6502/` and `testdata/single-step/6502/`
+  (SingleStepTests, about 1.1 GB each) feed
+  `crates/mos6502/tests/single_step.rs`.
 
 ## Commands
 
@@ -36,6 +43,10 @@ workspace; there is no Python code or pytest here.
 | nestest golden log | `cargo test -p nes-core --test nestest -- --nocapture` |
 | nestest by hand | `cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes [testdata/nestest/nestest.log]` |
 | Ignored suite runners | `cargo test -p <crate> -- --ignored` |
+| 6502 suite data | `scripts/fetch-6502-testdata.sh klaus sst` (plus `sst6502`; `nix shell nixpkgs#dasm -c scripts/fetch-6502-testdata.sh decimal`) |
+| Klaus functional + decimal | `cargo test -p mos6502 --test klaus -- --nocapture` |
+| SingleStepTests | `cargo test -p mos6502 --test single_step -- --nocapture` |
+| SingleStepTests, some opcodes, all cases | `SST_OPCODE=6b,a9 SST_LIMIT=0 cargo test -p mos6502 --test single_step -- --nocapture` |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Frontend build | `cargo build -p chip8-frontend` |
@@ -52,7 +63,8 @@ frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`);
 |---------------|-----------|
 | `crates/chip8-core/**` | `cargo test -p chip8-core`, then the full suite |
 | `crates/chip8-frontend/**` | `cargo clippy -p chip8-frontend --all-targets -- -D warnings` |
-| `crates/mos6502/**` | `cargo test -p mos6502`, then `cargo test -p nes-core` (nestest), then the full suite |
+| `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest), then the full suite |
+| `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
@@ -61,7 +73,15 @@ frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`);
 ## Known Outcomes
 
 - `chip8-core`: 46 unit tests, all passing.
-- `mos6502`: 53 unit tests, all passing.
+- `mos6502`: 72 unit tests plus 3 tests in `tests/klaus.rs` and 2 in
+  `tests/single_step.rs`, all passing. With the data present (check with
+  `--nocapture`): the functional test reaches the success trap `$3469`
+  after 30,646,177 instructions (about 1.5 s), the decimal test ends with
+  `ERROR = 0` (about 0.9 s), and SingleStepTests pass every case of all
+  244 non-`JAM` opcodes in both `nes6502` and `6502` (default 1000 cases
+  per file: about 7 s per variant on 4 cores; `SST_LIMIT=0`: 2,440,000
+  cases per variant, about 5 s each on 12 cores). The `JAM` opcodes are
+  skipped by design. Without data each prints `skipping ...` and passes.
 - `nes-core`: 19 unit tests plus 2 integration tests in `tests/nestest.rs`,
   all passing. With the data present, `nestest_matches_golden_log` matches
   all 8991 lines and ends with `$02 = $03 = $00` (about 0.01 s); without it,

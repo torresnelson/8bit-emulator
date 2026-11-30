@@ -46,6 +46,10 @@ web/                       browser frontend (HTML, CSS, JS, audio worklet)
     examples/screenshot.rs render N frames headlessly to a PPM image
   nes-frontend/            `nes` binary: window, keyboard + gamepads (src/input.rs), pacing (minifb),
                            audio output (cpal, src/audio.rs)
+  snes-apu/                SNES audio unit minus the SPC700: no_std + alloc
+    src/lib.rs             Apu: ARAM, $F0-$FF registers, timers, ports, IPL ROM
+    src/dsp.rs             S-DSP: BRR, Gaussian, ADSR/GAIN, noise, echo + FIR
+    src/resample.rs        32 kHz -> host rate linear resampler (f32)
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -521,6 +525,31 @@ What the suites changed in `mos6502`:
   `LAX #imm` use the magic constant `$EE`, and the `SH*` stores use the
   "AND with high byte + 1, corrupt the high byte on page cross" model, as
   SingleStepTests do; real chips vary on these.
+
+## SNES audio unit (snes-apu)
+
+`snes-apu` is everything in the SNES sound module except the SPC700 CPU
+(which lives in its own crate and drives this one through a bus adapter):
+
+- `Apu::read`, `Apu::write` and `Apu::tick(spc_cycles)`: the S-SMP memory
+  map (64K ARAM, the `$F0-$FF` registers, the 64-byte IPL boot ROM at
+  `$FFC0` while CONTROL bit 7 is set) and its clocks at 1.024 MHz: timers
+  0/1 at 8 kHz, timer 2 at 64 kHz, one DSP sample every 32 clocks.
+- `Apu::cpu_read_port` / `Apu::cpu_write_port`: the S-CPU side of the four
+  `$2140-$2143` ports (two separate latches per port).
+- `Apu::take_samples` (interleaved stereo `f32`) or `take_samples_mono`
+  at `set_sample_rate` (default 44.1 kHz), like `nes-core`'s APU; the raw
+  32 kHz `i16` output is available with `set_raw_capture`.
+
+The S-DSP runs a whole sample at a time (all voices, then echo), with
+the hardware arithmetic of the per-clock pipeline (BRR filters and wrap,
+Gaussian table, rate counter, KON/KOFF every other sample, echo FIR and
+feedback) but not its exact per-clock register timing. SPC music files
+and the `spc700` test suites need the CPU and are wired in with it.
+
+Tests: `cargo test -p snes-apu` (BRR blocks, Gaussian table, envelope
+timings, echo addressing and FIR tap order, timers, IPL mapping, ports,
+resampling).
 
 ## Dependencies
 

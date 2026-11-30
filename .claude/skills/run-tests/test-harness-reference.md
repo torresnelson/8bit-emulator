@@ -67,6 +67,7 @@ workspace; there is no Python code or pytest here.
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |
+| SNES APU unit tests | `cargo test -p snes-apu` (DSP only: `cargo test -p snes-apu dsp::`) |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
 | Web site build | `bash scripts/build-web.sh` (-> `target/web`) |
 | Web end to end (Node + Chromium) | `bash scripts/web-check.sh <rom.nes> [out-dir]` (outside `scripts/dev`; screenshots in `target/web-check`) |
@@ -95,6 +96,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
+| `crates/snes-apu/**` | `cargo test -p snes-apu`, then the full suite |
 | `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
@@ -137,6 +139,10 @@ case weekly and when `crates/mos6502` changes.
   with SMB3: about 2.2 ms per frame, about 799 samples per frame at
   48 kHz, then five viewport screenshots with the title screen and
   the canvas at about 89% of the height on landscape phones.
+- `snes-apu`: 45 unit tests (31 S-DSP tests in `src/dsp/tests.rs`, 14
+  memory map, timer, port and audio output tests in `src/tests.rs`), all
+  passing in well under a second; no reference suite yet (SPC files and
+  SPC700 suites need the CPU).
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

@@ -28,10 +28,11 @@ const MAX_FRAMES: u32 = 60 * 20;
 ///
 /// Known failures (run with `MOONEYE_ALL=1`): `boot_div*`, `boot_hwio`
 /// and `boot_regs` for other models, `di_timing-GS`,
-/// `halt_ime0_nointr_timing`, `halt_ime1_timing2-GS`, most `ppu/*`
-/// timing tests (the PPU renders whole lines and does not model exact
-/// mode 3 length or LCD-on timing), `serial/boot_sclk_align` and
-/// `timer/rapid_toggle` (one loop iteration late).
+/// `halt_ime0_nointr_timing`, `halt_ime1_timing2-GS`, the `ppu/intr_*`,
+/// `ppu/hblank_ly_scx_timing-GS` and `ppu/stat_lyc_onoff` tests (the
+/// CPU samples interrupts one M-cycle away from hardware relative to
+/// PPU events), `serial/boot_sclk_align` and `timer/rapid_toggle` (one
+/// loop iteration late).
 const EXPECTED_PASS: &[&str] = &[
     "add_sp_e_timing",
     "bits/mem_oam",
@@ -62,6 +63,8 @@ const EXPECTED_PASS: &[&str] = &[
     "oam_dma_start",
     "oam_dma_timing",
     "pop_timing",
+    "ppu/lcdon_timing-GS",
+    "ppu/lcdon_write_timing-GS",
     "ppu/stat_irq_blocking",
     "ppu/vblank_stat_intr-GS",
     "push_timing",

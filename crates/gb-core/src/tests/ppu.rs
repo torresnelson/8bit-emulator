@@ -13,16 +13,28 @@ fn solid_tile(ppu: &mut Ppu, base: u16, index: u16, color: u8) {
     }
 }
 
-/// Runs from the start of line 0 until line `ly` has been rendered.
+/// Runs from the post-boot position (line 0, dot 3) until line `ly`
+/// has been rendered (dot [`RENDER_DOT`]).
 fn render_to_line(ppu: &mut Ppu, ly: u32) {
-    ppu.tick(ly * DOTS_PER_LINE + OAM_SCAN_DOTS);
+    ppu.tick(ly * DOTS_PER_LINE + RENDER_DOT - LY_DOT);
+}
+
+/// Ticks until the PPU is at `dot` of `line` (at most two frames).
+fn advance_to(ppu: &mut Ppu, line: u8, dot: u32) {
+    for _ in 0..2 * DOTS_PER_FRAME {
+        if ppu.line() == line && ppu.dot() == dot {
+            return;
+        }
+        ppu.tick(1);
+    }
+    panic!("never reached line {line} dot {dot}");
 }
 
 fn pixel(ppu: &Ppu, x: usize, y: usize) -> u32 {
     ppu.frame_buffer()[y * SCREEN_WIDTH + x]
 }
 
-/// A DMG PPU at line 0, dot 0 with LCDC = `$91` and BGP = `$E4`
+/// A DMG PPU at line 0, dot 3 with LCDC = `$91` and BGP = `$E4`
 /// (identity palette).
 fn dmg() -> Ppu {
     let mut ppu = Ppu::new(false);
@@ -40,41 +52,156 @@ fn sprite(ppu: &mut Ppu, slot: u16, y: u8, x: u8, tile: u8, attr: u8) {
     ppu.write_oam(base + 3, attr);
 }
 
+fn stat_mode(ppu: &Ppu) -> u8 {
+    ppu.read_register(0xFF41) & 3
+}
+
+fn lyc_flag(ppu: &Ppu) -> bool {
+    ppu.read_register(0xFF41) & stat::LYC_EQUAL != 0
+}
+
 // ---- Timing and STAT ----
 
 #[test]
 fn mode_sequence_over_a_line_and_frame() {
     let mut ppu = dmg();
+    // Post-boot: dot 3 of line 0, where STAT reads mode 0 for one dot.
+    assert_eq!(
+        (ppu.line(), ppu.dot(), ppu.mode()),
+        (0, LY_DOT, Mode::HBlank)
+    );
+    ppu.tick(1);
     assert_eq!(ppu.mode(), Mode::OamScan);
-    ppu.tick(OAM_SCAN_DOTS);
+    ppu.tick(OAM_SCAN_DOTS - 1);
+    assert_eq!(ppu.mode(), Mode::OamScan);
+    ppu.tick(1);
+    assert_eq!((ppu.dot(), stat_mode(&ppu)), (MODE3_DOT, 3));
+    ppu.tick(MODE3_MIN_DOTS - 1);
     assert_eq!(ppu.mode(), Mode::Drawing);
-    assert_eq!(ppu.read_register(0xFF41) & 3, 3);
-    ppu.tick(MODE3_MIN_DOTS);
+    assert!(!ppu.take_hblank());
+    ppu.tick(1);
     assert_eq!(ppu.mode(), Mode::HBlank);
     assert!(ppu.take_hblank());
-    ppu.tick(DOTS_PER_LINE - OAM_SCAN_DOTS - MODE3_MIN_DOTS);
-    assert_eq!((ppu.ly(), ppu.mode()), (1, Mode::OamScan));
+    // LY changes at dot 3, STAT shows mode 0 until dot 4.
+    advance_to(&mut ppu, 1, LY_DOT - 1);
+    assert_eq!((ppu.ly(), ppu.mode()), (0, Mode::HBlank));
+    ppu.tick(1);
+    assert_eq!((ppu.ly(), ppu.mode()), (1, Mode::HBlank));
+    ppu.tick(1);
+    assert_eq!(ppu.mode(), Mode::OamScan);
     ppu.take_interrupts();
-    ppu.tick(143 * DOTS_PER_LINE);
-    assert_eq!((ppu.ly(), ppu.mode()), (144, Mode::VBlank));
+    // Line 144: LY at dot 2, VBlank at dot 5.
+    advance_to(&mut ppu, 144, 2);
+    assert_eq!((ppu.ly(), ppu.mode()), (144, Mode::HBlank));
+    advance_to(&mut ppu, 144, 5);
+    assert_eq!(ppu.mode(), Mode::VBlank);
+    ppu.tick(8);
     assert_eq!(ppu.take_interrupts() & interrupt::VBLANK, interrupt::VBLANK);
     assert!(ppu.take_frame_ready());
     assert!(!ppu.take_frame_ready());
-    ppu.tick(10 * DOTS_PER_LINE);
+    advance_to(&mut ppu, 0, MODE2_DOT);
     assert_eq!((ppu.ly(), ppu.mode()), (0, Mode::OamScan));
     assert_eq!(ppu.frame_count(), 1);
 }
 
 #[test]
+fn line_153_reads_ly_0_early() {
+    let mut ppu = dmg();
+    ppu.write_register(0xFF45, 153);
+    advance_to(&mut ppu, 153, 2);
+    assert_eq!(ppu.ly(), 153);
+    assert!(!lyc_flag(&ppu));
+    advance_to(&mut ppu, 153, 6);
+    assert_eq!(ppu.ly(), 0);
+    assert!(lyc_flag(&ppu), "LYC = 153 matches while LY reads 0");
+    advance_to(&mut ppu, 153, 8);
+    assert!(!lyc_flag(&ppu));
+    ppu.write_register(0xFF45, 0);
+    assert!(!lyc_flag(&ppu), "not compared yet");
+    advance_to(&mut ppu, 153, 12);
+    assert!(lyc_flag(&ppu), "LYC = 0");
+    assert_eq!(ppu.mode(), Mode::VBlank);
+}
+
+/// Mode 3 length (STAT mode 3 dots) of line 1.
+fn mode3_length(ppu: &mut Ppu) -> u32 {
+    advance_to(ppu, 1, MODE3_DOT);
+    let mut dots = 0;
+    while ppu.mode() == Mode::Drawing {
+        ppu.tick(1);
+        dots += 1;
+    }
+    dots
+}
+
+#[test]
 fn mode3_lengthens_with_scx_and_sprites() {
     let mut ppu = dmg();
+    assert_eq!(mode3_length(&mut ppu), MODE3_MIN_DOTS);
+
+    let mut ppu = dmg();
+    ppu.write_register(0xFF40, 0x93);
     ppu.write_register(0xFF43, 3);
-    sprite(&mut ppu, 0, 16, 8, 0, 0);
-    sprite(&mut ppu, 1, 16, 50, 0, 0);
-    ppu.tick(OAM_SCAN_DOTS + MODE3_MIN_DOTS + 3 + 12 - 1);
-    assert_eq!(ppu.mode(), Mode::Drawing);
-    ppu.tick(1);
-    assert_eq!(ppu.mode(), Mode::HBlank);
+    // X = 8 sits at pixel 3 of BG fetch tile 1 (5 - 3 = 2 extra dots);
+    // X = 50 at pixel 5 of tile 6 (no extra).
+    sprite(&mut ppu, 0, 17, 8, 0, 0);
+    sprite(&mut ppu, 1, 17, 50, 0, 0);
+    assert_eq!(mode3_length(&mut ppu), MODE3_MIN_DOTS + 3 + 8 + 6);
+}
+
+/// Mode 3 penalty of objects at OAM X positions `xs` on line 1 (SCX =
+/// 0, objects on).
+fn obj_penalty(xs: &[u8]) -> u32 {
+    let mut ppu = dmg();
+    ppu.write_register(0xFF40, 0x93);
+    for (slot, &x) in xs.iter().enumerate() {
+        sprite(&mut ppu, slot as u16, 17, x, 0, 0);
+    }
+    mode3_length(&mut ppu) - MODE3_MIN_DOTS
+}
+
+#[test]
+fn obj_penalties_follow_the_bg_fetch_tiles() {
+    // Cases from Mooneye `intr_2_mode0_timing_sprites`.
+    assert_eq!(obj_penalty(&[0]), 11);
+    assert_eq!(obj_penalty(&[3]), 8);
+    assert_eq!(obj_penalty(&[4]), 7);
+    assert_eq!(obj_penalty(&[7]), 6);
+    // Only the first object in a tile waits for the BG fetch.
+    assert_eq!(obj_penalty(&[0; 10]), 11 + 9 * 6);
+    assert_eq!(obj_penalty(&[0, 8]), 22);
+    assert_eq!(
+        obj_penalty(&[1, 1, 1, 1, 1, 161, 161, 161, 161, 161]),
+        2 * (10 + 4 * 6)
+    );
+    // X >= 168 is scanned (and counts toward the 10) but never fetched.
+    assert_eq!(obj_penalty(&[168; 10]), 0);
+    assert_eq!(obj_penalty(&[167]), 6);
+}
+
+#[test]
+fn dmg_objects_off_cost_nothing_cgb_still_fetches() {
+    let mut ppu = dmg();
+    sprite(&mut ppu, 0, 17, 8, 0, 0);
+    assert_eq!(mode3_length(&mut ppu), MODE3_MIN_DOTS);
+    let mut ppu = Ppu::new(true);
+    sprite(&mut ppu, 0, 17, 8, 0, 0);
+    assert_eq!(mode3_length(&mut ppu), MODE3_MIN_DOTS + 11);
+}
+
+#[test]
+fn window_start_adds_6_dots() {
+    let mut ppu = dmg();
+    ppu.write_register(0xFF40, 0xB1);
+    ppu.write_register(0xFF4B, 7 + 80);
+    assert_eq!(mode3_length(&mut ppu), MODE3_MIN_DOTS + 6);
+    // Objects over the window use the window's tile grid: screen X 84
+    // (OAM X 92) is pixel 4 of window tile 0.
+    let mut ppu = dmg();
+    ppu.write_register(0xFF40, 0xB3);
+    ppu.write_register(0xFF4B, 7 + 80);
+    sprite(&mut ppu, 0, 17, 92, 0, 0);
+    assert_eq!(mode3_length(&mut ppu), MODE3_MIN_DOTS + 6 + 7);
 }
 
 #[test]
@@ -82,15 +209,18 @@ fn lyc_interrupt_and_flag() {
     let mut ppu = dmg();
     ppu.write_register(0xFF45, 2);
     ppu.write_register(0xFF41, stat::LYC_INT);
-    assert_eq!(ppu.read_register(0xFF41), 0x80 | stat::LYC_INT | 2);
+    assert_eq!(ppu.read_register(0xFF41), 0x80 | stat::LYC_INT);
     ppu.take_interrupts();
-    ppu.tick(2 * DOTS_PER_LINE - 1);
-    assert_eq!(ppu.take_interrupts(), 0);
+    advance_to(&mut ppu, 2, MODE2_DOT - 1);
+    assert!(!lyc_flag(&ppu));
     ppu.tick(1);
+    assert!(lyc_flag(&ppu));
+    ppu.tick(4);
     assert_eq!(ppu.take_interrupts(), interrupt::STAT);
-    assert_ne!(ppu.read_register(0xFF41) & stat::LYC_EQUAL, 0);
+    // The flag drops at dot 3 of the next line, without a new edge.
+    advance_to(&mut ppu, 3, LY_DOT);
+    assert!(!lyc_flag(&ppu));
     ppu.tick(DOTS_PER_LINE);
-    assert_eq!(ppu.read_register(0xFF41) & stat::LYC_EQUAL, 0);
     assert_eq!(ppu.take_interrupts(), 0);
 }
 
@@ -110,15 +240,27 @@ fn mode0_interrupt_each_line() {
 }
 
 #[test]
+fn mode2_interrupt_once_per_line() {
+    let mut ppu = dmg();
+    ppu.write_register(0xFF41, stat::MODE2_INT);
+    advance_to(&mut ppu, 5, 0);
+    ppu.take_interrupts();
+    ppu.tick(LY_DOT + 4);
+    assert_eq!(ppu.take_interrupts(), interrupt::STAT);
+    ppu.tick(DOTS_PER_LINE - LY_DOT - 8);
+    assert_eq!(ppu.take_interrupts(), 0);
+}
+
+#[test]
 fn stat_blocking_mode0_into_mode1() {
     // Mode 0 of line 143 holds the line high, so VBlank (mode 1) does
     // not cause a second rising edge.
     let mut ppu = dmg();
     ppu.write_register(0xFF41, stat::MODE0_INT | stat::MODE1_INT);
-    ppu.tick(143 * DOTS_PER_LINE + OAM_SCAN_DOTS + MODE3_MIN_DOTS);
+    advance_to(&mut ppu, 143, 300);
     assert_eq!(ppu.mode(), Mode::HBlank);
     ppu.take_interrupts();
-    ppu.tick(DOTS_PER_LINE - OAM_SCAN_DOTS - MODE3_MIN_DOTS);
+    advance_to(&mut ppu, 144, 20);
     assert_eq!(ppu.mode(), Mode::VBlank);
     assert_eq!(ppu.take_interrupts(), interrupt::VBLANK, "no STAT edge");
 }
@@ -127,7 +269,7 @@ fn stat_blocking_mode0_into_mode1() {
 fn mode1_interrupt_without_blocking() {
     let mut ppu = dmg();
     ppu.write_register(0xFF41, stat::MODE1_INT);
-    ppu.tick(144 * DOTS_PER_LINE);
+    advance_to(&mut ppu, 144, 20);
     assert_eq!(ppu.take_interrupts(), interrupt::VBLANK | interrupt::STAT);
 }
 
@@ -137,16 +279,121 @@ fn lcd_off_resets_ly_and_paces_blank_frames() {
     ppu.tick(5 * DOTS_PER_LINE + 100);
     ppu.write_register(0xFF40, 0x11);
     assert_eq!(ppu.read_register(0xFF44), 0);
-    assert_eq!(ppu.read_register(0xFF41) & 3, 0);
+    assert_eq!(stat_mode(&ppu), 0);
     ppu.tick(DOTS_PER_FRAME - 1);
     assert!(!ppu.take_frame_ready());
     ppu.tick(1);
     assert!(ppu.take_frame_ready());
     assert_eq!(ppu.ly(), 0);
     assert!(pixel(&ppu, 0, 0) == DMG_GREEN[0]);
-    // Back on: line 0, mode 2.
+}
+
+/// Mooneye `lcdon_timing`: line 0 after LCD-on starts in mode 0, has no
+/// mode 2 and is 449 dots long. Returns LY, STAT bits 0-2 and CPU reads
+/// of OAM and VRAM `dots` after the LCD-on write.
+fn after_lcd_on(dots: u32) -> (u8, u8, u8, u8) {
+    let mut ppu = dmg();
+    ppu.write_register(0xFF40, 0x11);
     ppu.write_register(0xFF40, 0x91);
-    assert_eq!((ppu.ly(), ppu.mode()), (0, Mode::OamScan));
+    ppu.tick(dots);
+    (
+        ppu.ly(),
+        ppu.read_register(0xFF41) & 0x07,
+        ppu.cpu_read_oam(0xFE00),
+        ppu.cpu_read_vram(0x8000),
+    )
+}
+
+#[test]
+fn lcd_on_line_0_timing() {
+    assert_eq!(after_lcd_on(76), (0, 0x04, 0, 0));
+    assert_eq!(after_lcd_on(80), (0, 0x07, 0xFF, 0xFF));
+    assert_eq!(after_lcd_on(248), (0, 0x07, 0xFF, 0xFF));
+    assert_eq!(after_lcd_on(252), (0, 0x04, 0, 0));
+    assert_eq!(after_lcd_on(448), (0, 0x04, 0, 0));
+    // Line 1 starts 449 dots in: LY at 452 with the LY = LYC flag
+    // clear, mode 2 at 456, VRAM reads blocked from 532, mode 3 at 536,
+    // mode 0 at 708.
+    assert_eq!(after_lcd_on(452), (1, 0x00, 0xFF, 0));
+    assert_eq!(after_lcd_on(456), (1, 0x02, 0xFF, 0));
+    assert_eq!(after_lcd_on(532), (1, 0x02, 0xFF, 0xFF));
+    assert_eq!(after_lcd_on(536), (1, 0x03, 0xFF, 0xFF));
+    assert_eq!(after_lcd_on(708), (1, 0x00, 0, 0));
+    assert_eq!(LCD_ON_LINE_DOTS, 449);
+}
+
+#[test]
+fn vram_and_oam_blocking_by_mode() {
+    let mut ppu = dmg();
+    let write_both = |ppu: &mut Ppu, value: u8| {
+        ppu.cpu_write_vram(0x8000, value);
+        ppu.cpu_write_oam(0xFE00, value);
+        (ppu.read_vram(0x8000), ppu.read_oam(0xFE00))
+    };
+    advance_to(&mut ppu, 1, LY_DOT);
+    // OAM reads stop at dot 3, OAM writes at dot 4.
+    assert_eq!(ppu.cpu_read_oam(0xFE00), 0xFF);
+    assert_eq!(write_both(&mut ppu, 1), (1, 1));
+    ppu.tick(1);
+    assert_eq!(write_both(&mut ppu, 2), (2, 1));
+    // VRAM reads stop at dot 80, where OAM writes briefly work again.
+    advance_to(&mut ppu, 1, 80);
+    assert_eq!(ppu.cpu_read_vram(0x8000), 0xFF);
+    assert_eq!(write_both(&mut ppu, 3), (3, 3));
+    advance_to(&mut ppu, 1, MODE3_DOT);
+    assert_eq!(write_both(&mut ppu, 4), (3, 3));
+    // Mode 0 opens both.
+    advance_to(&mut ppu, 1, MODE3_DOT + MODE3_MIN_DOTS);
+    assert_eq!(write_both(&mut ppu, 5), (5, 5));
+    assert_eq!(
+        (ppu.cpu_read_vram(0x8000), ppu.cpu_read_oam(0xFE00)),
+        (5, 5)
+    );
+}
+
+#[test]
+fn cgb_palette_data_blocked_in_mode_3() {
+    let mut ppu = Ppu::new(true);
+    ppu.write_register(0xFF68, 0x80);
+    advance_to(&mut ppu, 1, MODE3_DOT + 3);
+    ppu.write_register(0xFF69, 0x12);
+    assert_eq!(ppu.bg_palette_ram()[0], 0xFF, "write lost");
+    assert_eq!(ppu.read_register(0xFF68), 0xC1, "index still advances");
+    assert_eq!(ppu.read_register(0xFF69), 0xFF);
+    advance_to(&mut ppu, 1, 300);
+    ppu.write_register(0xFF69, 0x34);
+    assert_eq!(ppu.bg_palette_ram()[1], 0x34);
+}
+
+/// Mooneye `stat_lyc_onoff`: the LY = LYC flag and interrupt source
+/// freeze while the LCD is off and resume after LCD-on.
+#[test]
+fn lyc_flag_frozen_while_lcd_off() {
+    let mut ppu = dmg();
+    ppu.write_register(0xFF41, stat::LYC_INT);
+    ppu.write_register(0xFF45, 0x90);
+    advance_to(&mut ppu, 144, 10);
+    ppu.write_register(0xFF40, 0x11);
+    assert_eq!(ppu.read_register(0xFF41), 0xC4, "flag kept");
+    ppu.write_register(0xFF45, 0x00);
+    assert_eq!(ppu.read_register(0xFF41), 0xC4, "no compare while off");
+    ppu.take_interrupts();
+    ppu.write_register(0xFF40, 0x91);
+    ppu.tick(4);
+    // LY 0 = LYC 0: the source stays high, so no new edge.
+    assert_eq!(ppu.read_register(0xFF41), 0xC4);
+    assert_eq!(ppu.take_interrupts(), 0);
+
+    // Flag clear while off, then LY = LYC after LCD-on: an edge.
+    ppu.write_register(0xFF45, 1);
+    ppu.write_register(0xFF40, 0x11);
+    assert_eq!(ppu.read_register(0xFF41), 0xC0);
+    ppu.write_register(0xFF45, 0);
+    ppu.take_interrupts();
+    ppu.write_register(0xFF40, 0x91);
+    ppu.tick(4);
+    assert_eq!(ppu.read_register(0xFF41), 0xC4);
+    assert_eq!(ppu.take_interrupts(), interrupt::STAT);
 }
 
 // ---- Background and window ----

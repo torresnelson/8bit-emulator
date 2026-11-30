@@ -581,13 +581,13 @@ impl Dsp {
     fn run_echo(&mut self, ram: &mut [u8; 0x10000], main: [i32; 2], echo: [i32; 2]) -> (i16, i16) {
         self.echo_hist_pos = (self.echo_hist_pos + 1) % 8;
         let ptr = (u32::from(self.esa) * 0x100 + self.echo_offset) as u16;
-        for ch in 0..2 {
+        for (ch, slot) in self.echo_hist[self.echo_hist_pos].iter_mut().enumerate() {
             let addr = ptr.wrapping_add(ch as u16 * 2);
             let s = i16::from_le_bytes([
                 ram[usize::from(addr)],
                 ram[usize::from(addr.wrapping_add(1))],
             ]);
-            self.echo_hist[self.echo_hist_pos][ch] = i32::from(s) >> 1;
+            *slot = i32::from(s) >> 1;
         }
 
         // FIR: tap 0 is the oldest sample, tap 7 the newest. The sum of

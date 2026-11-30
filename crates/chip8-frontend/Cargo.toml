@@ -1,0 +1,13 @@
+[package]
+name = "chip8-frontend"
+description = "Windowed CHIP-8 frontend using minifb"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "chip8"
+path = "src/main.rs"
+
+[dependencies]
+chip8-core = { path = "../chip8-core" }
+minifb = "0.28"

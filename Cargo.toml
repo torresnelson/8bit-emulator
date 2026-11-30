@@ -10,6 +10,7 @@ members = [
     "crates/nes-frontend",
     "crates/nes-web",
     "crates/sm83",
+    "crates/snes-apu",
     "crates/spc700",
     "crates/wdc65816",
 ]

@@ -50,9 +50,10 @@ workspace; there is no Python code or pytest here.
   (Blargg's individual ROMs) feeds `crates/sm83/tests/cpu_instrs.rs`.
   CI does not fetch them, so both runners skip there.
 - Game Boy ROMs (README "Game Boy test ROMs"), fetched by
-  `scripts/fetch-gb-testdata.sh` (`blargg`, `mooneye`, `acid2`):
-  `testdata/gb-blargg/`, `testdata/mooneye/` and `testdata/acid2/` feed
-  `crates/gb-core/tests/{blargg,mooneye,acid2,system}.rs` (blargg also
+  `scripts/fetch-gb-testdata.sh` (`blargg`, `mooneye`, `acid2`, `sound`):
+  `testdata/gb-blargg/`, `testdata/mooneye/`, `testdata/acid2/` and
+  `testdata/gb-sound/` feed
+  `crates/gb-core/tests/{blargg,mooneye,acid2,sound,system}.rs` (blargg also
   runs `testdata/cpu_instrs/`). CI does not fetch them, so they skip.
 - `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB; README
   "SPC700 test suite") feeds `crates/spc700/tests/single_step.rs`. CI does
@@ -80,7 +81,8 @@ workspace; there is no Python code or pytest here.
 | SM83 unit tests | `cargo test -p sm83 --lib` |
 | SM83 SingleStepTests | `cargo test -p sm83 --test single_step -- --nocapture` (`SST_OPCODE=3e,cb11`, `SST_LIMIT=n`, `SST_SM83_DIR`) |
 | Blargg cpu_instrs | `cargo test -p sm83 --test cpu_instrs -- --nocapture` |
-| GB test data | `scripts/fetch-gb-testdata.sh` (or `blargg`, `mooneye`, `acid2`) |
+| GB test data | `scripts/fetch-gb-testdata.sh` (or `blargg`, `mooneye`, `acid2`, `sound`) |
+| Blargg dmg_sound / cgb_sound | `cargo test -p gb-core --test sound -- --nocapture` |
 | GB system + ROM suites | `cargo test -p gb-core -- --nocapture` |
 | Mooneye full list | `MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture` (`MOONEYE_FILTER=timer/`) |
 | GB screenshot (PNG) | `cargo run --release -p gb-core --example screenshot -- <rom.gb> <frames> <out.png> [grey]` |
@@ -168,13 +170,15 @@ case weekly and when `crates/mos6502` changes.
   models them as one-byte no-ops), and all 11 `cpu_instrs` ROMs print
   `Passed` (about 0.9 s). Without data each prints `skipping ...` and
   passes.
-- `gb-core`: 58 unit tests plus `tests/system.rs` (10), `blargg.rs` (2),
-  `mooneye.rs` (1) and `acid2.rs` (2), all passing. With the data
-  present: Blargg `cpu_instrs`, `instr_timing`, `mem_timing`,
-  `mem_timing-2` and the 11 individual `cpu_instrs` pass (about 2 s);
-  Mooneye passes the 50 tests in `EXPECTED_PASS` (25 known failures
-  listed in the runner); both acid2 images match pixel for pixel; the
-  smoke run plays 132 ROMs for 60 frames each without a CPU error.
+- `gb-core`: 83 unit tests plus `tests/system.rs` (13), `blargg.rs` (2),
+  `mooneye.rs` (1), `sound.rs` (1) and `acid2.rs` (2), all passing.
+  With the data present: Blargg `cpu_instrs`, `instr_timing`,
+  `mem_timing`, `mem_timing-2` and the 11 individual `cpu_instrs` pass
+  (about 4 s); Mooneye passes the 50 tests in `EXPECTED_PASS` (25 known
+  failures listed in the runner); `dmg_sound`/`cgb_sound` pass 20 of
+  24 single ROMs (the 4 known failures are listed in `tests/sound.rs`);
+  both acid2 images match pixel for pixel; the smoke run plays 156 ROMs
+  for 60 frames each without a CPU error (about 13 s).
 - `spc700`: 36 unit tests plus 1 test in `tests/single_step.rs`, all
   passing. With the data present it passes 256,000 / 256,000 cases (all
   256 opcodes: registers, RAM, cycle count and every bus cycle) in about

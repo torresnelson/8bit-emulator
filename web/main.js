@@ -1,18 +1,15 @@
 // Browser frontend: loads nes.wasm (crates/nes-web), feeds it ROMs and
-// input, draws frames to the canvas and plays the audio.
+// input, draws frames to the canvas and plays the audio. The picture
+// size, frame rate and buttons come from the loaded machine.
 
-const WIDTH = 256;
-const HEIGHT = 240;
-// NTSC: 39375000 / 655171 Hz, as in the desktop frontend.
-const FRAME_RATE = 39375000 / 655171;
-const FRAME_PERIOD = 1000 / FRAME_RATE;
 // Cap on emulated time per animation frame (tab switches, stalls).
 const MAX_STEP_MS = 100;
 
-// nes_core::buttons
+// nes_web::pad: the generic 12-button superset (NES ignores X, Y, L, R).
 const BUTTONS = {
-  A: 0x01, B: 0x02, SELECT: 0x04, START: 0x08,
-  UP: 0x10, DOWN: 0x20, LEFT: 0x40, RIGHT: 0x80,
+  A: 0x001, B: 0x002, SELECT: 0x004, START: 0x008,
+  UP: 0x010, DOWN: 0x020, LEFT: 0x040, RIGHT: 0x080,
+  X: 0x100, Y: 0x200, L: 0x400, R: 0x800,
 };
 
 // Player 1 keyboard, matching the desktop defaults.
@@ -20,13 +17,18 @@ const KEYS = {
   ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
   KeyX: 'A', KeyZ: 'B', Enter: 'START',
   ShiftRight: 'SELECT', ShiftLeft: 'SELECT', Backspace: 'SELECT',
+  KeyF: 'X', KeyV: 'Y', KeyQ: 'L', KeyE: 'R',
 };
+
+// File extension -> nes_web SYSTEM_* id. Anything else is tried as NES.
+const SYSTEMS = { nes: 0, gb: 1, gbc: 2, sfc: 3, smc: 3 };
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
 const ctx = canvas.getContext('2d');
-const image = ctx.createImageData(WIDTH, HEIGHT);
+let image = ctx.createImageData(canvas.width, canvas.height);
 const screenBox = canvas.parentElement;
+const consoleBox = $('console');
 const message = $('message');
 const led = $('led');
 
@@ -38,6 +40,27 @@ let touchMask = 0;
 let dpadMask = 0;
 let budget = 0;
 let last = 0;
+let framePeriod = 1000 / (39375000 / 655171);
+let fourButtons = false;
+
+// Sizes the canvas and the screen aspect (style.css --ar-w / --ar-h) to
+// the machine's picture, and shows X/Y and L/R only where they exist.
+function applyMachine() {
+  const width = wasm.nes_frame_width();
+  const height = wasm.nes_frame_height();
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+    image = ctx.createImageData(width, height);
+  }
+  document.documentElement.style.setProperty('--ar-w', width);
+  document.documentElement.style.setProperty('--ar-h', height);
+  framePeriod = 1000 / wasm.nes_frame_rate();
+  const used = wasm.nes_button_mask();
+  fourButtons = (used & (BUTTONS.X | BUTTONS.Y)) !== 0;
+  consoleBox.classList.toggle('has-xy', fourButtons);
+  consoleBox.classList.toggle('has-lr', (used & (BUTTONS.L | BUTTONS.R)) !== 0);
+}
 
 function showMessage(text) {
   message.textContent = text;
@@ -93,12 +116,14 @@ async function loadRom(file) {
   const data = new Uint8Array(await file.arrayBuffer());
   const ptr = wasm.nes_rom_buffer(data.length);
   new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
-  if (wasm.nes_load() !== 0) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (wasm.nes_load_system(SYSTEMS[ext] ?? SYSTEMS.nes) !== 0) {
     showMessage(`CANNOT LOAD ${file.name}: ${wasmMessage()}`);
     return;
   }
+  applyMachine();
   wasm.nes_set_sample_rate(audio ? audio.ctx.sampleRate : 0);
-  document.title = `${file.name.replace(/\.nes$/i, '')} - 8bit-emulator`;
+  document.title = `${file.name.replace(/\.[^.]+$/, '')} - 8bit-emulator`;
   screenBox.classList.add('running');
   led.classList.add('on');
   budget = 0;
@@ -111,9 +136,15 @@ function gamepadMask(pad) {
   const b = (i) => pad.buttons[i]?.pressed;
   const [x = 0, y = 0] = pad.axes;
   let mask = 0;
-  // Standard mapping: 0 south, 1 east, 2 west, 8 back, 9 start, 12-15 d-pad.
+  // Standard mapping: 0 south, 1 east, 2 west, 3 north, 4/5 shoulders,
+  // 6/7 triggers, 8 back, 9 start, 12-15 d-pad. Two-button machines take
+  // B from east or west; four-button ones (SNES) use west = Y, north = X.
   if (b(0)) mask |= BUTTONS.A;
-  if (b(1) || b(2)) mask |= BUTTONS.B;
+  if (b(1) || (!fourButtons && b(2))) mask |= BUTTONS.B;
+  if (fourButtons && b(2)) mask |= BUTTONS.Y;
+  if (fourButtons && b(3)) mask |= BUTTONS.X;
+  if (b(4) || b(6)) mask |= BUTTONS.L;
+  if (b(5) || b(7)) mask |= BUTTONS.R;
   if (b(8)) mask |= BUTTONS.SELECT;
   if (b(9)) mask |= BUTTONS.START;
   if (b(12) || y < -0.5) mask |= BUTTONS.UP;
@@ -131,7 +162,7 @@ function pollInput() {
 
 function draw() {
   const ptr = wasm.nes_frame_ptr();
-  image.data.set(new Uint8ClampedArray(wasm.memory.buffer, ptr, WIDTH * HEIGHT * 4));
+  image.data.set(new Uint8ClampedArray(wasm.memory.buffer, ptr, image.data.length));
   ctx.putImageData(image, 0, 0);
 }
 
@@ -142,8 +173,8 @@ function tick(now) {
   last = now;
   pollInput();
   let ran = false;
-  while (budget >= FRAME_PERIOD) {
-    budget -= FRAME_PERIOD;
+  while (budget >= framePeriod) {
+    budget -= framePeriod;
     if (wasm.nes_run_frame() !== 0) {
       showMessage(wasmMessage().toUpperCase());
       return;
@@ -181,7 +212,8 @@ function capture(el, e) {
   }
 }
 
-// On-screen A, B, Select and Start: each pointer holds one button.
+// On-screen buttons (A, B, X, Y, L, R, Select, Start): each pointer
+// holds one button.
 const held = new Map();
 function refreshTouch() {
   touchMask = 0;

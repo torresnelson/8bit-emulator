@@ -253,8 +253,13 @@ cargo run --release -p nes-frontend -- roms/some-game.nes
 ./target/release/nes roms/some-game.nes
 ```
 
-The window is 256x240 scaled 3x. The console runs at the NTSC frame rate
-(about 60.1 Hz), paced by wall-clock time. Sound plays on the default output
+The ROM file extension picks the machine: `.nes` runs the NES; `.gb`,
+`.gbc`, `.sfc` and `.smc` are recognized but rejected with "... games are
+not supported yet" until their cores are wired in (`System` in
+`crates/nes-frontend/src/system.rs`). The window follows the picture size
+(NES 256x240 at 3x; Game Boy 160x144 would be 5x, SNES 256x224 3x). The
+console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
+time. `F5` resets the game. Sound plays on the default output
 device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
 an audio device or backend (headless machines, CI under Xvfb) the frontend
 prints one warning and runs silently.
@@ -263,8 +268,9 @@ prints one warning and runs silently.
 
 `crates/nes-web` compiles `nes-core` to WebAssembly with a plain C ABI (no
 bindings generator), and `web/` is a landscape handheld-style page around
-it: `LOAD ROM` on top opens a `.nes` file from the device (or drop one on
-the page), the d-pad is on the left, B and A on the right, Select and Start
+it: `LOAD ROM` on top opens a ROM from the device (or drop one on
+the page; `.gb`, `.gbc`, `.sfc` and `.smc` show a "not supported yet"
+message for now), the d-pad is on the left, B and A on the right, Select and Start
 at the bottom, around a screen as tall as the viewport allows (portrait
 puts the controls below it). `FULLSCREEN` hides the browser bars where
 the browser supports it. It takes touch, the keyboard (player 1 keys below) and
@@ -298,6 +304,13 @@ Both controllers work from the keyboard and from gamepads at the same time
 | B          | `Z`                          | `J`          |
 | Start      | `Enter`                      | `Space`      |
 | Select     | `Right Shift` or `Backspace` | `Left Shift` |
+| X          | `F`                          | `I`          |
+| Y          | `V`                          | `U`          |
+| L          | `Q`                          | `O`          |
+| R          | `E`                          | `P`          |
+
+X, Y, L and R only act on machines that have them (SNES); the web page
+shows their on-screen buttons only for such machines.
 
 Gamepads (through [`gilrs`](https://crates.io/crates/gilrs), hotplug
 supported): the first connected pad is player 1, the second player 2; when
@@ -314,6 +327,8 @@ cannot start (no udev, no permissions) it warns once and uses the keyboard.
 | B          | West (Xbox X, PS Square) or East (Xbox B, PS Circle) |
 | Start      | Start                                             |
 | Select     | Select / Back                                     |
+| X, Y       | North, West (only on machines with X and Y; West is then Y, not B) |
+| L, R       | left, right shoulder or trigger                   |
 
 Remapping: `nes --print-controls` prints the effective mapping and exits;
 the same text is printed at startup. Keys come from an optional file,
@@ -322,7 +337,8 @@ the same text is printed at startup. Keys come from an optional file,
 (which must exist). One `pN.button = Key[, Key...]` per line, `#` starts a
 comment, names are case-insensitive. A line replaces all keys of that
 button; unlisted buttons keep their defaults. Buttons: `a b select start up
-down left right`. A key may not be bound twice, and `Escape` is reserved.
+down left right x y l r`. A key may not be bound twice, and `Escape` (quit)
+and `F5` (reset) are reserved.
 Errors name the line, and an unknown key lists all valid names.
 
 ```
@@ -592,12 +608,13 @@ cargo test -p sm83 --test cpu_instrs -- --nocapture
 
 ## Game Boy test ROMs
 
-`gb_core::GameBoy` wires the `sm83` CPU to `GbBus` (post-boot state, no
-boot ROM, no sound yet). Its runners live in `crates/gb-core/tests/`
+`gb_core::GameBoy` wires the `sm83` CPU and the `gb-apu` APU to `GbBus`
+(post-boot state, no boot ROM; `take_audio` gives mono samples like
+`nes_core::Nes`). Its runners live in `crates/gb-core/tests/`
 and skip when the data is missing.
 
 ```sh
-scripts/fetch-gb-testdata.sh              # blargg, mooneye, acid2 (or one of them)
+scripts/fetch-gb-testdata.sh              # blargg, mooneye, acid2, sound (or some)
 cargo test -p gb-core -- --nocapture
 MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture   # full pass/fail list
 cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.gb 60 dmg.png grey
@@ -607,6 +624,7 @@ cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.
 |-------|--------|--------|--------|
 | Blargg `cpu_instrs` (combined), `instr_timing`, `mem_timing`, `mem_timing-2` | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) | `tests/blargg.rs` | 4 / 4 `Passed`, plus the 11 individual `cpu_instrs` ROMs |
 | Mooneye acceptance | [mts-20240926-1737-443f6e1](https://gekkio.fi/files/mooneye-test-suite/) | `tests/mooneye.rs` | 50 / 75 pass (all CPU, timer, interrupt and OAM DMA tests except `di_timing-GS`, `halt_ime0_nointr_timing`, `halt_ime1_timing2-GS`, `timer/rapid_toggle`); most `ppu/*` and the other models' `boot_*` fail |
+| Blargg `dmg_sound`, `cgb_sound` (single ROMs) | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) | `tests/sound.rs` | 20 / 24: all but `dmg/09`, `dmg/10`, `dmg/12` (DMG wave RAM access quirks) and `cgb/09-wave read while on` |
 | dmg-acid2, cgb-acid2 | [mattcurrie/dmg-acid2](https://github.com/mattcurrie/dmg-acid2) v1.0, [cgb-acid2](https://github.com/mattcurrie/cgb-acid2) v1.1 | `tests/acid2.rs` | both match the reference image pixel for pixel |
 
 ## SPC700 test suite

@@ -31,6 +31,14 @@ if (w.nes_load() !== 0) {
   console.error('load failed:', new TextDecoder().decode(msg));
   process.exit(1);
 }
+const width = w.nes_frame_width();
+const height = w.nes_frame_height();
+const rate = w.nes_frame_rate();
+if (width * height === 0 || !(rate > 0)) {
+  console.error(`bad machine shape: ${width}x${height} at ${rate} Hz`);
+  process.exit(1);
+}
+console.log(`machine: ${width}x${height} at ${rate.toFixed(3)} Hz, buttons 0x${w.nes_button_mask().toString(16)}`);
 w.nes_set_sample_rate(48000);
 let samples = 0;
 const t0 = performance.now();
@@ -44,7 +52,7 @@ for (let i = 0; i < frames; i++) {
   samples += w.nes_audio_len();
 }
 const ms = performance.now() - t0;
-const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), 256 * 240 * 4);
+const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), width * height * 4);
 const colors = new Set();
 for (let i = 0; i < px.length; i += 4) colors.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
 console.log(`frames=${frames} ${(ms / frames).toFixed(2)} ms/frame (${(16.64 / (ms / frames)).toFixed(1)}x real time)`);

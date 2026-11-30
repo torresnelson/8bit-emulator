@@ -13,7 +13,10 @@
 #             into testdata/mooneye/.
 #   acid2     dmg-acid2 v1.0 and cgb-acid2 v1.1 by Matt Currie, with
 #             their reference images, into testdata/acid2/.
-# With no arguments, fetches all three. Existing files are kept.
+#   sound     Blargg's dmg_sound and cgb_sound single ROMs (12 each,
+#             from the gb-test-roms collection) into
+#             testdata/gb-sound/{dmg,cgb}/.
+# With no arguments, fetches all four. Existing files are kept.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -66,12 +69,30 @@ fetch_acid2() {
   echo "acid2: $(find "$dir" -type f | wc -l) files in $dir"
 }
 
-[ "$#" -eq 0 ] && set -- blargg mooneye acid2
+# The single ROMs; names contain spaces, sent percent-encoded.
+fetch_sound() {
+  local kind name
+  for kind in dmg cgb; do
+    for name in "01-registers" "02-len ctr" "03-trigger" "04-sweep" \
+      "05-sweep details" "06-overflow on trigger" \
+      "07-len sweep period sync" "08-len ctr during power" \
+      "09-wave read while on" "10-wave trigger while on" \
+      "11-regs after power" "12-wave write while on"; do
+      [ "$kind" = cgb ] && [ "${name:0:2}" = 12 ] && name="12-wave"
+      get "$blargg_url/${kind}_sound/rom_singles/${name// /%20}.gb" \
+        "testdata/gb-sound/$kind/$name.gb"
+    done
+  done
+  echo "sound: $(find testdata/gb-sound -name '*.gb' | wc -l) ROMs in testdata/gb-sound"
+}
+
+[ "$#" -eq 0 ] && set -- blargg mooneye acid2 sound
 for arg in "$@"; do
   case $arg in
     blargg) fetch_blargg ;;
     mooneye) fetch_mooneye ;;
     acid2) fetch_acid2 ;;
+    sound) fetch_sound ;;
     *)
       echo "unknown argument: $arg" >&2
       exit 2

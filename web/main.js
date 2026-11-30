@@ -44,17 +44,23 @@ let framePeriod = 1000 / (39375000 / 655171);
 let fourButtons = false;
 
 // Sizes the canvas and the screen aspect (style.css --ar-w / --ar-h) to
-// the machine's picture, and shows X/Y and L/R only where they exist.
-function applyMachine() {
+// the machine's current picture; the SNES can switch between 224 and 239
+// lines, so draw() calls this whenever the size changes.
+function fitCanvas() {
   const width = wasm.nes_frame_width();
   const height = wasm.nes_frame_height();
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-    image = ctx.createImageData(width, height);
-  }
+  if (canvas.width === width && canvas.height === height) return;
+  canvas.width = width;
+  canvas.height = height;
+  image = ctx.createImageData(width, height);
   document.documentElement.style.setProperty('--ar-w', width);
   document.documentElement.style.setProperty('--ar-h', height);
+}
+
+// Applies the loaded machine: picture size, frame rate, and X/Y and L/R
+// shown only where they exist.
+function applyMachine() {
+  fitCanvas();
   framePeriod = 1000 / wasm.nes_frame_rate();
   const used = wasm.nes_button_mask();
   fourButtons = (used & (BUTTONS.X | BUTTONS.Y)) !== 0;
@@ -161,6 +167,7 @@ function pollInput() {
 }
 
 function draw() {
+  fitCanvas();
   const ptr = wasm.nes_frame_ptr();
   image.data.set(new Uint8ClampedArray(wasm.memory.buffer, ptr, image.data.length));
   ctx.putImageData(image, 0, 0);

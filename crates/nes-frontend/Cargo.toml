@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 nes-core = { path = "../nes-core" }
 gb-core = { path = "../gb-core" }
+snes-core = { path = "../snes-core" }
 minifb = "0.28"
 # Gamepads (evdev through udev on Linux); see README "Dependencies".
 gilrs = "0.11"

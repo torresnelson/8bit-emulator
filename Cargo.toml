@@ -5,6 +5,7 @@ members = [
     "crates/chip8-frontend",
     "crates/mos6502",
     "crates/nes-core",
+    "crates/nes-frontend",
 ]
 
 [workspace.package]

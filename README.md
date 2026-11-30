@@ -95,11 +95,15 @@ Claude agent and skill definitions in `.claude/` are well formed.
 |-----|----------------|
 | Repo checks | `scripts/check-repo.sh` |
 | Lint | `cargo fmt --check`, clippy with `-D warnings` |
-| Test | fetches (and caches) nestest data, `cargo test --workspace`, then runs `chip8` on a tiny ROM for 3 s under Xvfb via `scripts/smoke-frontend.sh` |
+| Test | fetches (and caches) nestest and the Klaus Dormann functional test, `cargo test --workspace`, then runs `chip8` (tiny ROM, 3 s) and `nes` (nestest.nes, 5 s) under Xvfb via `scripts/smoke-frontend.sh` |
 
 `.github/workflows/nix.yml` checks the Nix dev shell (`nix flake check`, the
 toolchain and `chip8-core` tests inside `nix develop`) only when
 `flake.nix` or `flake.lock` change.
+
+`.github/workflows/suites.yml` runs the full 6502 reference suites (Klaus
+functional and decimal, every SingleStepTests `nes6502` case with a cached
+1.1 GB data set) weekly, on demand, and when `crates/mos6502` changes.
 
 ## Run
 

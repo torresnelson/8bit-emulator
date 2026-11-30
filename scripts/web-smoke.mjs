@@ -1,0 +1,52 @@
+// Headless check of the browser build without a browser: loads nes.wasm
+// the way web/main.js does, runs a ROM and prints timing, audio and frame
+// statistics.
+//
+//   node scripts/web-smoke.mjs target/web/nes.wasm <rom.nes> [frames]
+//
+// Presses Start for frames 120-129. Fails (exit 1) when the module imports
+// anything, the ROM does not load or a frame reports an error.
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+
+const [wasmPath, romPath, framesArg = '300'] = process.argv.slice(2);
+if (!wasmPath || !romPath) {
+  console.error('usage: node scripts/web-smoke.mjs <nes.wasm> <rom.nes> [frames]');
+  process.exit(2);
+}
+const frames = Number(framesArg);
+const module = await WebAssembly.compile(readFileSync(wasmPath));
+const imports = WebAssembly.Module.imports(module);
+if (imports.length > 0) {
+  console.error('nes.wasm must not import anything:', imports);
+  process.exit(1);
+}
+const w = (await WebAssembly.instantiate(module, {})).exports;
+const rom = readFileSync(romPath);
+// Get the pointer first: allocating may grow (and detach) memory.buffer.
+const romPtr = w.nes_rom_buffer(rom.length);
+new Uint8Array(w.memory.buffer, romPtr, rom.length).set(rom);
+if (w.nes_load() !== 0) {
+  const msg = new Uint8Array(w.memory.buffer, w.nes_message_ptr(), w.nes_message_len());
+  console.error('load failed:', new TextDecoder().decode(msg));
+  process.exit(1);
+}
+w.nes_set_sample_rate(48000);
+let samples = 0;
+const t0 = performance.now();
+for (let i = 0; i < frames; i++) {
+  w.nes_set_buttons(0, i >= 120 && i < 130 ? 0x08 : 0);
+  const r = w.nes_run_frame();
+  if (r !== 0) {
+    console.error(`frame ${i}: nes_run_frame returned ${r}`);
+    process.exit(1);
+  }
+  samples += w.nes_audio_len();
+}
+const ms = performance.now() - t0;
+const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), 256 * 240 * 4);
+const colors = new Set();
+for (let i = 0; i < px.length; i += 4) colors.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
+console.log(`frames=${frames} ${(ms / frames).toFixed(2)} ms/frame (${(16.64 / (ms / frames)).toFixed(1)}x real time)`);
+console.log(`audio samples=${samples} (about ${Math.round(48000 / 60.1)} per frame expected)`);
+console.log(`last frame: ${colors.size} colors, sha256 ${createHash('sha256').update(px).digest('hex').slice(0, 16)}`);

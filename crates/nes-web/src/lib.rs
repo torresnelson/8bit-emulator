@@ -12,8 +12,10 @@
 //!    then `nes_load_system(system)` (one of the `SYSTEM_*` ids) or
 //!    `nes_load()` (NES) parses it (0 = ok, else see `nes_message_*`).
 //! 2. After loading: `nes_frame_width()` x `nes_frame_height()` pixels
-//!    (the SNES height can change between frames, 224 or 239: read it
-//!    again after each `nes_run_frame()`),
+//!    (the SNES size can change between frames, 256 or 512 wide and 224,
+//!    239, 448 or 478 lines: read it again after each `nes_run_frame()`),
+//!    shown at `nes_display_width()` x `nes_display_height()` (the base
+//!    size, see [`display_size`]),
 //!    `nes_frame_rate()` frames per second, `nes_button_mask()` the
 //!    [`pad`] buttons the machine reads.
 //! 3. Per frame: `nes_set_buttons(port, mask)` (a [`pad`] mask),
@@ -56,11 +58,28 @@ pub const SYSTEM_GB: u32 = 1;
 pub const SYSTEM_GBC: u32 = 2;
 pub const SYSTEM_SNES: u32 = 3;
 
+/// Logical size of a `width` x `height` picture, which sets the screen
+/// aspect on the page: the SNES doubles its width in hi-res modes (512 for
+/// 256) and its lines when interlaced (448 or 478 for 224 or 239), so a
+/// dimension above the base 256x240 is halved. The canvas keeps every
+/// pixel; only its shown aspect follows this size.
+pub fn display_size(width: usize, height: usize) -> (usize, usize) {
+    let width = if width > 256 { width / 2 } else { width };
+    let height = if height > 240 { height / 2 } else { height };
+    (width, height)
+}
+
 /// A running game as the page sees it.
 pub trait Machine {
     /// Size of the last frame in pixels: NES 256x240, Game Boy 160x144,
-    /// SNES 256x224 or 256x239 (overscan; it can change between frames).
+    /// SNES 256x224 or 256x239 (overscan; it can change between frames),
+    /// 512 wide in hi-res modes and 448 or 478 lines when interlaced.
     fn frame_size(&self) -> (usize, usize);
+    /// Size the picture is shown at, see [`display_size`].
+    fn display_size(&self) -> (usize, usize) {
+        let (width, height) = self.frame_size();
+        display_size(width, height)
+    }
     /// Frames per second.
     fn frame_rate(&self) -> f64;
     /// The [`pad`] buttons the machine reads; the others are ignored.
@@ -451,6 +470,20 @@ pub extern "C" fn nes_frame_height() -> u32 {
     with_machine(0, |m| m.frame_size().1 as u32)
 }
 
+/// Shown width of the loaded machine's picture (see [`display_size`]),
+/// 0 without a game.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_display_width() -> u32 {
+    with_machine(0, |m| m.display_size().0 as u32)
+}
+
+/// Shown height of the loaded machine's picture (see [`display_size`]),
+/// 0 without a game.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_display_height() -> u32 {
+    with_machine(0, |m| m.display_size().1 as u32)
+}
+
 /// Frames per second of the loaded machine, 0 without a game.
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_frame_rate() -> f64 {
@@ -709,9 +742,23 @@ mod tests {
     }
 
     #[test]
+    fn display_size_halves_hires_and_interlace() {
+        assert_eq!(display_size(256, 240), (256, 240));
+        assert_eq!(display_size(160, 144), (160, 144));
+        assert_eq!(display_size(256, 224), (256, 224));
+        assert_eq!(display_size(256, 239), (256, 239));
+        assert_eq!(display_size(512, 224), (256, 224));
+        assert_eq!(display_size(512, 239), (256, 239));
+        assert_eq!(display_size(256, 448), (256, 224));
+        assert_eq!(display_size(512, 448), (256, 224));
+        assert_eq!(display_size(512, 478), (256, 239));
+    }
+
+    #[test]
     fn c_abi_round_trip() {
         assert_eq!(nes_run_frame(), 2, "no game loaded yet");
         assert_eq!((nes_frame_width(), nes_frame_height()), (0, 0));
+        assert_eq!((nes_display_width(), nes_display_height()), (0, 0));
         assert_eq!(nes_button_mask(), 0);
         let rom = red_screen_rom();
         let buf = nes_rom_buffer(4);
@@ -725,6 +772,7 @@ mod tests {
         unsafe { std::ptr::copy_nonoverlapping(rom.as_ptr(), buf, rom.len()) };
         assert_eq!(nes_load(), 0);
         assert_eq!((nes_frame_width(), nes_frame_height()), (256, 240));
+        assert_eq!((nes_display_width(), nes_display_height()), (256, 240));
         assert_eq!(nes_button_mask(), 0xFF);
         assert!(nes_frame_rate() > 60.0);
         nes_set_buttons(0, 0x0FFF);

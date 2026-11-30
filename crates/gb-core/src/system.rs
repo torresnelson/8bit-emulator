@@ -17,8 +17,10 @@
 //! hardware blanks it), so [`GameBoy::run_frame`] still returns.
 //!
 //! No boot ROM: the CPU and bus start in the post-boot state of the model
-//! the cartridge header asks for ([`Model::for_cartridge`]). No sound
-//! yet: [`GameBoy::audio`] returns an empty slice.
+//! the cartridge header asks for ([`Model::for_cartridge`]), or the one
+//! given to [`GameBoy::with_model`]. Sound: [`GameBoy::take_audio`]
+//! drains mono samples at [`GameBoy::set_audio_sample_rate`], like
+//! `nes_core::Nes`.
 
 use alloc::vec::Vec;
 
@@ -84,9 +86,21 @@ impl GameBoy {
         Ok(Self::from_cartridge(Cartridge::from_rom(rom)?))
     }
 
+    /// Like [`GameBoy::new`] but on the given hardware. A DMG-only
+    /// cartridge on [`Model::Cgb`] runs in compatibility mode (CGB CPU
+    /// and APU, DMG video); a CGB cartridge on [`Model::Dmg`] runs as on
+    /// a DMG.
+    pub fn with_model(rom: &[u8], model: Model) -> Result<Self, Error> {
+        let bus = GbBus::with_model(Cartridge::from_rom(rom)?, model);
+        Ok(Self::from_bus(bus))
+    }
+
     /// Powers on with `cartridge` inserted (model from its header).
     pub fn from_cartridge(cartridge: Cartridge) -> Self {
-        let bus = GbBus::new(cartridge);
+        Self::from_bus(GbBus::new(cartridge))
+    }
+
+    fn from_bus(bus: GbBus) -> Self {
         let cpu = post_boot_cpu(&bus);
         GameBoy { cpu, bus }
     }
@@ -109,7 +123,9 @@ impl GameBoy {
         if cartridge.ram().len() == old.ram().len() {
             cartridge.ram_mut().copy_from_slice(old.ram());
         }
-        *self = Self::from_cartridge(cartridge);
+        let rate = self.bus.apu.sample_rate();
+        *self = Self::from_bus(GbBus::with_model(cartridge, self.bus.model()));
+        self.bus.apu.set_sample_rate(rate);
     }
 
     /// Runs one CPU instruction (or interrupt dispatch, or one idle
@@ -183,10 +199,23 @@ impl GameBoy {
         FRAME_RATE
     }
 
-    /// Audio samples produced so far. Always empty: the APU is not wired
-    /// in yet.
-    pub fn audio(&self) -> &[f32] {
-        &[]
+    /// Moves the audio samples generated so far (mono, about
+    /// `-1.0..=1.0`, at [`GameBoy::set_audio_sample_rate`]) to the end of
+    /// `out`.
+    pub fn take_audio(&mut self, out: &mut Vec<f32>) {
+        self.bus.apu.take_samples(out);
+    }
+
+    /// Like [`GameBoy::take_audio`] but stereo: interleaved left/right
+    /// pairs.
+    pub fn take_stereo_audio(&mut self, out: &mut Vec<f32>) {
+        self.bus.apu.take_stereo_samples(out);
+    }
+
+    /// Sets the audio output rate in Hz (default
+    /// [`gb_apu::DEFAULT_SAMPLE_RATE`]); `0` turns sample generation off.
+    pub fn set_audio_sample_rate(&mut self, hz: f64) {
+        self.bus.apu.set_sample_rate(hz);
     }
 
     /// Bytes sent over the serial port (Blargg's test ROMs print here).

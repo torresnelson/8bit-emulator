@@ -1,90 +1,50 @@
-//! Sound register storage (`$FF10-$FF3F`) until the APU is implemented.
+//! Sound: the [`gb_apu::Apu`] in the post-boot state.
 //!
-//! Registers keep what was written and read back with the hardware's
-//! read masks (write-only bits and unused bits read 1), so games that
-//! read-modify-write them behave. No sound is produced and the NR52
-//! channel status bits read 0.
+//! The bus routes `$FF10-$FF3F` and `$FF76/$FF77` to the APU, ticks it
+//! with normal-speed T-cycles (4 per M-cycle, 2 in CGB double speed) and
+//! calls [`gb_apu::Apu::div_event`] on each falling edge of DIV bit 4
+//! (bit 5 in double speed), which drives the frame sequencer.
 //!
-//! Reference: Pan Docs, "Audio Registers"; blargg's `dmg_sound` register
-//! read-back table.
+//! Reference: Pan Docs, "Power Up Sequence" (hardware registers).
 
-/// OR masks for `$FF10-$FF2F` reads.
-const READ_MASK: [u8; 0x20] = [
-    0x80, 0x3F, 0x00, 0xFF, 0xBF, // NR10-NR14
-    0xFF, 0x3F, 0x00, 0xFF, 0xBF, // unused, NR21-NR24
-    0x7F, 0xFF, 0x9F, 0xFF, 0xBF, // NR30-NR34
-    0xFF, 0xFF, 0x00, 0x00, 0xBF, // unused, NR41-NR44
-    0x00, 0x00, 0x70, // NR50-NR52
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // $FF27-$FF2F
+use gb_apu::Apu;
+
+use crate::Model;
+
+/// Post-boot register values `$FF10-$FF25` (Pan Docs). The trigger bit
+/// of NR14/NR24/NR34/NR44 is left out so the boot chime does not replay;
+/// NR52 therefore reads `$F0` instead of `$F1`.
+const POST_BOOT: [(u16, u8); 19] = [
+    (0xFF10, 0x80),
+    (0xFF11, 0xBF),
+    (0xFF12, 0xF3),
+    (0xFF13, 0xFF),
+    (0xFF14, 0x3F),
+    (0xFF16, 0x3F),
+    (0xFF17, 0x00),
+    (0xFF18, 0xFF),
+    (0xFF19, 0x3F),
+    (0xFF1A, 0x7F),
+    (0xFF1B, 0xFF),
+    (0xFF1C, 0x9F),
+    (0xFF1D, 0xFF),
+    (0xFF1E, 0x3F),
+    (0xFF20, 0xFF),
+    (0xFF21, 0x00),
+    (0xFF22, 0x00),
+    (0xFF24, 0x77),
+    (0xFF25, 0xF3),
 ];
 
-/// NR registers and wave RAM.
-#[derive(Debug, Clone)]
-pub struct ApuRegs {
-    regs: [u8; 0x20],
-    wave: [u8; 0x10],
-}
-
-impl Default for ApuRegs {
-    fn default() -> Self {
-        Self::new()
+/// An APU for `model`, powered on with the post-boot registers.
+pub(crate) fn post_boot(model: Model) -> Apu {
+    let mut apu = Apu::new(match model {
+        Model::Dmg => gb_apu::Model::Dmg,
+        Model::Cgb => gb_apu::Model::Cgb,
+    });
+    apu.write(0xFF26, 0x80);
+    for (addr, value) in POST_BOOT {
+        apu.write(addr, value);
     }
-}
-
-impl ApuRegs {
-    /// Post-boot values (sound on, NR50 = `$77`, NR51 = `$F3`).
-    pub fn new() -> Self {
-        let mut regs = [0u8; 0x20];
-        regs[0x00] = 0x80;
-        regs[0x01] = 0xBF;
-        regs[0x02] = 0xF3;
-        regs[0x04] = 0xBF;
-        regs[0x06] = 0x3F;
-        regs[0x09] = 0xBF;
-        regs[0x0A] = 0x7F;
-        regs[0x0B] = 0xFF;
-        regs[0x0C] = 0x9F;
-        regs[0x0E] = 0xBF;
-        regs[0x10] = 0xFF;
-        regs[0x13] = 0xBF;
-        regs[0x14] = 0x77;
-        regs[0x15] = 0xF3;
-        regs[0x16] = 0x80;
-        ApuRegs {
-            regs,
-            wave: [0; 0x10],
-        }
-    }
-
-    fn powered(&self) -> bool {
-        self.regs[0x16] & 0x80 != 0
-    }
-
-    /// Reads `$FF10-$FF3F`.
-    pub fn read(&self, addr: u16) -> u8 {
-        match addr {
-            0xFF10..=0xFF2F => {
-                let i = usize::from(addr - 0xFF10);
-                self.regs[i] | READ_MASK[i]
-            }
-            0xFF30..=0xFF3F => self.wave[usize::from(addr - 0xFF30)],
-            _ => 0xFF,
-        }
-    }
-
-    /// Writes `$FF10-$FF3F`. While NR52 bit 7 is clear, only NR52 and wave
-    /// RAM accept writes; turning power off clears NR10-NR51.
-    pub fn write(&mut self, addr: u16, value: u8) {
-        match addr {
-            0xFF26 => {
-                if value & 0x80 == 0 {
-                    self.regs[..0x16].fill(0);
-                }
-                self.regs[0x16] = value & 0x80;
-            }
-            0xFF10..=0xFF25 if self.powered() => self.regs[usize::from(addr - 0xFF10)] = value,
-            0xFF30..=0xFF3F => self.wave[usize::from(addr - 0xFF30)] = value,
-            _ => {}
-        }
-    }
+    apu
 }

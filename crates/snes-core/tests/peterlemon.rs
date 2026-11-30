@@ -106,11 +106,23 @@ fn run_cpu_test(path: &Path) -> Verdict {
     Verdict::Timeout(screen_text(&snes))
 }
 
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
+}
+
 #[test]
 fn cpu_tests() {
     let roms = roms_in(&testdata().join("CPUTest/CPU"));
     if roms.is_empty() {
-        eprintln!("skipping: no CPU test ROMs (run scripts/fetch-snes-testdata.sh)");
+        skip("skipping peterlemon CPU tests: no ROMs (run scripts/fetch-snes-testdata.sh)");
         return;
     }
     let mut failed = Vec::new();
@@ -136,7 +148,7 @@ fn cpu_tests() {
 fn smoke_all_roms() {
     let roms = roms_in(&testdata());
     if roms.is_empty() {
-        eprintln!("skipping: no SNES test ROMs (run scripts/fetch-snes-testdata.sh)");
+        skip("skipping peterlemon smoke run: no ROMs (run scripts/fetch-snes-testdata.sh)");
         return;
     }
     let frames = env::var("SNES_SMOKE_FRAMES")

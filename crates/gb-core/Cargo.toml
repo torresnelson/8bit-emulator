@@ -1,0 +1,7 @@
+[package]
+name = "gb-core"
+description = "Game Boy and Game Boy Color hardware except the CPU: cartridge, MBCs, memory map, PPU, timer, DMA; no I/O"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

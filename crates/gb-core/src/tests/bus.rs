@@ -1,0 +1,338 @@
+//! Memory map, interrupts, speed switch, OAM DMA and HDMA via `GbBus`.
+
+use super::{fix_checksum, rom_image};
+use crate::*;
+
+pub(crate) fn dmg_bus() -> GbBus {
+    GbBus::from_rom(&rom_image(0x03, 2, 3)).unwrap()
+}
+
+pub(crate) fn cgb_bus() -> GbBus {
+    let mut rom = rom_image(0x1B, 2, 3);
+    rom[0x0143] = 0xC0;
+    fix_checksum(&mut rom);
+    GbBus::from_rom(&rom).unwrap()
+}
+
+#[test]
+fn model_follows_header() {
+    assert_eq!(dmg_bus().model(), Model::Dmg);
+    assert!(!dmg_bus().cgb_mode());
+    let cgb = cgb_bus();
+    assert_eq!(cgb.model(), Model::Cgb);
+    assert!(cgb.cgb_mode());
+    // A DMG-only cartridge on a CGB runs in DMG mode.
+    let cart = Cartridge::from_rom(&rom_image(0, 0, 0)).unwrap();
+    let bus = GbBus::with_model(cart, Model::Cgb);
+    assert_eq!(bus.model(), Model::Cgb);
+    assert!(!bus.cgb_mode());
+}
+
+#[test]
+fn rom_and_cartridge_ram_through_bus() {
+    let mut bus = dmg_bus();
+    assert_eq!(bus.read(0x4000), 1);
+    bus.write(0x2000, 3);
+    assert_eq!(bus.read(0x4000), 3);
+    bus.write(0x0000, 0x0A);
+    bus.write(0xA010, 0x5C);
+    assert_eq!(bus.read(0xA010), 0x5C);
+}
+
+#[test]
+fn wram_echo_hram_ie_and_unusable() {
+    let mut bus = dmg_bus();
+    bus.write(0xC123, 0x11);
+    assert_eq!(bus.read(0xE123), 0x11);
+    bus.write(0xFDFF, 0x22);
+    assert_eq!(bus.read(0xDDFF), 0x22);
+    bus.write(0xFF80, 0x33);
+    bus.write(0xFFFE, 0x44);
+    assert_eq!((bus.read(0xFF80), bus.read(0xFFFE)), (0x33, 0x44));
+    bus.write(0xFFFF, 0xFF);
+    assert_eq!(bus.read(0xFFFF), 0xFF);
+    assert_eq!(bus.interrupt_enable(), 0xFF);
+    bus.write(0xFEA0, 0x55);
+    assert_eq!(bus.read(0xFEA0), 0x00);
+    assert_eq!(bus.read(0xFF03), 0xFF, "unmapped I/O");
+}
+
+#[test]
+fn vram_and_oam_through_bus() {
+    let mut bus = dmg_bus();
+    bus.write(0x8000, 0x12);
+    bus.write(0x9FFF, 0x34);
+    bus.write(0xFE00, 0x56);
+    bus.write(0xFE9F, 0x78);
+    assert_eq!(bus.read(0x8000), 0x12);
+    assert_eq!(bus.read(0x9FFF), 0x34);
+    assert_eq!(bus.read(0xFE00), 0x56);
+    assert_eq!(bus.read(0xFE9F), 0x78);
+}
+
+#[test]
+fn dmg_ignores_cgb_registers() {
+    let mut bus = dmg_bus();
+    bus.write(0xFF70, 3);
+    bus.write(0xD000, 0x77);
+    bus.write(0xFF70, 1);
+    assert_eq!(bus.read(0xD000), 0x77, "always bank 1 on DMG");
+    for addr in [0xFF4D, 0xFF4F, 0xFF55, 0xFF68, 0xFF69, 0xFF70] {
+        assert_eq!(bus.read(addr), 0xFF, "{addr:04X}");
+    }
+    bus.write(0xFF4D, 1);
+    assert!(!bus.speed_switch());
+}
+
+#[test]
+fn cgb_wram_banks() {
+    let mut bus = cgb_bus();
+    assert_eq!(bus.read(0xFF70), 0xF9);
+    for bank in 1..8u8 {
+        bus.write(0xFF70, bank);
+        bus.write(0xD000, bank * 0x10);
+    }
+    bus.write(0xFF70, 0);
+    assert_eq!(bus.read(0xFF70), 0xF8);
+    assert_eq!(bus.read(0xD000), 0x10, "bank 0 selects bank 1");
+    for bank in 2..8u8 {
+        bus.write(0xFF70, bank);
+        assert_eq!(bus.read(0xD000), bank * 0x10);
+        assert_eq!(bus.read(0xF000), bank * 0x10, "echo follows SVBK");
+    }
+}
+
+#[test]
+fn cgb_vram_banks() {
+    let mut bus = cgb_bus();
+    bus.write(0x8000, 0xAA);
+    bus.write(0xFF4F, 1);
+    assert_eq!(bus.read(0xFF4F), 0xFF);
+    assert_eq!(bus.read(0x8000), 0x00);
+    bus.write(0x8000, 0xBB);
+    bus.write(0xFF4F, 0);
+    assert_eq!(bus.read(0xFF4F), 0xFE);
+    assert_eq!(bus.read(0x8000), 0xAA);
+    assert_eq!(bus.ppu.vram()[0x2000], 0xBB);
+}
+
+// ---- Interrupts ----
+
+#[test]
+fn if_ie_registers_and_pending() {
+    let mut bus = dmg_bus();
+    assert_eq!(bus.read(0xFF0F), 0xE1, "post-boot VBlank flag");
+    bus.write(0xFF0F, 0xFF);
+    assert_eq!(bus.interrupt_flag(), 0x1F);
+    assert_eq!(bus.read(0xFF0F), 0xFF);
+    bus.write(0xFF0F, 0x00);
+    bus.request_interrupt(interrupt::TIMER | interrupt::SERIAL);
+    assert_eq!(bus.pending_interrupts(), 0);
+    bus.write(0xFFFF, interrupt::TIMER);
+    assert_eq!(bus.pending_interrupts(), interrupt::TIMER);
+    bus.acknowledge_interrupt(interrupt::TIMER);
+    assert_eq!(bus.read(0xFF0F), 0xE0 | interrupt::SERIAL);
+    assert_eq!(bus.pending_interrupts(), 0);
+}
+
+#[test]
+fn interrupt_vectors() {
+    assert_eq!(interrupt::vector(interrupt::VBLANK), Some(0x40));
+    assert_eq!(interrupt::vector(interrupt::STAT), Some(0x48));
+    assert_eq!(interrupt::vector(interrupt::TIMER), Some(0x50));
+    assert_eq!(interrupt::vector(interrupt::SERIAL), Some(0x58));
+    assert_eq!(interrupt::vector(interrupt::JOYPAD), Some(0x60));
+    assert_eq!(interrupt::vector(0x03), None);
+    assert_eq!(interrupt::vector(0x20), None);
+}
+
+#[test]
+fn timer_interrupt_through_bus_tick() {
+    let mut bus = dmg_bus();
+    bus.write(0xFF0F, 0);
+    bus.write(0xFF04, 0);
+    bus.write(0xFF05, 0xFE);
+    bus.write(0xFF07, 0x05);
+    bus.tick(8);
+    assert_eq!(bus.interrupt_flag() & interrupt::TIMER, 0);
+    bus.tick(1);
+    assert_ne!(bus.interrupt_flag() & interrupt::TIMER, 0);
+    assert_eq!(bus.read(0xFF05), 0x00, "reloaded from TMA = 0");
+}
+
+#[test]
+fn joypad_interrupt_through_bus() {
+    let mut bus = dmg_bus();
+    bus.write(0xFF0F, 0);
+    bus.write(0xFF00, 0x10);
+    bus.set_buttons(buttons::START);
+    assert_ne!(bus.interrupt_flag() & interrupt::JOYPAD, 0);
+    assert_eq!(bus.read(0xFF00), 0xD7);
+}
+
+#[test]
+fn serial_through_bus() {
+    let mut bus = dmg_bus();
+    bus.write(0xFF0F, 0);
+    for &b in b"ok" {
+        bus.write(0xFF01, b);
+        bus.write(0xFF02, 0x81);
+        bus.tick(1024);
+    }
+    assert_eq!(bus.serial.output(), b"ok");
+    assert_ne!(bus.interrupt_flag() & interrupt::SERIAL, 0);
+}
+
+// ---- Speed switch ----
+
+#[test]
+fn cgb_speed_switch_halves_ppu_rate() {
+    let mut bus = cgb_bus();
+    assert_eq!(bus.read(0xFF4D), 0x7E);
+    assert!(!bus.speed_switch(), "not armed");
+    bus.write(0xFF4D, 0x01);
+    assert_eq!(bus.read(0xFF4D), 0x7F);
+    assert!(bus.speed_switch());
+    assert!(bus.double_speed());
+    assert_eq!(bus.read(0xFF4D), 0xFE);
+    assert_eq!(bus.read(0xFF04), 0, "DIV reset");
+
+    // One line is 114 M-cycles at normal speed, 228 at double speed.
+    bus.write(0xFF40, 0x00);
+    bus.write(0xFF40, 0x91);
+    bus.tick(114);
+    assert_eq!(bus.read(0xFF44), 0);
+    bus.tick(114);
+    assert_eq!(bus.read(0xFF44), 1);
+    // DIV still counts CPU cycles: 64 M-cycles per DIV step.
+    bus.write(0xFF04, 0);
+    bus.tick(64);
+    assert_eq!(bus.read(0xFF04), 1);
+
+    bus.write(0xFF4D, 0x01);
+    assert!(bus.speed_switch());
+    assert!(!bus.double_speed());
+}
+
+#[test]
+fn ly_advances_once_per_114_mcycles_at_normal_speed() {
+    let mut bus = dmg_bus();
+    bus.write(0xFF40, 0x00);
+    assert_eq!(bus.read(0xFF44), 0);
+    bus.write(0xFF40, 0x91);
+    bus.tick(113);
+    assert_eq!(bus.read(0xFF44), 0);
+    bus.tick(1);
+    assert_eq!(bus.read(0xFF44), 1);
+}
+
+// ---- OAM DMA ----
+
+#[test]
+fn oam_dma_copies_160_bytes_and_blocks_oam() {
+    let mut bus = dmg_bus();
+    for i in 0..0xA0u16 {
+        bus.write(0xC100 + i, i as u8 ^ 0x5A);
+    }
+    bus.write(0xFF46, 0xC1);
+    assert_eq!(bus.read(0xFF46), 0xC1);
+    assert!(bus.oam_dma_active());
+    assert_eq!(bus.read(0xFE00), 0xFF, "OAM blocked during DMA");
+    bus.tick(OAM_DMA_MCYCLES);
+    assert!(bus.oam_dma_active(), "start-up cycle");
+    bus.tick(1);
+    assert!(!bus.oam_dma_active());
+    for i in 0..0xA0u16 {
+        assert_eq!(bus.read(0xFE00 + i), i as u8 ^ 0x5A);
+    }
+}
+
+#[test]
+fn oam_dma_from_rom_and_echo_source() {
+    let mut bus = dmg_bus();
+    bus.write(0xFF46, 0x40);
+    bus.tick(OAM_DMA_MCYCLES + 1);
+    assert_eq!(bus.ppu.oam()[0], 1, "bank 1 fill");
+    bus.write(0xC010, 0x99);
+    bus.write(0xFF46, 0xE0);
+    bus.tick(OAM_DMA_MCYCLES + 1);
+    assert_eq!(bus.ppu.oam()[0x10], 0x99, "$E0xx reads WRAM");
+}
+
+// ---- HDMA ----
+
+fn set_hdma(bus: &mut GbBus, src: u16, dst: u16) {
+    bus.write(0xFF51, (src >> 8) as u8);
+    bus.write(0xFF52, src as u8);
+    bus.write(0xFF53, (dst >> 8) as u8);
+    bus.write(0xFF54, dst as u8);
+}
+
+#[test]
+fn general_purpose_hdma_copies_now_and_stalls() {
+    let mut bus = cgb_bus();
+    for i in 0..0x40u16 {
+        bus.write(0xC200 + i, i as u8 + 1);
+    }
+    // Low nibbles are ignored: $C20F -> $C200, $8105 -> $8100.
+    set_hdma(&mut bus, 0xC20F, 0x8105);
+    bus.write(0xFF55, 0x03);
+    assert_eq!(bus.read(0xFF55), 0xFF, "done");
+    for i in 0..0x40u16 {
+        assert_eq!(bus.read(0x8100 + i), i as u8 + 1);
+    }
+    assert_eq!(bus.take_stall(), 4 * HDMA_BLOCK_MCYCLES);
+    assert_eq!(bus.take_stall(), 0);
+}
+
+#[test]
+fn hdma_destination_uses_current_vram_bank() {
+    let mut bus = cgb_bus();
+    bus.write(0xC000, 0x42);
+    bus.write(0xFF4F, 1);
+    set_hdma(&mut bus, 0xC000, 0x9000);
+    bus.write(0xFF55, 0x00);
+    assert_eq!(bus.ppu.vram()[0x3000], 0x42);
+}
+
+#[test]
+fn hblank_hdma_moves_one_block_per_hblank() {
+    let mut bus = cgb_bus();
+    for i in 0..0x30u16 {
+        bus.write(0xC000 + i, 0x80 | i as u8);
+    }
+    // Start at the beginning of line 0.
+    bus.write(0xFF40, 0x00);
+    bus.write(0xFF40, 0x91);
+    set_hdma(&mut bus, 0xC000, 0x8000);
+    bus.write(0xFF55, 0x82);
+    assert_eq!(bus.read(0xFF55), 0x02, "active, 3 blocks left");
+    assert_eq!(bus.read(0x8000), 0x00);
+    bus.tick(114);
+    assert_eq!(bus.read(0xFF55), 0x01);
+    assert_eq!(bus.read(0x800F), 0x8F);
+    assert_eq!(bus.read(0x8010), 0x00);
+    assert_eq!(bus.take_stall(), HDMA_BLOCK_MCYCLES);
+    // Cancel: bit 7 set, remaining length kept.
+    bus.write(0xFF55, 0x00);
+    assert_eq!(bus.read(0xFF55), 0x81);
+    bus.tick(114);
+    assert_eq!(bus.read(0x8010), 0x00, "stopped");
+    // Restart and finish.
+    bus.write(0xFF55, 0x81);
+    bus.tick(114 * 2);
+    assert_eq!(bus.read(0xFF55), 0xFF);
+    assert_eq!(bus.read(0x801F), 0x9F);
+    assert_eq!(bus.read(0x802F), 0xAF);
+}
+
+#[test]
+fn hblank_hdma_with_lcd_off_moves_first_block_at_once() {
+    let mut bus = cgb_bus();
+    bus.write(0xC000, 0x11);
+    bus.write(0xFF40, 0x00);
+    set_hdma(&mut bus, 0xC000, 0x8000);
+    bus.write(0xFF55, 0x81);
+    assert_eq!(bus.read(0x8000), 0x11);
+    assert_eq!(bus.read(0xFF55), 0x00, "one block left");
+}

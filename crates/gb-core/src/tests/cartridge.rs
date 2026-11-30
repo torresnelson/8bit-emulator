@@ -1,0 +1,399 @@
+use alloc::vec;
+
+use super::{fix_checksum, rom_image};
+use crate::mbc::{CLOCK_HZ, Rtc};
+use crate::*;
+
+// ---- Header ----
+
+#[test]
+fn parses_header_fields() {
+    let mut rom = rom_image(0x03, 2, 3);
+    rom[0x0143] = 0x80;
+    rom[0x0146] = 0x03;
+    fix_checksum(&mut rom);
+    let h = Header::parse(&rom).unwrap();
+    assert_eq!(h.title(), b"TEST");
+    assert_eq!(h.cgb, CgbSupport::CgbCompatible);
+    assert!(h.sgb);
+    assert_eq!(h.cart_type.mbc, MbcKind::Mbc1);
+    assert!(h.cart_type.ram && h.cart_type.battery && !h.cart_type.rtc);
+    assert_eq!(h.rom_size, 128 * 1024);
+    assert_eq!(h.ram_size, 32 * 1024);
+    assert!(h.checksum_ok());
+}
+
+#[test]
+fn cgb_flag_values() {
+    for (flag, want) in [
+        (0x00, CgbSupport::DmgOnly),
+        (0x80, CgbSupport::CgbCompatible),
+        (0xC0, CgbSupport::CgbOnly),
+        (0x42, CgbSupport::DmgOnly),
+    ] {
+        let mut rom = rom_image(0, 0, 0);
+        rom[0x0143] = flag;
+        assert_eq!(Header::parse(&rom).unwrap().cgb, want, "flag {flag:02X}");
+    }
+}
+
+#[test]
+fn dmg_title_uses_16_bytes_cgb_title_15() {
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x0134..0x0144].copy_from_slice(b"ABCDEFGHIJKLMNOP");
+    assert_eq!(Header::parse(&rom).unwrap().title(), b"ABCDEFGHIJKLMNOP");
+    rom[0x0143] = 0xC0;
+    assert_eq!(Header::parse(&rom).unwrap().title(), b"ABCDEFGHIJKLMNO");
+}
+
+#[test]
+fn detects_bad_header_checksum() {
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x014D] ^= 0xFF;
+    let h = Header::parse(&rom).unwrap();
+    assert!(!h.checksum_ok());
+    // Loading still works: only the boot ROM would refuse.
+    assert!(Cartridge::from_rom(&rom).is_ok());
+}
+
+#[test]
+fn rejects_bad_input() {
+    assert_eq!(
+        Header::parse(&[0; 0x14F]).unwrap_err(),
+        Error::Truncated {
+            expected: 0x150,
+            actual: 0x14F
+        }
+    );
+    let rom = rom_image(0x22, 0, 0);
+    assert_eq!(
+        Cartridge::from_rom(&rom).unwrap_err(),
+        Error::UnsupportedCartType { code: 0x22 }
+    );
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x0148] = 0x52;
+    assert_eq!(
+        Cartridge::from_rom(&rom).unwrap_err(),
+        Error::UnsupportedRomSize { code: 0x52 }
+    );
+    let mut rom = rom_image(0x03, 0, 0);
+    rom[0x0149] = 6;
+    assert_eq!(
+        Cartridge::from_rom(&rom).unwrap_err(),
+        Error::UnsupportedRamSize { code: 6 }
+    );
+    // Header says 64 KiB, file has 32 KiB.
+    let mut rom = rom_image(0x01, 0, 0);
+    rom[0x0148] = 1;
+    assert_eq!(
+        Cartridge::from_rom(&rom).unwrap_err(),
+        Error::Truncated {
+            expected: 64 * 1024,
+            actual: 32 * 1024
+        }
+    );
+}
+
+#[test]
+fn error_messages_render() {
+    use alloc::string::ToString;
+    let msg = Error::UnsupportedCartType { code: 0xFC }.to_string();
+    assert!(msg.contains("$FC"), "{msg}");
+}
+
+// ---- ROM only ----
+
+#[test]
+fn rom_only_maps_32k_and_ignores_writes() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x00, 0, 0)).unwrap();
+    assert_eq!(cart.read(0x0000), 0);
+    assert_eq!(cart.read(0x4000), 1);
+    cart.write(0x2000, 5);
+    assert_eq!(cart.read(0x7FFF), 1);
+    assert_eq!(cart.read(0xA000), 0xFF);
+    cart.write(0xA000, 0x12);
+    assert_eq!(cart.read(0xA000), 0xFF);
+    assert!(cart.battery_ram().is_none());
+}
+
+#[test]
+fn rom_ram_battery_is_always_enabled() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x09, 0, 2)).unwrap();
+    cart.write(0xA123, 0x5A);
+    assert_eq!(cart.read(0xA123), 0x5A);
+    assert_eq!(cart.battery_ram().unwrap()[0x123], 0x5A);
+}
+
+// ---- MBC1 ----
+
+#[test]
+fn mbc1_bank_0_selects_bank_1() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x01, 2, 0)).unwrap();
+    assert_eq!(cart.read(0x4000), 1);
+    cart.write(0x2000, 0x00);
+    assert_eq!(cart.read(0x4000), 1);
+    cart.write(0x2000, 0x05);
+    assert_eq!(cart.read(0x4000), 5);
+    cart.write(0x3FFF, 0x07);
+    assert_eq!(cart.read(0x7FFF), 7);
+}
+
+#[test]
+fn mbc1_zero_check_uses_five_bits_before_masking() {
+    // 256 KiB = 16 banks: writing $10 is not zero, wraps to bank 0.
+    let mut cart = Cartridge::from_rom(&rom_image(0x01, 3, 0)).unwrap();
+    cart.write(0x2000, 0x10);
+    assert_eq!(cart.read(0x4000), 0);
+    // $20 has zero low 5 bits: becomes 1.
+    cart.write(0x2000, 0x20);
+    assert_eq!(cart.read(0x4000), 1);
+}
+
+#[test]
+fn mbc1_upper_bits_and_mode_1() {
+    // 2 MiB = 128 banks.
+    let mut cart = Cartridge::from_rom(&rom_image(0x01, 6, 0)).unwrap();
+    cart.write(0x4000, 0x02);
+    cart.write(0x2000, 0x00);
+    assert_eq!(cart.read(0x4000), 0x41);
+    // Mode 0: bank 0 area stays bank 0.
+    assert_eq!(cart.read(0x0000), 0x00);
+    cart.write(0x6000, 0x01);
+    assert_eq!(cart.read(0x0000), 0x40);
+    assert_eq!(cart.mbc().rom_bank(), 0x41);
+}
+
+#[test]
+fn mbc1_ram_enable_and_banking() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x03, 0, 3)).unwrap();
+    assert_eq!(cart.read(0xA000), 0xFF, "disabled at power on");
+    cart.write(0xA000, 0x11);
+    cart.write(0x0000, 0x0A);
+    cart.write(0xA000, 0x11);
+    // Mode 0: BANK2 ignored for RAM.
+    cart.write(0x4000, 0x02);
+    assert_eq!(cart.read(0xA000), 0x11);
+    cart.write(0x6000, 0x01);
+    assert_eq!(cart.read(0xA000), 0x00);
+    cart.write(0xA000, 0x22);
+    assert_eq!(cart.ram()[2 * 0x2000], 0x22);
+    // Any low nibble $A enables; anything else disables.
+    cart.write(0x1FFF, 0xFA);
+    assert_eq!(cart.read(0xA000), 0x22);
+    cart.write(0x0000, 0x00);
+    assert_eq!(cart.read(0xA000), 0xFF);
+}
+
+#[test]
+fn mbc1_multicart_detection_and_wiring() {
+    let mut rom = rom_image(0x01, 5, 0);
+    assert!(!crate::mbc::is_mbc1_multicart(&rom));
+    rom[0x4_0104..0x4_0134].copy_from_slice(&crate::mbc::NINTENDO_LOGO);
+    assert!(crate::mbc::is_mbc1_multicart(&rom));
+    let mut cart = Cartridge::from_rom(&rom).unwrap();
+    // BANK2 = 1 selects game 1 (bank $10); BANK1 uses 4 bits.
+    cart.write(0x4000, 0x01);
+    cart.write(0x2000, 0x12);
+    assert_eq!(cart.read(0x4000), 0x12);
+    cart.write(0x6000, 0x01);
+    assert_eq!(cart.read(0x0000), 0x10);
+}
+
+// ---- MBC2 ----
+
+#[test]
+fn mbc2_register_select_by_address_bit_8() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x06, 3, 0)).unwrap();
+    cart.write(0x2100, 0x03);
+    assert_eq!(cart.read(0x4000), 3);
+    cart.write(0x0100, 0x00);
+    assert_eq!(cart.read(0x4000), 1, "bank 0 -> 1");
+    // Bit 8 clear: RAM enable, not a bank write.
+    cart.write(0x2000, 0x0A);
+    assert_eq!(cart.read(0x4000), 1);
+    assert_eq!(cart.read(0xA000), 0xF0, "upper nibble reads 1");
+}
+
+#[test]
+fn mbc2_ram_is_512_nibbles_mirrored() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x06, 1, 0)).unwrap();
+    assert_eq!(cart.ram().len(), 512);
+    cart.write(0x0000, 0x0A);
+    cart.write(0xA005, 0xAB);
+    assert_eq!(cart.read(0xA005), 0xFB);
+    assert_eq!(cart.read(0xA205), 0xFB, "mirrored every 512 bytes");
+    assert_eq!(cart.read(0xBE05), 0xFB);
+    assert_eq!(cart.battery_ram().unwrap()[5], 0x0B);
+}
+
+// ---- MBC3 ----
+
+#[test]
+fn mbc3_rom_and_ram_banks() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x13, 6, 3)).unwrap();
+    cart.write(0x2000, 0x00);
+    assert_eq!(cart.read(0x4000), 1);
+    cart.write(0x2000, 0x7F);
+    assert_eq!(cart.read(0x4000), 0x7F);
+    cart.write(0x0000, 0x0A);
+    for bank in 0..4u8 {
+        cart.write(0x4000, bank);
+        cart.write(0xA000, 0x30 + bank);
+    }
+    for bank in 0..4u8 {
+        cart.write(0x4000, bank);
+        assert_eq!(cart.read(0xA000), 0x30 + bank);
+    }
+}
+
+fn mbc3_rtc_cart() -> Cartridge {
+    let mut cart = Cartridge::from_rom(&rom_image(0x10, 1, 3)).unwrap();
+    cart.write(0x0000, 0x0A);
+    cart
+}
+
+fn latch(cart: &mut Cartridge) {
+    cart.write(0x6000, 0x00);
+    cart.write(0x6000, 0x01);
+}
+
+fn read_rtc(cart: &mut Cartridge, reg: u8) -> u8 {
+    cart.write(0x4000, reg);
+    cart.read(0xA000)
+}
+
+#[test]
+fn mbc3_rtc_counts_from_ticks_and_latches() {
+    let mut cart = mbc3_rtc_cart();
+    cart.tick(CLOCK_HZ * 61);
+    assert_eq!(read_rtc(&mut cart, 0x08), 0, "not latched yet");
+    latch(&mut cart);
+    assert_eq!(read_rtc(&mut cart, 0x08), 1);
+    assert_eq!(read_rtc(&mut cart, 0x09), 1);
+    // The latch holds while the clock runs on.
+    cart.tick(CLOCK_HZ);
+    assert_eq!(read_rtc(&mut cart, 0x08), 1);
+    // Writing $01 again without $00 first does not latch.
+    cart.write(0x6000, 0x01);
+    assert_eq!(read_rtc(&mut cart, 0x08), 1);
+    latch(&mut cart);
+    assert_eq!(read_rtc(&mut cart, 0x08), 2);
+}
+
+#[test]
+fn mbc3_rtc_day_carry_and_halt() {
+    let mut cart = mbc3_rtc_cart();
+    // 511 days, 23:59:59, then one second.
+    cart.write(0x4000, 0x08);
+    cart.write(0xA000, 59);
+    cart.write(0x4000, 0x09);
+    cart.write(0xA000, 59);
+    cart.write(0x4000, 0x0A);
+    cart.write(0xA000, 23);
+    cart.write(0x4000, 0x0B);
+    cart.write(0xA000, 0xFF);
+    cart.write(0x4000, 0x0C);
+    cart.write(0xA000, 0x01);
+    cart.tick(CLOCK_HZ);
+    latch(&mut cart);
+    assert_eq!(read_rtc(&mut cart, 0x0B), 0);
+    assert_eq!(
+        read_rtc(&mut cart, 0x0C),
+        0x80,
+        "day carry, day bit 8 clear"
+    );
+    // Halt stops the clock.
+    cart.write(0x4000, 0x0C);
+    cart.write(0xA000, 0x40);
+    cart.tick(CLOCK_HZ * 5);
+    latch(&mut cart);
+    assert_eq!(read_rtc(&mut cart, 0x08), 0);
+    assert_eq!(read_rtc(&mut cart, 0x0C), 0x40);
+}
+
+#[test]
+fn rtc_out_of_range_seconds_wrap_without_carry() {
+    let mut rtc = Rtc {
+        seconds: 63,
+        ..Rtc::default()
+    };
+    rtc.advance_second();
+    assert_eq!((rtc.seconds, rtc.minutes), (0, 0));
+}
+
+#[test]
+fn mbc3_rtc_state_is_readable_for_saves() {
+    let mut cart = mbc3_rtc_cart();
+    cart.tick(CLOCK_HZ * 3 + CLOCK_HZ / 2);
+    assert_eq!(cart.mbc().rtc().unwrap().seconds, 3);
+    let plain = Cartridge::from_rom(&rom_image(0x01, 1, 0)).unwrap();
+    assert!(plain.mbc().rtc().is_none());
+}
+
+// ---- MBC5 ----
+
+#[test]
+fn mbc5_bank_0_allowed_and_9_bit_bank() {
+    // 8 MiB = 512 banks.
+    let mut cart = Cartridge::from_rom(&rom_image(0x19, 8, 0)).unwrap();
+    assert_eq!(cart.read(0x4000), 1);
+    cart.write(0x2000, 0x00);
+    assert_eq!(cart.read(0x4000), 0, "bank 0 maps at $4000");
+    cart.write(0x2000, 0x05);
+    cart.write(0x3000, 0x01);
+    assert_eq!(cart.mbc().rom_bank(), 0x105);
+    assert_eq!(cart.read(0x4000), 0x05, "bank $105, low byte fill");
+    cart.write(0x3000, 0x00);
+    assert_eq!(cart.mbc().rom_bank(), 0x005);
+}
+
+#[test]
+fn mbc5_ram_banks_and_strict_enable() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x1B, 1, 4)).unwrap();
+    cart.write(0x0000, 0x1A);
+    cart.write(0xA000, 0x77);
+    assert_eq!(cart.read(0xA000), 0xFF, "$1A does not enable MBC5 RAM");
+    cart.write(0x0000, 0x0A);
+    cart.write(0x4000, 0x0F);
+    cart.write(0xA000, 0x77);
+    assert_eq!(cart.ram()[15 * 0x2000], 0x77);
+    assert!(!cart.rumble());
+}
+
+#[test]
+fn mbc5_rumble_bit_is_not_a_ram_bank_bit() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x1E, 1, 3)).unwrap();
+    cart.write(0x0000, 0x0A);
+    cart.write(0x4000, 0x09);
+    assert!(cart.rumble());
+    cart.write(0xA000, 0x44);
+    assert_eq!(cart.ram()[0x2000], 0x44, "bank 1, rumble bit ignored");
+    cart.write(0x4000, 0x01);
+    assert!(!cart.rumble());
+}
+
+// ---- Battery RAM ----
+
+#[test]
+fn battery_ram_round_trip_and_size_check() {
+    let mut cart = Cartridge::from_rom(&rom_image(0x03, 0, 2)).unwrap();
+    let mut save = vec![0u8; 8 * 1024];
+    save[7] = 0x99;
+    assert_eq!(
+        cart.load_battery_ram(&save[..10]).unwrap_err(),
+        Error::SaveSize {
+            expected: 8 * 1024,
+            actual: 10
+        }
+    );
+    cart.load_battery_ram(&save).unwrap();
+    cart.write(0x0000, 0x0A);
+    assert_eq!(cart.read(0xA007), 0x99);
+
+    let mut no_battery = Cartridge::from_rom(&rom_image(0x02, 0, 2)).unwrap();
+    assert!(no_battery.battery_ram().is_none());
+    assert_eq!(
+        no_battery.load_battery_ram(&save).unwrap_err(),
+        Error::NoBatteryRam
+    );
+}

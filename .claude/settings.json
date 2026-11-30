@@ -2,7 +2,8 @@
   "permissions": {
     "allow": [
       "Bash(git push origin --delete *)",
-      "Bash(gh repo edit *)"
+      "Bash(gh repo edit *)",
+      "Bash(gh pr merge *)"
     ]
   }
 }

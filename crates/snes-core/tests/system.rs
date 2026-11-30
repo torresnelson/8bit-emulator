@@ -153,6 +153,23 @@ fn frame_geometry_and_rate() {
 }
 
 #[test]
+fn frame_size_follows_hires_and_interlace() {
+    // LDA #$05; STA $2105 (mode 5); LDA #$01; STA $2133 (interlace);
+    // LDA #$0F; STA $2100 (display on); BRA *
+    let mut snes = Snes::new(&rom(&[
+        0xA9, 0x05, 0x8D, 0x05, 0x21, 0xA9, 0x01, 0x8D, 0x33, 0x21, 0xA9, 0x0F, 0x8D, 0x00, 0x21,
+        0x80, 0xFE,
+    ]))
+    .unwrap();
+    // Interlace is latched at the start of a frame, hi-res per line.
+    assert!(snes.run_frame());
+    assert_eq!((snes.width(), snes.height()), (512, 224));
+    assert!(snes.run_frame());
+    assert_eq!((snes.width(), snes.height()), (512, 448));
+    assert_eq!(snes.framebuffer().len(), 512 * 448);
+}
+
+#[test]
 fn produces_audio_samples() {
     let mut snes = Snes::new(&rom(&[0x80, 0xFE])).unwrap();
     snes.set_sample_rate(32_000.0);

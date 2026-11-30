@@ -10,19 +10,34 @@
 //! of that line's HBlank, before HDMA updates the registers for the next
 //! line. Line `V` lands in frame buffer row `V - 1`.
 //!
-//! Output: a 256x239 frame buffer of `0x00RRGGBB` words (the same
-//! convention as `nes_core::NES_PALETTE` and `minifb`); only the first
-//! [`Ppu::frame_height`] rows (224 or 239) are drawn. Hi-res modes 5 and
-//! 6 (and pseudo hi-res) are rendered at 512 pixels and averaged down to
-//! 256 pixel pairs.
+//! Output: a frame buffer of `0x00RRGGBB` words (the same convention as
+//! `nes_core::NES_PALETTE` and `minifb`) whose size follows the picture,
+//! see [`Ppu::width`] and [`Ppu::height`]:
+//!
+//! - 256 wide, or 512 once any line of the frame is hi-res (BG modes 5
+//!   and 6, or pseudo hi-res `SETINI` bit 3). A hi-res line shows the
+//!   sub screen on even and the main screen on odd pixels; the other
+//!   lines of such a frame (including those drawn before the switch)
+//!   are doubled horizontally.
+//! - 224 or 239 (overscan) lines, doubled to 448 or 478 when interlace
+//!   (`SETINI` bit 0) was on at the start of the frame: the frame
+//!   buffer then weaves both fields, the current field's rows are drawn
+//!   and the other field's rows keep the previous frame.
+//!
+//! The common 256x224 case costs nothing extra. Frontends must re-read
+//! the size after every frame.
 
 mod render;
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// Frame buffer width.
+/// Frame buffer width without hi-res.
 pub const SCREEN_WIDTH: usize = 256;
+/// Widest frame buffer (hi-res).
+pub const MAX_WIDTH: usize = 512;
+/// Tallest frame buffer (interlace with overscan).
+pub const MAX_HEIGHT: usize = 2 * SCREEN_HEIGHT_OVERSCAN;
 /// Visible lines without overscan.
 pub const SCREEN_HEIGHT: usize = 224;
 /// Visible lines with overscan (`SETINI` bit 2).
@@ -115,7 +130,17 @@ pub struct Ppu {
     /// PAL console (`STAT78` bit 4).
     pub pal: bool,
 
+    /// Frame buffer storage, [`MAX_WIDTH`] x [`MAX_HEIGHT`]; rows are
+    /// packed with a stride of `width`.
     frame: Vec<u32>,
+    /// Width of the current frame: 256, or 512 after a hi-res line.
+    width: usize,
+    /// Interlace (`SETINI` bit 0) latched at the start of the frame.
+    frame_interlace: bool,
+    /// First interlaced frame: draw each line into both field rows.
+    both_fields: bool,
+    /// A hi-res line was drawn in the current frame.
+    frame_hires: bool,
     frame_ready: bool,
     frame_count: u64,
     pub(crate) lines: render::LineBuffers,
@@ -179,21 +204,35 @@ impl Ppu {
             time_over: false,
             field: false,
             pal: false,
-            frame: vec![0; SCREEN_WIDTH * SCREEN_HEIGHT_OVERSCAN],
+            frame: vec![0; MAX_WIDTH * MAX_HEIGHT],
+            width: SCREEN_WIDTH,
+            frame_interlace: false,
+            both_fields: false,
+            frame_hires: false,
             frame_ready: false,
             frame_count: 0,
             lines: render::LineBuffers::new(),
         }
     }
 
-    /// The frame buffer: [`SCREEN_WIDTH`] x [`SCREEN_HEIGHT_OVERSCAN`]
-    /// `0x00RRGGBB` pixels, row-major; rows past [`Ppu::frame_height`] are
-    /// black.
+    /// The frame buffer: [`Ppu::width`] x [`Ppu::height`] `0x00RRGGBB`
+    /// pixels, row-major. The size can change from one frame to the next.
     pub fn frame_buffer(&self) -> &[u32] {
-        &self.frame
+        &self.frame[..self.width() * self.height()]
     }
 
-    /// Rows drawn this frame: 224, or 239 with overscan.
+    /// Frame width: 256, or 512 when a line of this frame is hi-res.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Frame height: [`Ppu::frame_height`], doubled when the frame is
+    /// interlaced (448 or 478).
+    pub fn height(&self) -> usize {
+        self.frame_height() << u8::from(self.frame_interlace)
+    }
+
+    /// Display lines per field: 224, or 239 with overscan.
     pub fn frame_height(&self) -> usize {
         if self.overscan() {
             SCREEN_HEIGHT_OVERSCAN
@@ -251,12 +290,91 @@ impl Ppu {
         self.frame_count += 1;
     }
 
-    /// Called by the bus at `V = 0`: clears the sprite overflow flags and
-    /// toggles the interlace field.
+    /// Called by the bus at `V = 0`: clears the sprite overflow flags,
+    /// toggles the interlace field and latches the frame layout.
     pub fn frame_start(&mut self) {
         self.range_over = false;
         self.time_over = false;
         self.field = !self.field;
+        let interlace = self.interlace();
+        // An interlaced frame continuing an interlaced one keeps the
+        // other field's rows (and so the width, unless no line of the
+        // last frame was hi-res); anything else starts afresh at 256.
+        if interlace && self.frame_interlace {
+            if !self.frame_hires && self.width == MAX_WIDTH {
+                self.narrow();
+            }
+        } else {
+            self.width = SCREEN_WIDTH;
+        }
+        self.both_fields = interlace && !self.frame_interlace;
+        self.frame_interlace = interlace;
+        self.frame_hires = false;
+    }
+
+    /// Frame buffer rows in use by the current layout.
+    fn stored_rows(&self) -> usize {
+        SCREEN_HEIGHT_OVERSCAN << u8::from(self.frame_interlace)
+    }
+
+    /// Switches the frame buffer from 256 to 512 wide, doubling every
+    /// pixel already drawn.
+    fn widen(&mut self) {
+        // Back to front: each destination index is at or past its
+        // source, and past every source still to be read.
+        for i in (0..self.stored_rows() * SCREEN_WIDTH).rev() {
+            let p = self.frame[i];
+            self.frame[2 * i] = p;
+            self.frame[2 * i + 1] = p;
+        }
+        self.width = MAX_WIDTH;
+    }
+
+    /// Switches the frame buffer from 512 to 256 wide, keeping the odd
+    /// (main screen) pixels.
+    fn narrow(&mut self) {
+        for i in 0..self.stored_rows() * SCREEN_WIDTH {
+            self.frame[i] = self.frame[2 * i + 1];
+        }
+        self.width = SCREEN_WIDTH;
+    }
+
+    /// Copies the rendered line (`row` = 0-based display line) into the
+    /// frame buffer: its field's row, or both rows on the first
+    /// interlaced frame.
+    fn store_line(&mut self, row: usize, hires: bool) {
+        if hires {
+            self.frame_hires = true;
+            if self.width == SCREEN_WIDTH {
+                self.widen();
+            }
+        }
+        let (first, count) = if self.frame_interlace {
+            if self.both_fields {
+                (2 * row, 2)
+            } else {
+                (2 * row + usize::from(self.field), 1)
+            }
+        } else {
+            (row, 1)
+        };
+        let w = self.width;
+        for r in first..first + count {
+            let dst = &mut self.frame[r * w..(r + 1) * w];
+            let src = &self.lines.out;
+            if w == SCREEN_WIDTH || hires {
+                dst.copy_from_slice(&src[..w]);
+            } else {
+                for (pair, &p) in dst
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(&src[..SCREEN_WIDTH])
+                {
+                    *pair = [p; 2];
+                }
+            }
+        }
     }
 
     /// Latches the H/V counters (`$2137` read or `WRIO` bit 7 falling).
@@ -521,7 +639,8 @@ impl Ppu {
         if row >= SCREEN_HEIGHT_OVERSCAN {
             return;
         }
-        self.render_scanline(v, row);
+        let hires = self.render_scanline(v);
+        self.store_line(row, hires);
     }
 
     /// Scales a `0x00RRGGBB` color by the `INIDISP` brightness (0-15).

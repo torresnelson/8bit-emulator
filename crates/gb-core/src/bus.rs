@@ -104,6 +104,9 @@ pub struct GbBus {
     /// CPU M-cycles the CPU must idle for (HDMA).
     stall: u32,
     mcycles: u64,
+    /// IF where a halted CPU samples it in the last M-cycle: the middle
+    /// of the cycle on DMG, its start on CGB.
+    halt_sampled_if: u8,
 }
 
 impl GbBus {
@@ -146,6 +149,7 @@ impl GbBus {
             hdma: Hdma::default(),
             stall: 0,
             mcycles: 0,
+            halt_sampled_if: 0,
         }
     }
 
@@ -192,6 +196,14 @@ impl GbBus {
     /// services the lowest set bit first; any bit wakes HALT.
     pub fn pending_interrupts(&self) -> u8 {
         self.interrupt_enable & self.interrupt_flag & interrupt::ALL
+    }
+
+    /// `IE & IF` as a halted CPU samples it during the last M-cycle
+    /// ([`sm83::Bus::halt_pending_interrupts`]): IF from the middle of the
+    /// cycle on DMG, from its start on CGB (SameBoy, Mooneye
+    /// `halt_ime*_timing*`).
+    pub fn halt_pending_interrupts(&self) -> u8 {
+        self.interrupt_enable & self.halt_sampled_if & interrupt::ALL
     }
 
     /// Clears IF bits (the CPU does this when it dispatches).
@@ -263,6 +275,10 @@ impl GbBus {
 
     fn tick_mcycle(&mut self) {
         self.mcycles += 1;
+        let cgb = self.model == Model::Cgb;
+        if cgb {
+            self.halt_sampled_if = self.interrupt_flag;
+        }
         let before = self.div_apu_bit();
         if self.timer.tick_mcycle() {
             self.request_interrupt(interrupt::TIMER);
@@ -273,7 +289,14 @@ impl GbBus {
         }
         self.step_oam_dma();
         let dots = if self.double_speed { 2 } else { 4 };
-        self.ppu.tick(dots);
+        // The PPU runs in two halves so the DMG mid-cycle IF is exact.
+        self.ppu.tick(dots / 2);
+        let ppu_irq = self.ppu.take_interrupts();
+        self.request_interrupt(ppu_irq);
+        if !cgb {
+            self.halt_sampled_if = self.interrupt_flag;
+        }
+        self.ppu.tick(dots - dots / 2);
         self.apu.tick(dots);
         let ppu_irq = self.ppu.take_interrupts();
         self.request_interrupt(ppu_irq);

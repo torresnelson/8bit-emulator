@@ -54,6 +54,10 @@ impl sm83::Bus for CpuBus<'_> {
         self.bus.pending_interrupts()
     }
 
+    fn halt_pending_interrupts(&mut self) -> u8 {
+        self.bus.halt_pending_interrupts()
+    }
+
     fn acknowledge_interrupt(&mut self, mask: u8) {
         self.bus.acknowledge_interrupt(mask);
     }

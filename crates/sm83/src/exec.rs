@@ -346,6 +346,7 @@ impl Cpu {
     fn halt(&mut self, bus: &mut impl Bus, ei_applied: bool) {
         if bus.pending_interrupts() & interrupts::ALL == 0 {
             self.halted = true;
+            self.halt_cycles = 0;
         } else if !self.ime {
             self.halt_bug = true;
         } else if ei_applied {

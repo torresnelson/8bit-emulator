@@ -8,6 +8,11 @@ struct Ram {
     ticks: u32,
     stop_calls: u32,
     speed_switch: bool,
+    /// IF bits to set during tick number `.0` (counting from 1).
+    irq_at_tick: Option<(u32, u8)>,
+    /// What [`Bus::halt_pending_interrupts`] reports, if not the
+    /// default.
+    halt_view: Option<u8>,
 }
 
 impl Ram {
@@ -17,6 +22,8 @@ impl Ram {
             ticks: 0,
             stop_calls: 0,
             speed_switch: false,
+            irq_at_tick: None,
+            halt_view: None,
         }
     }
 
@@ -42,10 +49,22 @@ impl Bus for Ram {
 
     fn tick(&mut self) {
         self.ticks += 1;
+        if let Some((tick, bits)) = self.irq_at_tick
+            && tick == self.ticks
+        {
+            self.mem[0xFF0F] |= bits;
+        }
     }
 
     fn pending_interrupts(&mut self) -> u8 {
         self.mem[0xFFFF] & self.mem[0xFF0F] & interrupts::ALL
+    }
+
+    fn halt_pending_interrupts(&mut self) -> u8 {
+        match self.halt_view {
+            Some(bits) => bits,
+            None => self.pending_interrupts(),
+        }
     }
 
     fn acknowledge_interrupt(&mut self, mask: u8) {
@@ -517,10 +536,54 @@ fn halt_wakes_into_dispatch_with_ime() {
     step(&mut cpu, &mut bus);
     assert!(cpu.halted);
     bus.request(interrupts::VBLANK, interrupts::VBLANK);
-    assert_eq!(step(&mut cpu, &mut bus), INTERRUPT_MCYCLES + 1);
+    // The halted cycle that sees the interrupt is the first of the 5.
+    assert_eq!(step(&mut cpu, &mut bus), INTERRUPT_MCYCLES);
     assert_eq!(cpu.pc, 0x0040);
     // Returns to the instruction after HALT.
     assert_eq!((bus.mem[0xFFFD], bus.mem[0xFFFC]), (0x02, 0x01));
+}
+
+#[test]
+fn interrupt_raised_in_the_fetch_cycle_preempts_the_instruction() {
+    // NOP; INC A: the request lands in INC A's fetch cycle (tick 2).
+    let (mut cpu, mut bus) = setup(&[0x00, 0x3C]);
+    cpu.ime = true;
+    bus.mem[0xFFFF] = interrupts::TIMER;
+    bus.irq_at_tick = Some((2, interrupts::TIMER));
+    assert_eq!(step(&mut cpu, &mut bus), 1);
+    assert_eq!(step(&mut cpu, &mut bus), INTERRUPT_MCYCLES);
+    assert_eq!((cpu.pc, cpu.a), (0x0050, 0));
+    assert_eq!((bus.mem[0xFFFD], bus.mem[0xFFFC]), (0x02, 0x01));
+}
+
+#[test]
+fn halted_cpu_sampling_phases() {
+    // HALT at tick 1. Halted cycle 1 (tick 2) samples at its end, cycle
+    // 2 (tick 3) does not sample, later cycles use
+    // `halt_pending_interrupts`.
+    let (mut cpu, mut bus) = setup(&[0x76, 0x00]);
+    cpu.ime = true;
+    bus.mem[0xFFFF] = interrupts::VBLANK;
+    bus.irq_at_tick = Some((3, interrupts::VBLANK));
+    bus.halt_view = Some(0);
+    step(&mut cpu, &mut bus);
+    assert_eq!(step(&mut cpu, &mut bus), 1);
+    assert_eq!(step(&mut cpu, &mut bus), 1, "second cycle ignores IF");
+    assert_eq!(step(&mut cpu, &mut bus), 1, "halt view says nothing yet");
+    assert!(cpu.halted);
+    bus.halt_view = None;
+    assert_eq!(step(&mut cpu, &mut bus), INTERRUPT_MCYCLES);
+    assert_eq!(cpu.pc, 0x0040);
+
+    // A request in the first halted cycle is seen at its end.
+    let (mut cpu, mut bus) = setup(&[0x76, 0x00]);
+    cpu.ime = true;
+    bus.mem[0xFFFF] = interrupts::VBLANK;
+    bus.irq_at_tick = Some((2, interrupts::VBLANK));
+    bus.halt_view = Some(0);
+    step(&mut cpu, &mut bus);
+    assert_eq!(step(&mut cpu, &mut bus), INTERRUPT_MCYCLES);
+    assert_eq!(cpu.pc, 0x0040);
 }
 
 #[test]

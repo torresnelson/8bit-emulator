@@ -49,6 +49,10 @@ pub const OAM_DMA_MCYCLES: u32 = 160;
 /// M-cycles the CPU is stalled per 16-byte HDMA block at normal speed
 /// (twice as many in double speed).
 pub const HDMA_BLOCK_MCYCLES: u32 = 8;
+/// The DMG's internal DIV counter at `$0100` (DIV = `$AB`), in phase
+/// with the first CPU fetch so Mooneye's `boot_div-dmgABCmgb` sees DIV
+/// increment right before its first read.
+pub const POST_BOOT_DMG_COUNTER: u16 = 0xABC8;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
@@ -128,7 +132,11 @@ impl GbBus {
     /// emulated).
     pub fn with_model(cartridge: Cartridge, model: Model) -> Self {
         let cgb_mode = model == Model::Cgb && cartridge.header().cgb != CgbSupport::DmgOnly;
-        let counter = if model == Model::Cgb { 0x1EA0 } else { 0xABCC };
+        let counter = if model == Model::Cgb {
+            0x1EA0
+        } else {
+            POST_BOOT_DMG_COUNTER
+        };
         GbBus {
             cartridge,
             ppu: Ppu::new(cgb_mode),

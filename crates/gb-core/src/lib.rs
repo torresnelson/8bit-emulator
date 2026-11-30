@@ -38,7 +38,8 @@ mod tests;
 use core::fmt;
 
 pub use bus::{
-    GbBus, HDMA_BLOCK_MCYCLES, HRAM_SIZE, OAM_DMA_MCYCLES, SPEED_SWITCH_MCYCLES, WRAM_SIZE,
+    GbBus, HDMA_BLOCK_MCYCLES, HRAM_SIZE, OAM_DMA_MCYCLES, POST_BOOT_DMG_COUNTER,
+    SPEED_SWITCH_MCYCLES, WRAM_SIZE,
 };
 pub use cartridge::{
     CartType, Cartridge, CgbSupport, HEADER_END, HEADER_START, Header, MBC2_RAM_SIZE, MbcKind,

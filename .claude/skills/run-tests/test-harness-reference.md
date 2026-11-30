@@ -39,6 +39,12 @@ workspace; there is no Python code or pytest here.
   `testdata/single-step/nes6502/` and `testdata/single-step/6502/`
   (SingleStepTests, about 1.1 GB each) feed
   `crates/mos6502/tests/single_step.rs`.
+- SM83 suites (README "SM83 CPU"), fetched by
+  `scripts/fetch-sm83-testdata.sh` (`sst`, `cpu_instrs`, or file stems
+  like `3e cb11`): `testdata/sm83/v1/` (SingleStepTests, about 160 MB)
+  feeds `crates/sm83/tests/single_step.rs`; `testdata/cpu_instrs/`
+  (Blargg's individual ROMs) feeds `crates/sm83/tests/cpu_instrs.rs`.
+  CI does not fetch them, so both runners skip there.
 
 ## Commands
 
@@ -55,6 +61,10 @@ workspace; there is no Python code or pytest here.
 | Klaus functional + decimal | `cargo test -p mos6502 --test klaus -- --nocapture` |
 | SingleStepTests | `cargo test -p mos6502 --test single_step -- --nocapture` |
 | SingleStepTests, some opcodes, all cases | `SST_OPCODE=6b,a9 SST_LIMIT=0 cargo test -p mos6502 --test single_step -- --nocapture` |
+| SM83 suite data | `scripts/fetch-sm83-testdata.sh` (both; or `sst`, `cpu_instrs`, `3e cb11`) |
+| SM83 unit tests | `cargo test -p sm83 --lib` |
+| SM83 SingleStepTests | `cargo test -p sm83 --test single_step -- --nocapture` (`SST_OPCODE=3e,cb11`, `SST_LIMIT=n`, `SST_SM83_DIR`) |
+| Blargg cpu_instrs | `cargo test -p sm83 --test cpu_instrs -- --nocapture` |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | NES input unit tests | `cargo test -p nes-frontend input::` |
@@ -89,6 +99,8 @@ case weekly and when `crates/mos6502` changes.
 | `crates/chip8-frontend/**` | `cargo clippy -p chip8-frontend --all-targets -- -D warnings` |
 | `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest), then the full suite |
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
+| `crates/sm83/**` | `cargo test -p sm83` with the SM83 suite data present (`--nocapture` to see the counts), then the full suite |
+| `scripts/fetch-sm83-testdata.sh` | `bash scripts/fetch-sm83-testdata.sh 3e cb11 cpu_instrs`, then `cargo test -p sm83 -- --nocapture` |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
 | `scripts/fetch-apu-testdata.sh` | `bash scripts/fetch-apu-testdata.sh`, then `cargo test -p nes-core --test apu_test -- --nocapture` |
@@ -112,6 +124,13 @@ case weekly and when `crates/mos6502` changes.
   per file: about 7 s per variant on 4 cores; `SST_LIMIT=0`: 2,440,000
   cases per variant, about 5 s each on 12 cores). The `JAM` opcodes are
   skipped by design. Without data each prints `skipping ...` and passes.
+- `sm83`: 37 unit tests plus 1 test in `tests/single_step.rs` and 1 in
+  `tests/cpu_instrs.rs`, all passing. With the data present:
+  SingleStepTests pass 498,000 / 498,000 cases in 498 files (about
+  0.2 s; `10` STOP and `76` HALT are skipped by design, the suite
+  models them as one-byte no-ops), and all 11 `cpu_instrs` ROMs print
+  `Passed` (about 0.9 s). Without data each prints `skipping ...` and
+  passes.
 - `nes-core`: 155 unit tests (including the mapper tests, the A12/IRQ
   wiring checks with a probe mapper and 34 APU tests in
   `src/apu/tests.rs`) plus 2 integration tests in

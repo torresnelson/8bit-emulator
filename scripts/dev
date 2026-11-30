@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Fast dev-shell runner: `scripts/dev <command...>`.
+#
+# - Caches `nix print-dev-env` per flake revision, so commands start
+#   instantly instead of re-evaluating the flake on every call.
+# - Links `testdata/` to a cache shared by every worktree, so ROMs and test
+#   suites are downloaded once.
+set -eo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/8bit-emulator
+mkdir -p "$cache/testdata"
+
+if [ ! -e "$root/testdata" ] && [ ! -L "$root/testdata" ]; then
+  ln -s "$cache/testdata" "$root/testdata"
+fi
+
+key=$(cat "$root/flake.nix" "$root/flake.lock" | sha256sum | cut -c1-16)
+env_file="$cache/devenv-$key.sh"
+if [ ! -s "$env_file" ]; then
+  nix print-dev-env "path:$root" > "$env_file.tmp.$$"
+  mv "$env_file.tmp.$$" "$env_file"
+fi
+
+# shellcheck disable=SC1090
+source "$env_file"
+cd "$root"
+exec "$@"

@@ -1,0 +1,55 @@
+name: 6502 suites
+
+# The full reference suites are large (SingleStepTests is about 1.1 GB per
+# variant), so they run weekly and on demand instead of on every PR. PR CI
+# already runs nestest and the Klaus Dormann functional test.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - crates/mos6502/**
+      - scripts/fetch-6502-testdata.sh
+      - .github/workflows/suites.yml
+  pull_request:
+    paths:
+      - crates/mos6502/**
+      - scripts/fetch-6502-testdata.sh
+      - .github/workflows/suites.yml
+
+concurrency:
+  group: suites-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  suites:
+    name: Klaus (functional + decimal), SingleStepTests nes6502
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install dasm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dasm
+      - name: Cache SingleStepTests
+        uses: actions/cache@v6
+        with:
+          path: testdata/single-step/nes6502
+          key: sst-nes6502-v1
+      - name: Fetch suite data
+        # `sst` keeps existing files, so a cache hit makes it a no-op.
+        run: bash scripts/fetch-6502-testdata.sh klaus decimal sst
+      - name: Run all suites (every SingleStepTests case)
+        env:
+          SST_LIMIT: '0'
+        run: cargo test --locked -p mos6502 -- --nocapture

@@ -39,7 +39,8 @@ fn usage() -> String {
      <rom>: a .nes, .gb, .gbc, .sfc or .smc file\n\
      --mute: no sound (does not open an audio device)\n\
      --input-config <path>: keyboard mapping file (default:\n  \
-     $XDG_CONFIG_HOME/8bit-emulator/nes-input.conf if it exists)\n\
+     $XDG_CONFIG_HOME/retrobox/nes-input.conf if it exists,\n  \
+     else the same file in the old 8bit-emulator directory)\n\
      --print-controls: print the effective controls and exit\n\
      F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping"
         .to_string()

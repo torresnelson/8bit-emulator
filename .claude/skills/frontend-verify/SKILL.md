@@ -95,7 +95,7 @@ After a merge that touches web paths:
 ```sh
 gh run list --workflow pages.yml --limit 1
 curl -s -o /dev/null -w '%{http_code} %{content_type}\n' \
-  https://torresnelson.github.io/8bit-emulator/nes.wasm   # 200 application/wasm
+  https://torresnelson.github.io/retrobox/nes.wasm   # 200 application/wasm
 ```
 
 ## 5. Report

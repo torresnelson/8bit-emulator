@@ -73,7 +73,8 @@ prints one warning. `--mute` skips opening the device.
   J = B, Space = Start, LeftShift = Select, I = X, U = Y, O = L, P = R.
   Esc quits, F5 resets (both reserved). The web page uses the same player 1 keys;
   keep them in sync.
-- Config file `$XDG_CONFIG_HOME/8bit-emulator/nes-input.conf` (or
+- Config file `$XDG_CONFIG_HOME/retrobox/nes-input.conf` (old
+  `8bit-emulator` directory read as a fallback; or
   `--input-config <path>`), lines like `p1.a = C`, several keys comma
   separated. Unknown keys or buttons are errors that name the line.
   `--print-controls` prints the effective map.

@@ -131,7 +131,7 @@ async function loadRom(file) {
   }
   applyMachine();
   wasm.nes_set_sample_rate(audio ? audio.ctx.sampleRate : 0);
-  document.title = `${file.name.replace(/\.[^.]+$/, '')} - 8bit-emulator`;
+  document.title = `${file.name.replace(/\.[^.]+$/, '')} - retrobox`;
   screenBox.classList.add('running');
   led.classList.add('on');
   budget = 0;

@@ -22,7 +22,7 @@ to the existing ones and unit test them.
 | File | Owns | Key items |
 |------|------|-----------|
 | `src/main.rs` | args, window, main loop, scaling | `parse_args`, `Options`, `window_scale`, `scale_frame`, `TARGET_HEIGHT`, `MAX_FRAME_TIME` |
-| `src/system.rs` | the machine behind the window | `System` trait, `pad` (12-button superset), `Kind::from_path`, `load`, `NesSystem` |
+| `src/system.rs` | the machine behind the window | `System` trait, `pad` (12-button superset), `Kind::from_path`, `load`, `NesSystem`, `GbSystem`, `gb_buttons` |
 | `src/input.rs` | keyboard map, config file, gamepads | `Controls::{from_config, keyboard_mask, describe}`, `load_controls`, `default_config_path`, `parse_key`, `RESET_KEY`, `FaceLayout`, `pad_mask`, `stick_to_dpad`, `button_to_pad`, `is_player_pad`, `reconcile`, `Gamepads::{poll, mask}` |
 | `src/audio.rs` | cpal output stream | `Audio::{open, sample_rate, push}`, `rate_adjustment`, `TARGET_LATENCY` 60 ms, `MAX_LATENCY` 250 ms, `MAX_RATE_ADJUST` 0.5% |
 
@@ -52,7 +52,8 @@ in this order:
 4. `machine.frame_rgb` (`0x00RRGGBB`), `scale_frame` into the window
    buffer, `update_with_buffer`.
 
-Adding a machine (GB, GBC, SNES): implement `System` for a small wrapper
+`GbSystem` (gb-core, `.gb`/`.gbc`) is the model for the next one. Adding
+a machine (SNES): implement `System` for a small wrapper
 over the core in `system.rs` (picture as RGB, buttons from `pad`: the low
 byte is A, B, Select, Start, Up, Down, Left, Right, then X, Y, L, R;
 `buttons()` returns the bits the machine reads), replace its

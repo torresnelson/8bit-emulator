@@ -3,10 +3,11 @@
 //! The window loop only talks to [`System`]: load ROM bytes, run one
 //! frame, read the picture and the sound, set buttons, reset. The machine
 //! is picked from the ROM file extension ([`Kind::from_path`]) and built by
-//! [`load`]. NES is the only implementation so far; Game Boy, Game Boy
-//! Color and SNES plug in here once their cores exist (see the `todo`
-//! arms in [`load`]).
+//! [`load`]. NES and Game Boy (DMG and CGB, model from the cartridge
+//! header) are implemented; SNES plugs in here once its core is ready
+//! (see the `todo` arm in [`load`]).
 
+use gb_core::GameBoy;
 use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 /// Generic controller buttons, the superset of the NES, Game Boy and SNES
@@ -95,10 +96,10 @@ impl Kind {
 pub fn load(kind: Kind, rom: &[u8]) -> Result<Box<dyn System>, String> {
     match kind {
         Kind::Nes => Ok(Box::new(NesSystem::load(rom)?)),
-        // todo: `gb-core` (one model switch covers both) and `snes-core`.
-        Kind::GameBoy | Kind::GameBoyColor | Kind::Snes => {
-            Err(format!("{} games are not supported yet", kind.label()))
-        }
+        // The header picks DMG or CGB, whatever the extension says.
+        Kind::GameBoy | Kind::GameBoyColor => Ok(Box::new(GbSystem::load(rom)?)),
+        // todo: `snes-core` (`Snes`) once it runs games.
+        Kind::Snes => Err(format!("{} games are not supported yet", kind.label())),
     }
 }
 
@@ -164,6 +165,88 @@ impl System for NesSystem {
     }
 }
 
+/// Game Boy joypad bits (`gb_core::buttons`: Right, Left, Up, Down, A,
+/// B, Select, Start from bit 0) for a [`pad`] mask; X, Y, L and R are
+/// dropped.
+pub fn gb_buttons(mask: u16) -> u8 {
+    use gb_core::buttons as gb;
+    [
+        (pad::RIGHT, gb::RIGHT),
+        (pad::LEFT, gb::LEFT),
+        (pad::UP, gb::UP),
+        (pad::DOWN, gb::DOWN),
+        (pad::A, gb::A),
+        (pad::B, gb::B),
+        (pad::SELECT, gb::SELECT),
+        (pad::START, gb::START),
+    ]
+    .iter()
+    .filter(|&&(bit, _)| mask & bit != 0)
+    .fold(0, |out, &(_, gb)| out | gb)
+}
+
+/// [`System`] over `gb_core::GameBoy` (one player; DMG shades stay the
+/// core's default green, which suits the handheld look).
+pub struct GbSystem {
+    gb: GameBoy,
+}
+
+impl GbSystem {
+    pub fn load(rom: &[u8]) -> Result<Self, String> {
+        GameBoy::new(rom)
+            .map(|gb| Self { gb })
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl System for GbSystem {
+    fn name(&self) -> &'static str {
+        match self.gb.model() {
+            gb_core::Model::Dmg => "gb",
+            gb_core::Model::Cgb => "gbc",
+        }
+    }
+
+    fn screen_size(&self) -> (usize, usize) {
+        (GameBoy::WIDTH, GameBoy::HEIGHT)
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.gb.frame_rate()
+    }
+
+    fn buttons(&self) -> u16 {
+        pad::BASIC
+    }
+
+    fn run_frame(&mut self) -> Result<(), String> {
+        self.gb.run_frame().map_err(|e| e.to_string())
+    }
+
+    fn frame_rgb(&self, out: &mut [u32]) {
+        out.copy_from_slice(self.gb.framebuffer());
+    }
+
+    fn set_buttons(&mut self, port: usize, mask: u16) {
+        // A single joypad: player 2 has nothing to press.
+        if port == 0 {
+            self.gb.set_buttons(gb_buttons(mask));
+        }
+    }
+
+    fn set_audio_sample_rate(&mut self, hz: f64) {
+        self.gb.set_audio_sample_rate(hz);
+    }
+
+    fn take_audio(&mut self, out: &mut Vec<f32>) {
+        self.gb.take_audio(out);
+    }
+
+    fn reset(&mut self) {
+        self.gb.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,12 +283,57 @@ mod tests {
 
     #[test]
     fn unsupported_systems_say_so() {
-        for kind in [Kind::GameBoy, Kind::GameBoyColor, Kind::Snes] {
-            let err = load(kind, &[]).err().unwrap();
-            assert!(err.contains("not supported yet"), "{err}");
-            assert!(err.contains(kind.label()), "{err}");
-        }
+        let err = load(Kind::Snes, &[]).err().unwrap();
+        assert_eq!(err, "SNES games are not supported yet");
         assert!(load(Kind::Nes, b"junk").is_err());
+        assert!(load(Kind::GameBoy, b"junk").is_err());
+    }
+
+    #[test]
+    fn gb_buttons_follow_joypad_order() {
+        use gb_core::buttons as gb;
+        assert_eq!(gb_buttons(0), 0);
+        assert_eq!(gb_buttons(pad::A | pad::START), gb::A | gb::START);
+        assert_eq!(gb_buttons(pad::RIGHT | pad::UP), gb::RIGHT | gb::UP);
+        assert_eq!(gb_buttons(pad::X | pad::Y | pad::L | pad::R), 0);
+        assert_eq!(gb_buttons(0x0FFF), 0xFF);
+    }
+
+    /// 32 KiB ROM-only cartridge with a valid header whose entry point
+    /// loops forever (`JR -2`).
+    fn idle_gb_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]); // NOP; JP $0150
+        rom[0x150..0x152].copy_from_slice(&[0x18, 0xFE]); // JR -2
+        let checksum = rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        rom[0x14D] = checksum;
+        rom
+    }
+
+    #[test]
+    fn gb_system_runs_frames() {
+        let mut sys = load(Kind::GameBoy, &idle_gb_rom()).unwrap();
+        assert_eq!(sys.name(), "gb");
+        assert_eq!(sys.screen_size(), (160, 144));
+        assert!((sys.frame_rate() - 59.7275).abs() < 1e-3);
+        assert_eq!(sys.buttons(), pad::BASIC);
+        sys.set_audio_sample_rate(48_000.0);
+        sys.set_buttons(0, pad::START);
+        sys.set_buttons(1, pad::A);
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            samples.clear();
+            sys.run_frame().unwrap();
+            sys.take_audio(&mut samples);
+        }
+        assert!((780..=830).contains(&samples.len()), "{}", samples.len());
+        let mut rgb = vec![0xDEAD; 160 * 144];
+        sys.frame_rgb(&mut rgb);
+        assert!(rgb.iter().all(|&p| p <= 0xFF_FFFF));
+        sys.reset();
+        sys.run_frame().unwrap();
     }
 
     /// NROM image whose reset handler loops forever (black screen).

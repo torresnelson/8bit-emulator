@@ -26,8 +26,11 @@
 //!
 //! Timing: [`Nes::step`] runs one CPU instruction, then catches the PPU up
 //! by 3 dots per CPU cycle and forwards a pending NMI and the mapper's
-//! IRQ line to the CPU, which services them before the next instruction. Register accesses therefore
-//! see the PPU as of the end of the previous instruction. The APU is
+//! IRQ line to the CPU, which services them before the next instruction.
+//! The CPU makes one bus access per cycle, so before an access to a PPU
+//! register the bus first catches the PPU up to the start of that
+//! access's cycle; a `BIT $2002` therefore sees a vblank flag set during
+//! its first three cycles, before the NMI is taken. The APU is
 //! clocked once per CPU bus access, so its registers are accessed on the
 //! right cycle, and caught up to the CPU cycle count after each step; its
 //! IRQ output is OR-ed into the CPU IRQ line.
@@ -145,6 +148,14 @@ pub struct NesBus {
     dma_page: Option<u8>,
     /// CPU cycles stolen by DMC sample fetches, not yet added to the CPU.
     dmc_stall: u32,
+    /// Bus accesses (CPU cycles) made by the current instruction.
+    accesses: u32,
+    /// CPU cycles of the current instruction already clocked into the PPU
+    /// by [`NesBus::sync_ppu`].
+    ppu_synced: u32,
+    /// Set while [`Nes::step`] runs a CPU instruction; direct bus accesses
+    /// from outside (tests, debuggers) and OAM DMA never move the PPU.
+    in_instruction: bool,
 }
 
 impl NesBus {
@@ -158,6 +169,25 @@ impl NesBus {
             open_bus: 0,
             dma_page: None,
             dmc_stall: 0,
+            accesses: 0,
+            ppu_synced: 0,
+            in_instruction: false,
+        }
+    }
+
+    /// Catches the PPU up to the start of the current bus access, so a
+    /// PPU register access lands on the right dot instead of seeing the
+    /// PPU as of the previous instruction's end. The cycles of earlier
+    /// accesses and of DMC stalls so far are clocked; [`Nes::step`] clocks
+    /// the rest after the instruction.
+    fn sync_ppu(&mut self) {
+        if !self.in_instruction {
+            return;
+        }
+        let target = self.accesses.saturating_sub(1) + self.dmc_stall;
+        if target > self.ppu_synced {
+            self.clock_ppu(target - self.ppu_synced);
+            self.ppu_synced = target;
         }
     }
 
@@ -204,8 +234,12 @@ impl NesBus {
 impl Bus for NesBus {
     fn read(&mut self, addr: u16) -> u8 {
         self.tick_apu();
+        self.accesses += 1;
         let value = match addr {
-            0x2000..=0x3FFF => self.ppu.read_register(addr, &mut self.cartridge),
+            0x2000..=0x3FFF => {
+                self.sync_ppu();
+                self.ppu.read_register(addr, &mut self.cartridge)
+            }
             // Only bit 0 is driven (standard pads); bits 5-7 are open bus.
             0x4016 => (self.open_bus & 0xE0) | self.controllers[0].read(),
             0x4017 => (self.open_bus & 0xE0) | self.controllers[1].read(),
@@ -218,10 +252,14 @@ impl Bus for NesBus {
 
     fn write(&mut self, addr: u16, value: u8) {
         self.tick_apu();
+        self.accesses += 1;
         self.open_bus = value;
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)] = value,
-            0x2000..=0x3FFF => self.ppu.write_register(addr, value, &mut self.cartridge),
+            0x2000..=0x3FFF => {
+                self.sync_ppu();
+                self.ppu.write_register(addr, value, &mut self.cartridge);
+            }
             0x4014 => self.dma_page = Some(value),
             0x4016 => {
                 for pad in &mut self.controllers {
@@ -292,7 +330,12 @@ impl Nes {
     /// CPU cycles taken, including DMA stalls.
     pub fn step(&mut self) -> Result<u32, Error> {
         self.bus.cartridge.begin_instruction(self.cpu.cycles);
-        let mut cycles = self.cpu.step(&mut self.bus)?;
+        self.bus.accesses = 0;
+        self.bus.ppu_synced = 0;
+        self.bus.in_instruction = true;
+        let result = self.cpu.step(&mut self.bus);
+        self.bus.in_instruction = false;
+        let mut cycles = result?;
         if let Some(page) = self.bus.dma_page.take() {
             // 1 dummy cycle, +1 for alignment when starting on an odd
             // cycle, then 256 read/write pairs.
@@ -302,7 +345,8 @@ impl Nes {
             cycles += stall;
         }
         cycles += self.sync_apu();
-        self.bus.clock_ppu(cycles);
+        self.bus
+            .clock_ppu(cycles.saturating_sub(self.bus.ppu_synced));
         if self.bus.ppu.take_nmi() {
             self.cpu.trigger_nmi();
         }

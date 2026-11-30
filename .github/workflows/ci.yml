@@ -51,8 +51,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: testdata
-          key: testdata-v1-nestest
-      - name: Fetch nestest data
+          key: testdata-v2-nestest-klaus
+      - name: Fetch nestest and Klaus data
         # Third-party test data is not committed; without it the nestest
         # integration test skips. Try the original hosts, then a mirror.
         if: steps.testdata.outputs.cache-hit != 'true'
@@ -65,12 +65,16 @@ jobs:
           mkdir -p testdata/nestest
           fetch nestest.nes https://www.nickmass.com/images/nestest.nes
           fetch nestest.log https://www.qmtpro.com/~nes/misc/nestest.log
+          # Klaus Dormann functional test, about 1.2 MB.
+          bash scripts/fetch-6502-testdata.sh klaus
       - name: Check test data
-        run: test "$(wc -l < testdata/nestest/nestest.log)" -eq 8991
+        run: |
+          test "$(wc -l < testdata/nestest/nestest.log)" -eq 8991
+          test -s testdata/klaus/6502_functional_test.bin
       - name: Test
         run: cargo test --workspace --locked
       - name: Build frontends
-        run: cargo build --locked -p chip8-frontend
+        run: cargo build --locked -p chip8-frontend -p nes-frontend
       - name: Install X11 runtime
         run: |
           sudo apt-get update
@@ -81,3 +85,5 @@ jobs:
           # CLS, then jump to self: a minimal valid program.
           printf '\x00\xe0\x12\x02' > "$RUNNER_TEMP/loop.ch8"
           bash scripts/smoke-frontend.sh target/debug/chip8 "$RUNNER_TEMP/loop.ch8"
+      - name: Smoke test nes
+        run: bash scripts/smoke-frontend.sh target/debug/nes testdata/nestest/nestest.nes 5

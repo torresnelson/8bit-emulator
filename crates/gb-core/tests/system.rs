@@ -265,6 +265,8 @@ fn smoke_all_test_roms() {
 fn oam_dma_blocks_oam_for_the_transfer_cycles() {
     let mut gb = dmg(&SPIN);
     let bus = &mut gb.bus;
+    // LCD off, so only the DMA blocks OAM.
+    bus.write(0xFF40, 0x00);
     bus.write(0xFE00, 0x12);
     bus.write(0xC000, 0x34);
     bus.write(0xFF46, 0xC0);

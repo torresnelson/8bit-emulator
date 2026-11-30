@@ -60,6 +60,8 @@ fn wram_echo_hram_ie_and_unusable() {
 #[test]
 fn vram_and_oam_through_bus() {
     let mut bus = dmg_bus();
+    // LCD off: the PPU does not block VRAM or OAM.
+    bus.write(0xFF40, 0x00);
     bus.write(0x8000, 0x12);
     bus.write(0x9FFF, 0x34);
     bus.write(0xFE00, 0x56);
@@ -68,6 +70,24 @@ fn vram_and_oam_through_bus() {
     assert_eq!(bus.read(0x9FFF), 0x34);
     assert_eq!(bus.read(0xFE00), 0x56);
     assert_eq!(bus.read(0xFE9F), 0x78);
+}
+
+#[test]
+fn ppu_blocks_cpu_vram_and_oam_access() {
+    let mut bus = dmg_bus();
+    bus.write(0xFF40, 0x00);
+    bus.write(0x8000, 0x12);
+    bus.write(0xFE00, 0x34);
+    bus.write(0xFF40, 0x91);
+    // LCD-on line 0: mode 3 from dot 79, mode 0 from dot 251.
+    bus.tick(19);
+    assert_eq!((bus.read(0x8000), bus.read(0xFE00)), (0x12, 0x34));
+    bus.tick(1);
+    assert_eq!((bus.read(0x8000), bus.read(0xFE00)), (0xFF, 0xFF));
+    bus.write(0x8000, 0x56);
+    bus.write(0xFE00, 0x78);
+    bus.tick(43);
+    assert_eq!((bus.read(0x8000), bus.read(0xFE00)), (0x12, 0x34));
 }
 
 #[test]
@@ -220,10 +240,15 @@ fn ly_advances_once_per_114_mcycles_at_normal_speed() {
     bus.write(0xFF40, 0x00);
     assert_eq!(bus.read(0xFF44), 0);
     bus.write(0xFF40, 0x91);
-    bus.tick(113);
+    // Line 0 after LCD-on is 449 dots; LY changes 3 dots into a line.
+    bus.tick(112);
     assert_eq!(bus.read(0xFF44), 0);
     bus.tick(1);
     assert_eq!(bus.read(0xFF44), 1);
+    bus.tick(113);
+    assert_eq!(bus.read(0xFF44), 1);
+    bus.tick(1);
+    assert_eq!(bus.read(0xFF44), 2);
 }
 
 // ---- OAM DMA ----
@@ -231,6 +256,7 @@ fn ly_advances_once_per_114_mcycles_at_normal_speed() {
 #[test]
 fn oam_dma_copies_160_bytes_and_blocks_oam() {
     let mut bus = dmg_bus();
+    bus.write(0xFF40, 0x00);
     for i in 0..0xA0u16 {
         bus.write(0xC100 + i, i as u8 ^ 0x5A);
     }

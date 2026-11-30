@@ -254,6 +254,43 @@ addEventListener('drop', (e) => {
   loadRom(e.dataTransfer.files[0]);
 });
 
+// Fullscreen hides the browser bars on phones. Hidden where the page
+// cannot go fullscreen (iPhone Safari); the landscape lock is best effort
+// (most browsers only allow it in fullscreen, some never).
+const fullscreenButton = $('fullscreen');
+const root = document.documentElement;
+const requestFullscreen = root.requestFullscreen ?? root.webkitRequestFullscreen;
+const exitFullscreen = document.exitFullscreen ?? document.webkitExitFullscreen;
+const fullscreenElement = () => document.fullscreenElement ?? document.webkitFullscreenElement;
+async function toggleFullscreen() {
+  // Drop focus so Space or Enter during play does not toggle it again.
+  fullscreenButton.blur();
+  try {
+    if (fullscreenElement()) {
+      await exitFullscreen.call(document);
+      return;
+    }
+    await requestFullscreen.call(root, { navigationUI: 'hide' });
+  } catch (e) {
+    console.warn('fullscreen refused:', e);
+    return;
+  }
+  try {
+    await screen.orientation?.lock?.('landscape');
+  } catch {
+    // No orientation lock on this browser or device.
+  }
+}
+if (requestFullscreen && (document.fullscreenEnabled ?? document.webkitFullscreenEnabled)) {
+  fullscreenButton.hidden = false;
+  fullscreenButton.addEventListener('click', toggleFullscreen);
+  for (const type of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(type, () => {
+      fullscreenButton.firstElementChild.textContent = fullscreenElement() ? 'EXIT FULL' : 'FULLSCREEN';
+    });
+  }
+}
+
 // Browsers start audio suspended without a user gesture (e.g. `?rom=`).
 for (const type of ['pointerdown', 'keydown']) {
   addEventListener(type, () => audio?.ctx.resume(), { capture: true });

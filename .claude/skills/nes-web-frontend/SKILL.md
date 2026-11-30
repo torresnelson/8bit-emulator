@@ -23,8 +23,8 @@ core, `nes-web`, `web/` or the build script redeploys it.
 | Path | Role |
 |------|------|
 | `crates/nes-web/src/lib.rs` | `WebNes` (safe wrapper, unit tested natively) and the `nes_*` exports over one `thread_local!` instance |
-| `web/index.html` | console markup: `.top` cartridge slot (`#rom-input`), `.left` d-pad (`#dpad`), `.screen-area` (`#screen` canvas, `#message`, `#led`), `.right` A/B, `.bottom` Select/Start |
-| `web/style.css` | every size is `calc(var(--u) * N)`, `--u: min(1vw, 1.9vh)`, so the shell fits any landscape viewport |
+| `web/index.html` | console grid cells: `.cart-slot` (`#rom-input`), `#fullscreen`, `.left` d-pad (`#dpad`), `.screen-area` (`#screen` canvas, `#message`, `#led`), `.right` A/B, `.btn.select`, `.btn.start` |
+| `web/style.css` | the shell fills the viewport (`dvh`/`dvw`, safe-area insets); `--canvas-w`/`--canvas-h` size the screen first (about 89% of a landscape viewport's height), the side columns take the rest and size the d-pad and A/B with container query units; portrait stacks the controls below |
 | `web/main.js` | loads `nes.wasm`, input, rAF loop, drawing, audio posting |
 | `web/audio-worklet.js` | ring buffer player, drops oldest beyond ~120 ms |
 | `scripts/build-web.sh [out]` | release + LTO wasm build, copies `web/*` and `nes.wasm` to `target/web` |
@@ -58,9 +58,14 @@ view from `wasm.memory.buffer` (never cache views across calls).
 
 ## 3. Page Behavior To Preserve
 
-- Layout (landscape): LOAD ROM on top, d-pad left, screen middle, B and
-  A right, Select and Start bottom. The look is original; no Nintendo
-  names, logos or trademarked wording.
+- Layout (landscape): LOAD ROM (and FULLSCREEN) on top, d-pad left,
+  screen middle, B and A right, Select and Start bottom, with the game
+  picture as large as the viewport allows. Portrait: screen on top,
+  controls below. The look is original; no Nintendo names, logos or
+  trademarked wording.
+- Fullscreen: `requestFullscreen` on `<html>`, then a best-effort
+  `screen.orientation.lock('landscape')`; the button stays hidden where
+  the API is missing (iPhone Safari).
 - ROMs: file input, drag and drop, or `?rom=<url>` (same origin or CORS).
   ROM bytes never leave the browser.
 - Input sources are OR-ed per frame: keyboard (player 1 keys match the

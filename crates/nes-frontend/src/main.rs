@@ -1,42 +1,46 @@
-//! Windowed NES frontend:
-//! `nes [--mute] [--input-config <path>] [--print-controls] <rom.nes>`.
+//! Windowed emulator frontend:
+//! `nes [--mute] [--input-config <path>] [--print-controls] <rom>`.
 //!
-//! Shows the 256x240 picture scaled 3x and runs the console at the NTSC
-//! frame rate (about 60.1 Hz), paced by wall-clock time independently of
-//! the window refresh rate. Both controllers can be driven by the keyboard
-//! (remappable) and by gamepads, see [`input`]. Sound
-//! goes to the default output device through `cpal` (see [`audio`] for how
-//! it stays in sync); without a device it prints one warning and runs
-//! silently. Only the mappers listed by `nes_core::SUPPORTED_MAPPERS` are
-//! supported; other cartridges are rejected with an error message.
+//! The ROM file extension picks the machine (see [`system`]): `.nes` runs
+//! the NES (as does any other extension); `.gb`, `.gbc`, `.sfc` and `.smc`
+//! are recognized and rejected with a clear message until their cores
+//! land. The window follows the
+//! machine's picture size (NES 256x240, Game Boy 160x144, SNES 256x224),
+//! scaled by an integer factor to about [`TARGET_HEIGHT`] pixels, and the
+//! machine runs at its own frame rate (NTSC NES about 60.1 Hz), paced by
+//! wall-clock time independently of the window refresh rate. Both
+//! controllers can be driven by the keyboard (remappable) and by
+//! gamepads, see [`input`]. Sound goes to the default output device
+//! through `cpal` (see [`audio`] for how it stays in sync); without a
+//! device it prints one warning and runs silently. Only the mappers listed
+//! by `nes_core::SUPPORTED_MAPPERS` are supported; other cartridges are
+//! rejected with an error message.
 
 mod audio;
 mod input;
+mod system;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use minifb::{Key, Window, WindowOptions};
-use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
+use minifb::{Key, KeyRepeat, Window, WindowOptions};
 
-/// Integer scale factor (minifb has no 3x scale mode, so the frontend
+/// Window height the integer scale aims for: 3x for the NES and SNES,
+/// 5x for the Game Boy (minifb has no free scale mode, so the frontend
 /// scales the buffer itself).
-const SCALE: usize = 3;
-const WINDOW_WIDTH: usize = SCREEN_WIDTH * SCALE;
-const WINDOW_HEIGHT: usize = SCREEN_HEIGHT * SCALE;
-/// NTSC: 39375000 / 655171 Hz, from the 21.477 MHz master clock.
-const FRAME_RATE: f64 = 39_375_000.0 / 655_171.0;
+const TARGET_HEIGHT: usize = 720;
 /// Upper bound on emulated time per window update, so a stalled window
 /// (dragging, suspend) does not cause a burst of catch-up frames.
 const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
 
 fn usage() -> String {
-    "usage: nes [--mute] [--input-config <path>] [--print-controls] <rom.nes>\n\
+    "usage: nes [--mute] [--input-config <path>] [--print-controls] <rom>\n\
+     <rom>: a .nes file (.gb, .gbc, .sfc and .smc are not supported yet)\n\
      --mute: no sound (does not open an audio device)\n\
      --input-config <path>: keyboard mapping file (default:\n  \
      $XDG_CONFIG_HOME/8bit-emulator/nes-input.conf if it exists)\n\
      --print-controls: print the effective controls and exit\n\
-     Esc = quit; see --print-controls for the keys and gamepad mapping"
+     F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping"
         .to_string()
 }
 
@@ -73,19 +77,24 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
     Ok(opts)
 }
 
-/// Converts palette indices to `0x00RRGGBB` and scales by [`SCALE`] with
-/// nearest-neighbor sampling into `out` (`WINDOW_WIDTH` x `WINDOW_HEIGHT`).
-fn scale_frame(frame: &[u8], out: &mut [u32]) {
-    for y in 0..SCREEN_HEIGHT {
-        let row = &frame[y * SCREEN_WIDTH..(y + 1) * SCREEN_WIDTH];
-        let start = y * SCALE * WINDOW_WIDTH;
-        let line = &mut out[start..start + WINDOW_WIDTH];
-        for (x, &index) in row.iter().enumerate() {
-            let rgb = NES_PALETTE[usize::from(index & 0x3F)];
-            line[x * SCALE..(x + 1) * SCALE].fill(rgb);
+/// Integer scale that brings a picture `height` pixels tall close to
+/// [`TARGET_HEIGHT`] without exceeding it (at least 1).
+fn window_scale(height: usize) -> usize {
+    (TARGET_HEIGHT / height.max(1)).max(1)
+}
+
+/// Scales a `width`-pixel-wide frame by `scale` with nearest-neighbor
+/// sampling into `out` (`width * scale` by `frame.len() / width * scale`).
+fn scale_frame(frame: &[u32], width: usize, scale: usize, out: &mut [u32]) {
+    let out_width = width * scale;
+    for (y, row) in frame.chunks_exact(width).enumerate() {
+        let start = y * scale * out_width;
+        let line = &mut out[start..start + out_width];
+        for (x, &rgb) in row.iter().enumerate() {
+            line[x * scale..(x + 1) * scale].fill(rgb);
         }
-        for copy in 1..SCALE {
-            out.copy_within(start..start + WINDOW_WIDTH, start + copy * WINDOW_WIDTH);
+        for copy in 1..scale {
+            out.copy_within(start..start + out_width, start + copy * out_width);
         }
     }
 }
@@ -101,21 +110,26 @@ fn run() -> Result<(), String> {
         return Err(usage());
     };
     let mute = opts.mute;
+    let kind = system::Kind::from_path(&path);
     let rom = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let mut nes = Nes::from_ines(&rom).map_err(|e| format!("cannot load {path}: {e}"))?;
+    let mut machine = system::load(kind, &rom).map_err(|e| format!("cannot load {path}: {e}"))?;
 
+    let (width, height) = machine.screen_size();
+    let scale = window_scale(height);
+    let (window_width, window_height) = (width * scale, height * scale);
     let name = std::path::Path::new(&path)
         .file_name()
         .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
     let mut window = Window::new(
-        &format!("nes - {name}"),
-        WINDOW_WIDTH,
-        WINDOW_HEIGHT,
+        &format!("{} - {name}", machine.name()),
+        window_width,
+        window_height,
         WindowOptions::default(),
     )
     .map_err(|e| format!("cannot open window: {e}"))?;
     println!("{}", controls.describe());
     let mut pads = input::Gamepads::new();
+    let face = input::FaceLayout::for_buttons(machine.buttons());
     // Caps the update loop; emulation speed comes from the time budget.
     window.set_target_fps(60);
 
@@ -131,11 +145,12 @@ fn run() -> Result<(), String> {
         }
     };
     // Without an audio device, skip mixing and resampling altogether.
-    nes.set_audio_sample_rate(audio.as_ref().map_or(0.0, audio::Audio::sample_rate));
+    machine.set_audio_sample_rate(audio.as_ref().map_or(0.0, audio::Audio::sample_rate));
     let mut samples = Vec::new();
 
-    let mut buffer = vec![0u32; WINDOW_WIDTH * WINDOW_HEIGHT];
-    let frame_period = 1.0 / FRAME_RATE;
+    let mut frame = vec![0u32; width * height];
+    let mut buffer = vec![0u32; window_width * window_height];
+    let frame_period = 1.0 / machine.frame_rate();
     let mut time_budget = 0.0;
     let mut last = Instant::now();
 
@@ -143,7 +158,10 @@ fn run() -> Result<(), String> {
         pads.poll();
         for port in 0..2 {
             let keys = controls.keyboard_mask(port, |key| window.is_key_down(key));
-            nes.set_buttons(port, keys | pads.mask(port));
+            machine.set_buttons(port, keys | pads.mask(port, face));
+        }
+        if window.is_key_pressed(input::RESET_KEY, KeyRepeat::No) {
+            machine.reset();
         }
 
         let now = Instant::now();
@@ -151,18 +169,20 @@ fn run() -> Result<(), String> {
         last = now;
         while time_budget >= frame_period {
             time_budget -= frame_period;
-            nes.run_frame()
+            machine
+                .run_frame()
                 .map_err(|e| format!("emulation stopped: {e}"))?;
         }
         if let Some(audio) = &audio {
-            nes.take_audio(&mut samples);
-            nes.set_audio_sample_rate(audio.push(&samples));
+            machine.take_audio(&mut samples);
+            machine.set_audio_sample_rate(audio.push(&samples));
             samples.clear();
         }
 
-        scale_frame(nes.frame_buffer(), &mut buffer);
+        machine.frame_rgb(&mut frame);
+        scale_frame(&frame, width, scale, &mut buffer);
         window
-            .update_with_buffer(&buffer, WINDOW_WIDTH, WINDOW_HEIGHT)
+            .update_with_buffer(&buffer, window_width, window_height)
             .map_err(|e| format!("cannot update window: {e}"))?;
     }
     Ok(())
@@ -204,20 +224,34 @@ mod tests {
     }
 
     #[test]
+    fn window_follows_picture_size() {
+        // NES 256x240 and SNES 256x224 at 3x, Game Boy 160x144 at 5x.
+        assert_eq!(window_scale(240), 3);
+        assert_eq!(window_scale(224), 3);
+        assert_eq!(window_scale(144), 5);
+        assert_eq!(window_scale(1000), 1);
+        assert_eq!(window_scale(0), TARGET_HEIGHT);
+    }
+
+    #[test]
     fn scale_frame_replicates_pixels() {
-        let mut frame = vec![0x0Fu8; SCREEN_WIDTH * SCREEN_HEIGHT];
-        frame[0] = 0x30;
-        frame[SCREEN_WIDTH * SCREEN_HEIGHT - 1] = 0x16;
-        let mut out = vec![0u32; WINDOW_WIDTH * WINDOW_HEIGHT];
-        scale_frame(&frame, &mut out);
-        for y in 0..SCALE {
-            for x in 0..SCALE {
-                assert_eq!(out[y * WINDOW_WIDTH + x], NES_PALETTE[0x30]);
-                let (bx, by) = (WINDOW_WIDTH - 1 - x, WINDOW_HEIGHT - 1 - y);
-                assert_eq!(out[by * WINDOW_WIDTH + bx], NES_PALETTE[0x16]);
+        for (width, height) in [(256, 240), (160, 144), (256, 224)] {
+            let scale = window_scale(height);
+            let (out_w, out_h) = (width * scale, height * scale);
+            let mut frame = vec![0x0F0F0F; width * height];
+            frame[0] = 0xFFFFFF;
+            frame[width * height - 1] = 0xB53120;
+            let mut out = vec![0u32; out_w * out_h];
+            scale_frame(&frame, width, scale, &mut out);
+            for y in 0..scale {
+                for x in 0..scale {
+                    assert_eq!(out[y * out_w + x], 0xFFFFFF);
+                    let (bx, by) = (out_w - 1 - x, out_h - 1 - y);
+                    assert_eq!(out[by * out_w + bx], 0xB53120);
+                }
             }
+            assert_eq!(out[scale], 0x0F0F0F);
+            assert_eq!(out[scale * out_w], 0x0F0F0F);
         }
-        assert_eq!(out[SCALE], NES_PALETTE[0x0F]);
-        assert_eq!(out[SCALE * WINDOW_WIDTH], NES_PALETTE[0x0F]);
     }
 }

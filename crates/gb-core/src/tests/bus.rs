@@ -237,9 +237,15 @@ fn oam_dma_copies_160_bytes_and_blocks_oam() {
     bus.write(0xFF46, 0xC1);
     assert_eq!(bus.read(0xFF46), 0xC1);
     assert!(bus.oam_dma_active());
+    // Mooneye `oam_dma_start`: OAM is still free in the start-up cycle.
+    bus.tick(1);
+    assert_eq!(bus.read(0xFE00), 0x00, "start-up cycle");
+    bus.tick(1);
     assert_eq!(bus.read(0xFE00), 0xFF, "OAM blocked during DMA");
-    bus.tick(OAM_DMA_MCYCLES);
-    assert!(bus.oam_dma_active(), "start-up cycle");
+    // Mooneye `oam_dma_timing`: still blocked in the last transfer cycle.
+    bus.tick(OAM_DMA_MCYCLES - 1);
+    assert!(bus.oam_dma_active());
+    assert_eq!(bus.read(0xFE00), 0xFF, "last transfer cycle");
     bus.tick(1);
     assert!(!bus.oam_dma_active());
     for i in 0..0xA0u16 {

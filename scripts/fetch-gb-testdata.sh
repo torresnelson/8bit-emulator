@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Fetch third-party Game Boy test ROMs into the gitignored testdata/
+# folder. Nothing here runs during `cargo test`; the runners in
+# crates/gb-core/tests/ skip when the data is missing. See README
+# "Game Boy test ROMs".
+#
+# Usage: scripts/fetch-gb-testdata.sh [TARGET...]
+#   blargg    Blargg's cpu_instrs (combined ROM), instr_timing,
+#             mem_timing and mem_timing-2 (from the gb-test-roms
+#             collection) into testdata/gb-blargg/.
+#   mooneye   Mooneye Test Suite release mts-20240926-1737-443f6e1
+#             (prebuilt ROMs, https://gekkio.fi/files/mooneye-test-suite/)
+#             into testdata/mooneye/.
+#   acid2     dmg-acid2 v1.0 and cgb-acid2 v1.1 by Matt Currie, with
+#             their reference images, into testdata/acid2/.
+# With no arguments, fetches all three. Existing files are kept.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+blargg_url=https://raw.githubusercontent.com/retrio/gb-test-roms/master
+mts=mts-20240926-1737-443f6e1
+mts_url=https://gekkio.fi/files/mooneye-test-suite/$mts/$mts.tar.gz
+
+# get URL FILE: downloads URL to FILE unless FILE already exists.
+get() {
+  [ -s "$2" ] && return 0
+  mkdir -p "$(dirname "$2")"
+  curl -fsSL --retry 3 --retry-delay 2 -o "$2.tmp" "$1"
+  mv "$2.tmp" "$2"
+}
+
+fetch_blargg() {
+  local dir=testdata/gb-blargg
+  get "$blargg_url/cpu_instrs/cpu_instrs.gb" "$dir/cpu_instrs.gb"
+  get "$blargg_url/instr_timing/instr_timing.gb" "$dir/instr_timing.gb"
+  get "$blargg_url/mem_timing/mem_timing.gb" "$dir/mem_timing.gb"
+  get "$blargg_url/mem_timing-2/mem_timing.gb" "$dir/mem_timing-2.gb"
+  echo "blargg: $(find "$dir" -name '*.gb' | wc -l) ROMs in $dir"
+}
+
+fetch_mooneye() {
+  local dir=testdata/mooneye
+  if [ ! -d "$dir/acceptance" ]; then
+    local tmp
+    tmp=$(mktemp -d)
+    curl -fsSL --retry 3 --retry-delay 2 -o "$tmp/mts.tar.gz" "$mts_url"
+    mkdir -p "$tmp/x"
+    tar -xzf "$tmp/mts.tar.gz" -C "$tmp/x"
+    mkdir -p "$dir"
+    cp -r "$tmp/x/$mts/." "$dir/"
+    rm -rf "$tmp"
+  fi
+  echo "mooneye: $(find "$dir" -name '*.gb' | wc -l) ROMs in $dir"
+}
+
+fetch_acid2() {
+  local dir=testdata/acid2
+  get https://github.com/mattcurrie/dmg-acid2/releases/download/v1.0/dmg-acid2.gb \
+    "$dir/dmg-acid2.gb"
+  get https://raw.githubusercontent.com/mattcurrie/dmg-acid2/master/img/reference-dmg.png \
+    "$dir/dmg-acid2-reference.png"
+  get https://github.com/mattcurrie/cgb-acid2/releases/download/v1.1/cgb-acid2.gbc \
+    "$dir/cgb-acid2.gbc"
+  get https://raw.githubusercontent.com/mattcurrie/cgb-acid2/master/img/reference.png \
+    "$dir/cgb-acid2-reference.png"
+  echo "acid2: $(find "$dir" -type f | wc -l) files in $dir"
+}
+
+[ "$#" -eq 0 ] && set -- blargg mooneye acid2
+for arg in "$@"; do
+  case $arg in
+    blargg) fetch_blargg ;;
+    mooneye) fetch_mooneye ;;
+    acid2) fetch_acid2 ;;
+    *)
+      echo "unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done

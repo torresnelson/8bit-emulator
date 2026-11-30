@@ -132,7 +132,7 @@ Claude agent and skill definitions in `.claude/` are well formed.
 | Repo checks | `scripts/check-repo.sh` |
 | Lint | `cargo fmt --check`, clippy with `-D warnings` |
 | Test | fetches (and caches) nestest and the Klaus Dormann functional test, `cargo test --workspace`, then runs `chip8` (tiny ROM, 3 s) and `nes` (nestest.nes, 5 s) under Xvfb via `scripts/smoke-frontend.sh` |
-| Reference suites | fetches (and caches, keyed on the fetch scripts) the NES, Game Boy, SM83, SPC700 and 65816 suite data, then runs the integration tests of `nes-core`, `gb-core`, `sm83`, `spc700` and `wdc65816` with `REQUIRE_TESTDATA=1`, so missing data fails instead of skipping |
+| Reference suites | fetches (and caches, keyed on the fetch scripts) the NES, Game Boy, SNES (krom), SM83, SPC700 and 65816 suite data, then runs the integration tests of `nes-core`, `gb-core`, `snes-core`, `sm83`, `spc700` and `wdc65816` with `REQUIRE_TESTDATA=1`, so missing data fails instead of skipping |
 
 The fetch scripts (`scripts/fetch-*-testdata.sh`) pin their upstream
 commits or releases, so the cached data only changes with the scripts.

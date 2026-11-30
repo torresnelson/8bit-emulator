@@ -60,7 +60,8 @@ workspace; there is no Python code or pytest here.
   by `scripts/fetch-spc700-testdata.sh`) feeds
   `crates/spc700/tests/single_step.rs`.
 - The fetch scripts pin their upstream commits. The CI `suites` job runs
-  all of the above except the 6502 suites with the data present (65816
+  all of the above plus the `snes-core` krom runners
+  (`scripts/fetch-snes-testdata.sh`) except the 6502 suites with the data present (65816
   as `--cases 1000`) and `REQUIRE_TESTDATA=1`, which makes every runner's
   skip message a test failure. Set it locally to check the data is
   really there.
@@ -100,7 +101,7 @@ workspace; there is no Python code or pytest here.
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
 | NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`; `fetch-apu-testdata.sh` still works) |
 | 65816 / SPC700 test data | `scripts/fetch-65816-testdata.sh [--cases 1000] [a9 a9.e]`, `scripts/fetch-spc700-testdata.sh` |
-| CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (about 40 s with a warm build) |
+| CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (about 50 s with a warm build, mostly the SNES smoke run) |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
 | APU unit tests | `cargo test -p nes-core apu::` |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
@@ -125,8 +126,8 @@ pass. Also run `bash scripts/check-repo.sh` when touching `.claude/` or any
 docs. CI (`.github/workflows/ci.yml`) runs all of these plus an Xvfb
 frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`)
 for `chip8` and `nes`, with nestest and Klaus data fetched;
-its `suites` job runs the reference suites of the NES, GB, SM83, SPC700
-and 65816 cores with cached, pinned data and `REQUIRE_TESTDATA=1`;
+its `suites` job runs the reference suites of the NES, GB, SNES, SM83,
+SPC700 and 65816 cores with cached, pinned data and `REQUIRE_TESTDATA=1`;
 `.github/workflows/nix.yml` checks the dev shell when the flake changes;
 `.github/workflows/suites.yml` runs all suites incl. every SingleStepTests
 case weekly and when `crates/mos6502` changes.

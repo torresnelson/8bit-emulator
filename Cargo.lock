@@ -644,16 +644,20 @@ name = "nes-frontend"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "gb-core",
  "gilrs",
  "minifb",
  "nes-core",
+ "snes-core",
 ]
 
 [[package]]
 name = "nes-web"
 version = "0.1.0"
 dependencies = [
+ "gb-core",
  "nes-core",
+ "snes-core",
 ]
 
 [[package]]
@@ -1041,6 +1045,10 @@ dependencies = [
 [[package]]
 name = "snes-core"
 version = "0.1.0"
+dependencies = [
+ "snes-apu",
+ "wdc65816",
+]
 
 [[package]]
 name = "spc700"

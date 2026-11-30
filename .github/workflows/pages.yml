@@ -8,6 +8,13 @@ on:
     paths:
       - "crates/mos6502/**"
       - "crates/nes-core/**"
+      - "crates/sm83/**"
+      - "crates/gb-core/**"
+      - "crates/gb-apu/**"
+      - "crates/wdc65816/**"
+      - "crates/spc700/**"
+      - "crates/snes-core/**"
+      - "crates/snes-apu/**"
       - "crates/nes-web/**"
       - "web/**"
       - "scripts/build-web.sh"

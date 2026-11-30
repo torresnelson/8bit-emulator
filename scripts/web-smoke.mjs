@@ -2,7 +2,10 @@
 // the way web/main.js does, runs a ROM and prints timing, audio and frame
 // statistics.
 //
-//   node scripts/web-smoke.mjs target/web/nes.wasm <rom.nes> [frames]
+//   node scripts/web-smoke.mjs target/web/nes.wasm <rom> [frames]
+//
+// The machine comes from the extension as in web/main.js (.gb/.gbc Game
+// Boy, .sfc/.smc SNES, anything else NES).
 //
 // Presses Start for frames 120-129. Fails (exit 1) when the module imports
 // anything, the ROM does not load or a frame reports an error.
@@ -11,7 +14,7 @@ import { createHash } from 'node:crypto';
 
 const [wasmPath, romPath, framesArg = '300'] = process.argv.slice(2);
 if (!wasmPath || !romPath) {
-  console.error('usage: node scripts/web-smoke.mjs <nes.wasm> <rom.nes> [frames]');
+  console.error('usage: node scripts/web-smoke.mjs <nes.wasm> <rom> [frames]');
   process.exit(2);
 }
 const frames = Number(framesArg);
@@ -26,7 +29,9 @@ const rom = readFileSync(romPath);
 // Get the pointer first: allocating may grow (and detach) memory.buffer.
 const romPtr = w.nes_rom_buffer(rom.length);
 new Uint8Array(w.memory.buffer, romPtr, rom.length).set(rom);
-if (w.nes_load() !== 0) {
+const systems = { gb: 1, gbc: 2, sfc: 3, smc: 3 };
+const system = systems[romPath.split('.').pop().toLowerCase()] ?? 0;
+if (w.nes_load_system(system) !== 0) {
   const msg = new Uint8Array(w.memory.buffer, w.nes_message_ptr(), w.nes_message_len());
   console.error('load failed:', new TextDecoder().decode(msg));
   process.exit(1);
@@ -52,7 +57,8 @@ for (let i = 0; i < frames; i++) {
   samples += w.nes_audio_len();
 }
 const ms = performance.now() - t0;
-const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), width * height * 4);
+// The height can change while running (SNES overscan): read it again.
+const px = new Uint8Array(w.memory.buffer, w.nes_frame_ptr(), width * w.nes_frame_height() * 4);
 const colors = new Set();
 for (let i = 0; i < px.length; i += 4) colors.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
 console.log(`frames=${frames} ${(ms / frames).toFixed(2)} ms/frame (${(16.64 / (ms / frames)).toFixed(1)}x real time)`);

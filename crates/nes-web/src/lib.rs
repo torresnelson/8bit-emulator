@@ -2,8 +2,8 @@
 //!
 //! A [`Machine`] is what a page needs per frame: the picture as RGBA
 //! pixels ready for `ImageData`, its size, and the audio samples of that
-//! frame. [`WebNes`] is the NES machine; Game Boy, Game Boy Color and SNES
-//! plug in through [`load_machine`] once their cores exist. The `nes_*`
+//! frame. [`WebNes`] is the NES machine, [`WebGb`] the Game Boy (DMG and
+//! CGB) and [`WebSnes`] the SNES, built by [`load_machine`]. The `nes_*`
 //! functions (the prefix is historical, they serve every machine) expose
 //! one global machine through a plain C ABI so `web/main.js` can drive the
 //! `.wasm` built for `wasm32-unknown-unknown` without bindings generators:
@@ -11,7 +11,9 @@
 //! 1. `nes_rom_buffer(len)` returns a buffer the page copies the ROM into,
 //!    then `nes_load_system(system)` (one of the `SYSTEM_*` ids) or
 //!    `nes_load()` (NES) parses it (0 = ok, else see `nes_message_*`).
-//! 2. After loading: `nes_frame_width()` x `nes_frame_height()` pixels,
+//! 2. After loading: `nes_frame_width()` x `nes_frame_height()` pixels
+//!    (the SNES height can change between frames, 224 or 239: read it
+//!    again after each `nes_run_frame()`),
 //!    `nes_frame_rate()` frames per second, `nes_button_mask()` the
 //!    [`pad`] buttons the machine reads.
 //! 3. Per frame: `nes_set_buttons(port, mask)` (a [`pad`] mask),
@@ -23,7 +25,9 @@
 
 use std::cell::RefCell;
 
+use gb_core::GameBoy;
 use nes_core::{Error, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
+use snes_core::Snes;
 
 /// Generic controller buttons, the superset of the NES, Game Boy and SNES
 /// pads (the same bits as the desktop frontend). The low byte has the NES
@@ -54,8 +58,8 @@ pub const SYSTEM_SNES: u32 = 3;
 
 /// A running game as the page sees it.
 pub trait Machine {
-    /// Picture size in pixels: NES 256x240, Game Boy 160x144, SNES
-    /// 256x224.
+    /// Size of the last frame in pixels: NES 256x240, Game Boy 160x144,
+    /// SNES 256x224 or 256x239 (overscan; it can change between frames).
     fn frame_size(&self) -> (usize, usize);
     /// Frames per second.
     fn frame_rate(&self) -> f64;
@@ -78,15 +82,13 @@ pub trait Machine {
 
 /// Builds the machine for a `SYSTEM_*` id from ROM bytes.
 pub fn load_machine(system: u32, rom: &[u8]) -> Result<Box<dyn Machine>, String> {
-    let name = match system {
-        SYSTEM_NES => return Ok(Box::new(WebNes::load(rom).map_err(|e| e.to_string())?)),
-        // todo: `gb-core` (one model switch covers both) and `snes-core`.
-        SYSTEM_GB => "Game Boy",
-        SYSTEM_GBC => "Game Boy Color",
-        SYSTEM_SNES => "SNES",
-        _ => return Err(format!("unknown system id {system}")),
-    };
-    Err(format!("{name} games are not supported yet"))
+    match system {
+        SYSTEM_NES => Ok(Box::new(WebNes::load(rom).map_err(|e| e.to_string())?)),
+        // The header picks DMG or CGB, whatever the extension says.
+        SYSTEM_GB | SYSTEM_GBC => Ok(Box::new(WebGb::load(rom)?)),
+        SYSTEM_SNES => Ok(Box::new(WebSnes::load(rom)?)),
+        _ => Err(format!("unknown system id {system}")),
+    }
 }
 
 /// NTSC NES: 39375000 / 655171 Hz, from the 21.477 MHz master clock.
@@ -101,9 +103,7 @@ const RGBA_PALETTE: [u32; 64] = {
     let mut out = [0u32; 64];
     let mut i = 0;
     while i < 64 {
-        let c = NES_PALETTE[i];
-        let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
-        out[i] = 0xFF00_0000 | (b << 16) | (g << 8) | r;
+        out[i] = rgb_to_rgba(NES_PALETTE[i]);
         i += 1;
     }
     out
@@ -208,6 +208,191 @@ impl Machine for WebNes {
     }
 }
 
+/// `0x00RRGGBB` as a little-endian RGBA word (R, G, B, A in memory).
+const fn rgb_to_rgba(c: u32) -> u32 {
+    let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+    0xFF00_0000 | (b << 16) | (g << 8) | r
+}
+
+/// Game Boy joypad bits (`gb_core::buttons`: Right, Left, Up, Down, A,
+/// B, Select, Start from bit 0) for a [`pad`] mask; X, Y, L and R are
+/// dropped.
+pub fn gb_buttons(mask: u32) -> u8 {
+    use gb_core::buttons as gb;
+    [
+        (pad::RIGHT, gb::RIGHT),
+        (pad::LEFT, gb::LEFT),
+        (pad::UP, gb::UP),
+        (pad::DOWN, gb::DOWN),
+        (pad::A, gb::A),
+        (pad::B, gb::B),
+        (pad::SELECT, gb::SELECT),
+        (pad::START, gb::START),
+    ]
+    .iter()
+    .filter(|&&(bit, _)| mask & bit != 0)
+    .fold(0, |out, &(_, gb)| out | gb)
+}
+
+/// A Game Boy (DMG or CGB, from the cartridge header) plus the page's
+/// per-frame buffers. One joypad; DMG shades stay the core's green.
+pub struct WebGb {
+    gb: GameBoy,
+    rgba: Vec<u32>,
+    audio: Vec<f32>,
+}
+
+impl WebGb {
+    /// Parses a `.gb`/`.gbc` image and powers on (no boot ROM), with
+    /// sound off until [`Machine::set_sample_rate`].
+    pub fn load(rom: &[u8]) -> Result<Self, String> {
+        let mut gb = GameBoy::new(rom).map_err(|e| e.to_string())?;
+        gb.set_audio_sample_rate(0.0);
+        Ok(WebGb {
+            gb,
+            rgba: vec![0xFF00_0000; GameBoy::WIDTH * GameBoy::HEIGHT],
+            audio: Vec::new(),
+        })
+    }
+}
+
+impl Machine for WebGb {
+    fn frame_size(&self) -> (usize, usize) {
+        (GameBoy::WIDTH, GameBoy::HEIGHT)
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.gb.frame_rate()
+    }
+
+    fn buttons(&self) -> u32 {
+        pad::BASIC
+    }
+
+    fn run_frame(&mut self) -> Result<(), String> {
+        self.gb.run_frame().map_err(|e| e.to_string())?;
+        for (out, &rgb) in self.rgba.iter_mut().zip(self.gb.framebuffer()) {
+            *out = rgb_to_rgba(rgb);
+        }
+        self.audio.clear();
+        self.gb.take_audio(&mut self.audio);
+        Ok(())
+    }
+
+    fn rgba(&self) -> &[u32] {
+        &self.rgba
+    }
+
+    fn audio(&self) -> &[f32] {
+        &self.audio
+    }
+
+    fn set_sample_rate(&mut self, hz: f64) {
+        self.gb.set_audio_sample_rate(hz);
+    }
+
+    fn set_buttons(&mut self, port: usize, mask: u32) {
+        if port == 0 {
+            self.gb.set_buttons(gb_buttons(mask));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.gb.reset();
+    }
+}
+
+/// SNES joypad bits (`snes_core::buttons`) for a [`pad`] mask.
+pub fn snes_buttons(mask: u32) -> u16 {
+    use snes_core::buttons as snes;
+    [
+        (pad::A, snes::A),
+        (pad::B, snes::B),
+        (pad::X, snes::X),
+        (pad::Y, snes::Y),
+        (pad::L, snes::L),
+        (pad::R, snes::R),
+        (pad::SELECT, snes::SELECT),
+        (pad::START, snes::START),
+        (pad::UP, snes::UP),
+        (pad::DOWN, snes::DOWN),
+        (pad::LEFT, snes::LEFT),
+        (pad::RIGHT, snes::RIGHT),
+    ]
+    .iter()
+    .filter(|&&(bit, _)| mask & bit != 0)
+    .fold(0, |out, &(_, snes)| out | snes)
+}
+
+/// A SNES plus the page's per-frame buffers; two pads, 12 buttons.
+pub struct WebSnes {
+    snes: Snes,
+    rgba: Vec<u32>,
+    audio: Vec<f32>,
+}
+
+impl WebSnes {
+    /// Parses a `.sfc`/`.smc` image (copier header allowed) and powers on,
+    /// with sound off until [`Machine::set_sample_rate`]. Boards with a
+    /// coprocessor are rejected with the core's message.
+    pub fn load(rom: &[u8]) -> Result<Self, String> {
+        let mut snes = Snes::new(rom).map_err(|e| e.to_string())?;
+        snes.set_sample_rate(0.0);
+        let rgba = vec![0xFF00_0000; snes.width() * snes.height()];
+        Ok(WebSnes {
+            snes,
+            rgba,
+            audio: Vec::new(),
+        })
+    }
+}
+
+impl Machine for WebSnes {
+    fn frame_size(&self) -> (usize, usize) {
+        (self.snes.width(), self.rgba.len() / self.snes.width())
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.snes.frame_rate()
+    }
+
+    fn buttons(&self) -> u32 {
+        pad::BASIC | pad::X | pad::Y | pad::L | pad::R
+    }
+
+    fn run_frame(&mut self) -> Result<(), String> {
+        // `false` means VBlank did not come within two frame times; the
+        // core stays consistent and the next frame carries on.
+        self.snes.run_frame();
+        let frame = self.snes.framebuffer();
+        self.rgba.clear();
+        self.rgba.extend(frame.iter().map(|&rgb| rgb_to_rgba(rgb)));
+        self.audio.clear();
+        self.snes.take_samples_mono(&mut self.audio);
+        Ok(())
+    }
+
+    fn rgba(&self) -> &[u32] {
+        &self.rgba
+    }
+
+    fn audio(&self) -> &[f32] {
+        &self.audio
+    }
+
+    fn set_sample_rate(&mut self, hz: f64) {
+        self.snes.set_sample_rate(hz);
+    }
+
+    fn set_buttons(&mut self, port: usize, mask: u32) {
+        self.snes.set_buttons(port, snes_buttons(mask));
+    }
+
+    fn reset(&mut self) {
+        self.snes.reset();
+    }
+}
+
 thread_local! {
     static ROM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static MACHINE: RefCell<Option<Box<dyn Machine>>> = const { RefCell::new(None) };
@@ -235,7 +420,7 @@ pub extern "C" fn nes_rom_buffer(len: usize) -> *mut u8 {
 
 /// Loads the ROM upload buffer as the machine `system` (a `SYSTEM_*` id),
 /// replacing the running game on success. Returns 0, or 1 with the reason
-/// in `nes_message_*` (also for systems that are not supported yet).
+/// in `nes_message_*` (a bad image, an unsupported SNES coprocessor).
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_load_system(system: u32) -> i32 {
     let loaded = ROM.with_borrow(|rom| load_machine(system, rom));
@@ -428,16 +613,99 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_systems_say_so() {
-        for (id, name) in [
-            (SYSTEM_GB, "Game Boy"),
-            (SYSTEM_GBC, "Game Boy Color"),
-            (SYSTEM_SNES, "SNES"),
-        ] {
-            let err = load_machine(id, &[0; 64]).err().unwrap();
-            assert_eq!(err, format!("{name} games are not supported yet"));
-        }
+    fn bad_images_are_rejected() {
+        let err = load_machine(SYSTEM_SNES, &[0; 64]).err().unwrap();
+        assert!(err.contains("too small"), "{err}");
+        assert!(load_machine(SYSTEM_GB, &[0; 64]).is_err());
         assert!(load_machine(99, &[]).is_err());
+    }
+
+    /// 32 KiB LoROM image with a valid header whose reset handler loops
+    /// forever (`BRA -2`).
+    fn idle_snes_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0..2].copy_from_slice(&[0x80, 0xFE]); // $8000: BRA $8000
+        rom[0x7FC0..0x7FD5].copy_from_slice(b"IDLE TEST            ");
+        rom[0x7FD5] = 0x20; // LoROM, slow
+        rom[0x7FD7] = 0x08; // 256 KiB declared
+        rom[0x7FD9] = 0x01; // North America: NTSC
+        rom[0x7FDC..0x7FDE].copy_from_slice(&0xFFFFu16.to_le_bytes()); // complement
+        rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes()); // reset vector
+        rom
+    }
+
+    #[test]
+    fn snes_machine_reports_its_shape() {
+        let mut m = load_machine(SYSTEM_SNES, &idle_snes_rom()).unwrap();
+        assert_eq!(m.frame_size(), (256, 224));
+        assert!((m.frame_rate() - 60.0988).abs() < 1e-3);
+        assert_eq!(m.buttons(), 0x0FFF);
+        m.set_sample_rate(48_000.0);
+        m.set_buttons(0, pad::Y | pad::L);
+        for _ in 0..3 {
+            m.run_frame().unwrap();
+        }
+        assert_eq!(m.rgba().len(), 256 * 224);
+        assert!(m.rgba().iter().all(|&p| p >> 24 == 0xFF), "opaque pixels");
+        assert!(
+            (700..=900).contains(&m.audio().len()),
+            "{}",
+            m.audio().len()
+        );
+    }
+
+    #[test]
+    fn snes_buttons_follow_joypad_bits() {
+        use snes_core::buttons as snes;
+        assert_eq!(snes_buttons(pad::B | pad::X), snes::B | snes::X);
+        assert_eq!(snes_buttons(0x0FFF), snes::ALL);
+    }
+
+    /// 32 KiB ROM-only cartridge with a valid header whose entry point
+    /// loops forever (`JR -2`).
+    fn idle_gb_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]); // NOP; JP $0150
+        rom[0x150..0x152].copy_from_slice(&[0x18, 0xFE]); // JR -2
+        let checksum = rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        rom[0x14D] = checksum;
+        rom
+    }
+
+    #[test]
+    fn gb_machine_reports_its_shape() {
+        for id in [SYSTEM_GB, SYSTEM_GBC] {
+            let mut m = load_machine(id, &idle_gb_rom()).unwrap();
+            assert_eq!(m.frame_size(), (160, 144));
+            assert!((m.frame_rate() - 59.7275).abs() < 1e-3);
+            assert_eq!(m.buttons(), pad::BASIC);
+            m.set_sample_rate(48_000.0);
+            m.set_buttons(0, pad::START | pad::X);
+            for _ in 0..3 {
+                m.run_frame().unwrap();
+            }
+            assert_eq!(m.rgba().len(), 160 * 144);
+            assert!(m.rgba().iter().all(|&p| p >> 24 == 0xFF), "opaque pixels");
+            assert!(
+                (780..=830).contains(&m.audio().len()),
+                "{}",
+                m.audio().len()
+            );
+        }
+    }
+
+    #[test]
+    fn gb_buttons_and_rgba_conversion() {
+        use gb_core::buttons as gb;
+        assert_eq!(gb_buttons(pad::A | pad::LEFT), gb::A | gb::LEFT);
+        assert_eq!(gb_buttons(pad::X | pad::Y | pad::L | pad::R), 0);
+        assert_eq!(gb_buttons(0x0FFF), 0xFF);
+        assert_eq!(
+            rgb_to_rgba(0x123456).to_le_bytes(),
+            [0x12, 0x34, 0x56, 0xFF]
+        );
     }
 
     #[test]
@@ -465,10 +733,10 @@ mod tests {
         assert!(!nes_frame_ptr().is_null());
         assert_eq!(nes_audio_len(), 0, "sound is off by default");
 
-        // An unsupported system fails with a message and keeps the
-        // running game.
+        // A failed load (an NES image read as SNES) reports the core's
+        // message and keeps the running game.
         assert_eq!(nes_load_system(SYSTEM_SNES), 1);
-        assert_eq!(message(), "SNES games are not supported yet");
+        assert!(message().contains("too small for a SNES header"));
         assert_eq!(nes_run_frame(), 0);
         assert_eq!(nes_load_system(SYSTEM_NES), 0);
     }

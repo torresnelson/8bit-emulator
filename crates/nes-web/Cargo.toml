@@ -10,3 +10,5 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 nes-core = { path = "../nes-core" }
+gb-core = { path = "../gb-core" }
+snes-core = { path = "../snes-core" }

@@ -1,10 +1,9 @@
 //! Windowed emulator frontend:
 //! `nes [--mute] [--input-config <path>] [--print-controls] <rom>`.
 //!
-//! The ROM file extension picks the machine (see [`system`]): `.nes` runs
-//! the NES (as does any other extension); `.gb`, `.gbc`, `.sfc` and `.smc`
-//! are recognized and rejected with a clear message until their cores
-//! land. The window follows the
+//! The ROM file extension picks the machine (see [`system`]): `.gb` and
+//! `.gbc` run the Game Boy (DMG or CGB from the cartridge header), `.sfc`
+//! and `.smc` the SNES, anything else the NES. The window follows the
 //! machine's picture size (NES 256x240, Game Boy 160x144, SNES 256x224),
 //! scaled by an integer factor to about [`TARGET_HEIGHT`] pixels, and the
 //! machine runs at its own frame rate (NTSC NES about 60.1 Hz), paced by
@@ -35,7 +34,7 @@ const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
 
 fn usage() -> String {
     "usage: nes [--mute] [--input-config <path>] [--print-controls] <rom>\n\
-     <rom>: a .nes file (.gb, .gbc, .sfc and .smc are not supported yet)\n\
+     <rom>: a .nes, .gb, .gbc, .sfc or .smc file\n\
      --mute: no sound (does not open an audio device)\n\
      --input-config <path>: keyboard mapping file (default:\n  \
      $XDG_CONFIG_HOME/8bit-emulator/nes-input.conf if it exists)\n\
@@ -148,8 +147,8 @@ fn run() -> Result<(), String> {
     machine.set_audio_sample_rate(audio.as_ref().map_or(0.0, audio::Audio::sample_rate));
     let mut samples = Vec::new();
 
-    let mut frame = vec![0u32; width * height];
-    let mut buffer = vec![0u32; window_width * window_height];
+    let mut frame = Vec::new();
+    let mut buffer = Vec::new();
     let frame_period = 1.0 / machine.frame_rate();
     let mut time_budget = 0.0;
     let mut last = Instant::now();
@@ -179,10 +178,15 @@ fn run() -> Result<(), String> {
             samples.clear();
         }
 
+        // The picture size can change between frames (SNES overscan);
+        // minifb stretches a differently sized buffer to the window.
+        let (width, height) = machine.screen_size();
+        frame.resize(width * height, 0);
+        buffer.resize(width * height * scale * scale, 0);
         machine.frame_rgb(&mut frame);
         scale_frame(&frame, width, scale, &mut buffer);
         window
-            .update_with_buffer(&buffer, window_width, window_height)
+            .update_with_buffer(&buffer, width * scale, height * scale)
             .map_err(|e| format!("cannot update window: {e}"))?;
     }
     Ok(())

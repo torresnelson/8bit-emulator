@@ -62,6 +62,13 @@ web/                       browser frontend (HTML, CSS, JS, audio worklet)
     src/spc.rs             .spc v0.30 snapshot parser/writer
     tests/system.rs        IPL boot/upload, BRR voice, SPC load/save
     examples/spc_play.rs   render an .spc to a WAV file
+  snes-core/               SNES: no_std + alloc, depends on wdc65816 and snes-apu
+    src/system.rs          Snes: 65816 bus adapter (master clock per cycle), APU port
+    src/bus.rs             SnesBus: memory map, CPU I/O, H/V timing, NMI/IRQ
+    src/ppu/               PPU registers and scanline renderer
+    tests/system.rs        hand-assembled ROMs: timing, NMI, DMA, STP/reset, audio
+    tests/peterlemon.rs    krom's CPU test ROMs (PASS/FAIL from VRAM), ROM smoke run
+    examples/screenshot.rs render N frames headlessly to a PNG
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -257,11 +264,14 @@ cargo run --release -p nes-frontend -- roms/some-game.nes
 ./target/release/nes roms/some-game.nes
 ```
 
-The ROM file extension picks the machine: `.nes` runs the NES; `.gb`,
-`.gbc`, `.sfc` and `.smc` are recognized but rejected with "... games are
-not supported yet" until their cores are wired in (`System` in
-`crates/nes-frontend/src/system.rs`). The window follows the picture size
-(NES 256x240 at 3x; Game Boy 160x144 would be 5x, SNES 256x224 3x). The
+The ROM file extension picks the machine: `.gb` and `.gbc` run the Game
+Boy (`gb-core`; DMG or CGB from the cartridge header, one player), `.sfc`
+and `.smc` the SNES (`snes-core`; two pads with X, Y, L and R; boards
+with a coprocessor are rejected with the core's message), anything else
+the NES (`System` in `crates/nes-frontend/src/system.rs`). The window
+follows the picture size (NES 256x240 at 3x, Game Boy 160x144 at 5x,
+SNES 256x224 at 3x; SNES overscan frames, 239 lines, are stretched to
+the window). The
 console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
 time. `F5` resets the game. Sound plays on the default output
 device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
@@ -273,8 +283,8 @@ prints one warning and runs silently.
 `crates/nes-web` compiles `nes-core` to WebAssembly with a plain C ABI (no
 bindings generator), and `web/` is a landscape handheld-style page around
 it: `LOAD ROM` on top opens a ROM from the device (or drop one on
-the page; `.gb`, `.gbc`, `.sfc` and `.smc` show a "not supported yet"
-message for now), the d-pad is on the left, B and A on the right, Select and Start
+the page; `.gb` and `.gbc` run the Game Boy, `.sfc` and `.smc` the
+SNES, which also shows X/Y and L/R buttons), the d-pad is on the left, B and A on the right, Select and Start
 at the bottom, around a screen as tall as the viewport allows (portrait
 puts the controls below it). `FULLSCREEN` hides the browser bars where
 the browser supports it. It takes touch, the keyboard (player 1 keys below) and
@@ -688,10 +698,53 @@ a keyed-on BRR voice, catch-up conversion, SPC load/save). Any
 `testdata/spc/*.spc` files (not provided, never committed) are also
 rendered for one second each.
 
+## SNES system (snes-core)
+
+`snes_core::Snes` is the whole console: the `wdc65816` CPU and the
+`snes-apu` sound module wired to `SnesBus` (memory map, DMA/HDMA, PPU,
+joypads). It mirrors `Nes` and `GameBoy`:
+
+- `Snes::new(rom)` loads a `.sfc`/`.smc` image (copier header optional)
+  and rejects coprocessor boards (Super FX, SA-1, DSP-n, ...) with
+  `Error::UnsupportedCoprocessor`.
+- `run_frame()` runs to the next VBlank (capped at two frame times),
+  `framebuffer()` is `width()` x `height()` (256 x 224, or 239 with
+  overscan) `0x00RRGGBB` pixels, `frame_rate()` is 60.0988 (NTSC) or
+  50.007 (PAL).
+- `set_buttons(port, mask)` with `snes_core::buttons`, `reset()` (the
+  reset button: WRAM/VRAM kept), `power_cycle()`, `sram()`/`load_sram()`.
+- `set_sample_rate(hz)`, `take_samples(&mut Vec<f32>)` (stereo
+  interleaved) and `take_samples_mono`; `audio()` is the `SnesApu`.
+
+Each CPU bus cycle advances the master clock by its access time (6, 8
+or 12; internal cycles 6), reads sample 4 cycles before the end of the
+cycle as in bsnes, general DMA runs right after the `MDMAEN` write and
+HDMA time is paid after each cycle. The SPC700 is caught up before
+every `$2140-$2143` access and once per frame (PAL master cycles are
+rescaled, since the SPC700 has its own crystal).
+
+### SNES test ROMs
+
+`scripts/fetch-snes-testdata.sh` fetches Peter Lemon's (krom) prebuilt
+test ROMs (https://github.com/PeterLemon/SNES, pinned commit, GSU and
+MSU-1 ROMs skipped) into `testdata/snes-peterlemon/`. Then:
+
+```sh
+cargo test --release -p snes-core --test peterlemon -- --nocapture
+cargo run --release -p snes-core --example screenshot -- rom.sfc out.png [frames] [hold]
+```
+
+`cpu_tests` runs the 23 `CPUTest/CPU` ROMs and reads PASS/FAIL from the
+BG1 text map in VRAM (all 23 pass; `CPUMSC` gets a reset press after
+its `STP` case, as its screen asks). `smoke_all_roms` runs every
+fetched ROM for 120 frames (`SNES_SMOKE_FRAMES`, `SNES_FILTER`). Both
+skip when the data is missing.
+
 ## Dependencies
 
 `chip8-core`, `mos6502`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
-`mos6502`, `snes-apu` only on `spc700`. Both frontends use
+`mos6502`, `snes-apu` only on `spc700`, `snes-core` on `wdc65816` and
+`snes-apu`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a
 64x32 monochrome display needs. It is much lighter than a `winit` + `pixels`

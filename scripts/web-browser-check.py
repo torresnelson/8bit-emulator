@@ -14,8 +14,11 @@ least MIN_LANDSCAPE_RATIO of the viewport height. The NES hides the X/Y
 and L/R buttons and shows a 256:240 picture. Prints the canvas height
 ratio per viewport. PREVIEWS then force other machines' layouts on the
 running page (picture aspect and the X/Y, L/R buttons, as main.js would
-set them) and repeat the layout checks with a screenshot each; a .sfc and
-a .gb file must show a "not supported yet" message. Then repeats the
+set them) and repeat the layout checks with a screenshot each; a broken
+.sfc file must show the core's load error. Real Game Boy and SNES runs
+use ROM_RUNS from the shared testdata when present (skipped otherwise):
+the machine's canvas size, its buttons only, a screenshot each. Then
+repeats the
 desktop run in dark mode, once with a
 dark color scheme preference and once with Chrome's auto dark theme forced
 on (DARK_MODES), and checks that the shell is still painted in the light
@@ -92,9 +95,36 @@ PREVIEWS: dict[str, Preview] = {
     'snes-desktop': Preview('desktop', 256, 224, ('has-xy', 'has-lr')),
     'gb-phone': Preview('phone', 160, 144, ()),
 }
-# Files for machines without a core yet: (name, expected message part).
-UNSUPPORTED = [('test.sfc', 'SNES games are not supported yet'),
-               ('test.gb', 'Game Boy games are not supported yet')]
+# Broken files: (name, expected part of the core's load error).
+UNSUPPORTED = [('test.sfc', 'too small for a SNES header')]
+
+
+class RomRun(NamedTuple):
+    # ROM under the repo's testdata/ (scripts/fetch-gb-testdata.sh acid2,
+    # scripts/fetch-snes-testdata.sh).
+    path: str
+    viewport: str
+    # Expected canvas size in pixels.
+    width: int
+    height: int
+    # EXTRA_CONTROLS the machine shows.
+    extras: tuple[str, ...]
+
+
+SNES_EXTRAS = ('X', 'Y', 'L', 'R')
+ROM_RUNS: dict[str, RomRun] = {
+    'gb-dmg-acid2': RomRun('testdata/acid2/dmg-acid2.gb', 'phone', 160, 144, ()),
+    'gb-dmg-acid2-portrait': RomRun('testdata/acid2/dmg-acid2.gb', 'portrait', 160, 144, ()),
+    'gbc-cgb-acid2': RomRun('testdata/acid2/cgb-acid2.gbc', 'desktop', 160, 144, ()),
+    'snes-helloworld': RomRun('testdata/snes-peterlemon/HelloWorld/HelloWorld.sfc',
+                              'phone', 256, 224, SNES_EXTRAS),
+    'snes-mode7-portrait': RomRun(
+        'testdata/snes-peterlemon/PPU/Mode7/RotZoom/RotZoom.sfc',
+        'portrait', 256, 224, SNES_EXTRAS),
+    'snes-mode7-perspective': RomRun(
+        'testdata/snes-peterlemon/PPU/Mode7/Perspective/Perspective.sfc',
+        'desktop', 256, 224, SNES_EXTRAS),
+}
 
 
 class DarkMode(NamedTuple):
@@ -373,8 +403,29 @@ def check_preview(page: Page, preview: Preview, url: str, rom: Path, shot: Path)
     return problems
 
 
+def check_rom_run(page: Page, run: RomRun, url: str, rom: Path, shot: Path) -> list[str]:
+    '''Runs a Game Boy or SNES ROM: canvas size and that machine's buttons.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    page.goto(url)
+    page.set_input_files('#rom-input', str(rom))
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    page.wait_for_timeout(3000)
+    page.screenshot(path=str(shot))
+    size = page.evaluate('(c => [c.width, c.height])(document.getElementById("screen"))')
+    if size != [run.width, run.height]:
+        problems.append(f'canvas is {size[0]}x{size[1]} pixels, want {run.width}x{run.height}')
+    extras = {name: EXTRA_CONTROLS[name] for name in run.extras}
+    ratio, layout = check_layout(page, VIEWPORTS[run.viewport], (run.width, run.height), extras)
+    problems += layout
+    print(f'  canvas height {ratio:.1%} of the viewport')
+    for name, selector in {'A': '.btn.a', **extras}.items():
+        problems += check_press(page, selector, name)
+    return problems
+
+
 def check_unsupported(page: Page, url: str) -> list[str]:
-    '''ROMs of machines without a core show a clear message.'''
+    '''Broken ROM files show the core's load error.'''
     problems: list[str] = []
     watch_errors(page, problems)
     page.goto(url)
@@ -435,9 +486,25 @@ def main(argv: list[str]) -> int:
                     found = check_preview(page, preview, url, rom_copy, out / f'{name}.png')
                     problems += [f'{name}: {m}' for m in found]
                     page.close()
+                root = Path(__file__).resolve().parent.parent
+                for name, run in ROM_RUNS.items():
+                    run_rom = root / run.path
+                    if not run_rom.is_file():
+                        print(f'{name}: skipped, {run.path} not fetched')
+                        continue
+                    view = VIEWPORTS[run.viewport]
+                    page = browser.new_page(
+                        viewport={'width': view.width, 'height': view.height},
+                        is_mobile=view.mobile,
+                        has_touch=view.mobile,
+                    )
+                    print(f'{name}: {view.width}x{view.height}, screenshot {out / name}.png')
+                    found = check_rom_run(page, run, url, run_rom, out / f'{name}.png')
+                    problems += [f'{name}: {m}' for m in found]
+                    page.close()
                 page = browser.new_page()
-                print('unsupported systems:')
-                problems += [f'unsupported: {m}' for m in check_unsupported(page, url)]
+                print('load errors:')
+                problems += [f'load error: {m}' for m in check_unsupported(page, url)]
                 page.close()
                 browser.close()
                 for name, mode in DARK_MODES.items():

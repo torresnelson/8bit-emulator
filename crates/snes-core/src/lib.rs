@@ -1,11 +1,12 @@
-//! SNES core without the CPUs and audio: cartridge loading, the 24-bit
-//! memory map, the CPU I/O registers, master clock timing, DMA/HDMA, the
-//! PPU and the joypads.
+//! SNES core: cartridge loading, the 24-bit memory map, the CPU I/O
+//! registers, master clock timing, DMA/HDMA, the PPU and the joypads,
+//! plus [`Snes`], the whole machine with the `wdc65816` CPU and the
+//! `snes-apu` sound module wired in.
 //!
 //! This crate performs no I/O and is `no_std` (it needs `alloc` for the
 //! ROM, RAM and frame buffers). The 65816 main CPU and the SPC700/S-DSP
-//! sound side live in their own crates and are wired in later: the CPU
-//! drives [`SnesBus`] through [`SnesBus::read`], [`SnesBus::write`],
+//! sound side live in their own crates and are wired in by [`Snes`]:
+//! the CPU drives [`SnesBus`] through [`SnesBus::read`], [`SnesBus::write`],
 //! [`SnesBus::memory_speed`] and [`SnesBus::step`], polls
 //! [`SnesBus::take_nmi`] / [`SnesBus::irq_line`] and runs
 //! [`SnesBus::run_pending_dma`] after writes that arm DMA. The sound side
@@ -40,6 +41,7 @@ mod cartridge;
 mod dma;
 mod joypad;
 mod ppu;
+mod system;
 
 #[cfg(test)]
 mod tests;
@@ -62,6 +64,9 @@ pub use ppu::{
     OAM_SIZE, Ppu, SCREEN_HEIGHT, SCREEN_HEIGHT_OVERSCAN, SCREEN_WIDTH, VRAM_WORDS, bgr555_to_rgb,
     inidisp,
 };
+pub use snes_apu::SnesApu;
+pub use system::{FRAME_RATE_NTSC, FRAME_RATE_PAL, IDLE_CYCLE, Snes, SnesApuPort};
+pub use wdc65816::{Cpu, RunState};
 
 /// Errors from loading a cartridge. The core never panics on bad ROM
 /// data.

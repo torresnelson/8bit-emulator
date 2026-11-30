@@ -1,13 +1,12 @@
-//! NES core: cartridge loading, the CPU memory map, the PPU and the
-//! controllers.
+//! NES core: cartridge loading, the CPU memory map, the PPU, the APU and
+//! the controllers.
 //!
 //! This crate performs no I/O and is `no_std` (it needs `alloc` for the
 //! ROM buffers and the frame buffer). Scope (milestone 3): the 2A03 CPU (a
 //! [`mos6502::Cpu`] with decimal mode disabled), 2K of work RAM, iNES /
 //! NES 2.0 header parsing, the mappers in [`mapper::SUPPORTED_MAPPERS`]
-//! (NROM, MMC1, UxROM, CNROM) with CHR ROM or CHR RAM, the 2C02 PPU ([`Ppu`]), OAM DMA and two standard
-//! controllers. The APU is not emulated: its registers read as open bus
-//! and ignore writes.
+//! (NROM, MMC1, UxROM, CNROM) with CHR ROM or CHR RAM, the 2C02 PPU ([`Ppu`]), OAM DMA, two standard
+//! controllers and the 2A03 APU ([`Apu`], sound and frame/DMC IRQs).
 //!
 //! CPU memory map (NESdev wiki, "CPU memory map"):
 //!
@@ -17,8 +16,10 @@
 //! | `$2000-$2007` | PPU registers, mirrored up to `$3FFF`           |
 //! | `$4014`       | OAM DMA                                         |
 //! | `$4016`       | controller strobe (write), port 1 (read)        |
-//! | `$4017`       | port 2 (read); APU frame counter (write, stub)  |
-//! | `$4000-$401F` | other APU and I/O registers (stub)              |
+//! | `$4017`       | port 2 (read); APU frame counter (write)        |
+//! | `$4000-$4013` | APU channels (write only)                       |
+//! | `$4015`       | APU status (read) and channel enable (write)    |
+//! | `$4018-$401F` | test-mode registers (open bus)                  |
 //! | `$4020-$5FFF` | cartridge expansion (open bus)                  |
 //! | `$6000-$7FFF` | PRG RAM (mapper dependent)                      |
 //! | `$8000-$FFFF` | PRG ROM and mapper registers                    |
@@ -26,12 +27,16 @@
 //! Timing: [`Nes::step`] runs one CPU instruction, then catches the PPU up
 //! by 3 dots per CPU cycle and forwards a pending NMI and the mapper's
 //! IRQ line to the CPU, which services them before the next instruction. Register accesses therefore
-//! see the PPU as of the end of the previous instruction.
+//! see the PPU as of the end of the previous instruction. The APU is
+//! clocked once per CPU bus access, so its registers are accessed on the
+//! right cycle, and caught up to the CPU cycle count after each step; its
+//! IRQ output is OR-ed into the CPU IRQ line.
 
 #![no_std]
 
 extern crate alloc;
 
+mod apu;
 mod cartridge;
 mod controller;
 pub mod mapper;
@@ -40,8 +45,10 @@ mod ppu;
 #[cfg(test)]
 mod tests;
 
+use alloc::vec::Vec;
 use core::fmt;
 
+pub use apu::{Apu, CPU_CLOCK_NTSC, DEFAULT_SAMPLE_RATE, DMC_STALL_CYCLES};
 pub use cartridge::{
     CHR_RAM_SIZE, CHR_UNIT, Cartridge, Format, HEADER_SIZE, Header, Mirroring, PRG_RAM_SIZE,
     PRG_UNIT, TRAINER_SIZE,
@@ -123,18 +130,21 @@ impl From<mos6502::Error> for Error {
     }
 }
 
-/// The CPU address space: work RAM, PPU, controllers, stubbed APU
-/// registers and the cartridge.
+/// The CPU address space: work RAM, PPU, APU, controllers and the
+/// cartridge.
 #[derive(Debug, Clone)]
 pub struct NesBus {
     pub ram: [u8; RAM_SIZE],
     pub cartridge: Cartridge,
     pub ppu: Ppu,
     pub controllers: [Controller; 2],
+    pub apu: Apu,
     /// Last value driven on the data bus, returned for unmapped reads.
     open_bus: u8,
     /// Page written to `$4014`, waiting for [`Nes::step`] to run the DMA.
     dma_page: Option<u8>,
+    /// CPU cycles stolen by DMC sample fetches, not yet added to the CPU.
+    dmc_stall: u32,
 }
 
 impl NesBus {
@@ -144,8 +154,10 @@ impl NesBus {
             cartridge,
             ppu: Ppu::new(),
             controllers: [Controller::new(); 2],
+            apu: Apu::new(),
             open_bus: 0,
             dma_page: None,
+            dmc_stall: 0,
         }
     }
 
@@ -155,6 +167,7 @@ impl NesBus {
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)],
             0x2000..=0x3FFF => self.ppu.peek_register(addr),
+            0x4015 => (self.open_bus & 0x20) | self.apu.peek_status(),
             0x4000..=0x5FFF => self.open_bus,
             _ => self.cartridge.cpu_read(addr).unwrap_or(self.open_bus),
         }
@@ -164,6 +177,17 @@ impl NesBus {
     fn clock_ppu(&mut self, cpu_cycles: u32) {
         for _ in 0..cpu_cycles * DOTS_PER_CPU_CYCLE {
             self.ppu.tick(&mut self.cartridge);
+        }
+    }
+
+    /// Clocks the APU one CPU cycle and serves its DMC sample fetch, if
+    /// any (the fetch stall is collected in `dmc_stall`).
+    fn tick_apu(&mut self) {
+        self.apu.clock();
+        if let Some(addr) = self.apu.dmc_fetch_address() {
+            let value = self.peek(addr);
+            self.apu.dmc_fill(value);
+            self.dmc_stall += DMC_STALL_CYCLES;
         }
     }
 
@@ -179,11 +203,13 @@ impl NesBus {
 
 impl Bus for NesBus {
     fn read(&mut self, addr: u16) -> u8 {
+        self.tick_apu();
         let value = match addr {
             0x2000..=0x3FFF => self.ppu.read_register(addr, &mut self.cartridge),
             // Only bit 0 is driven (standard pads); bits 5-7 are open bus.
             0x4016 => (self.open_bus & 0xE0) | self.controllers[0].read(),
             0x4017 => (self.open_bus & 0xE0) | self.controllers[1].read(),
+            0x4015 => (self.open_bus & 0x20) | self.apu.read_status(),
             _ => self.peek(addr),
         };
         self.open_bus = value;
@@ -191,6 +217,7 @@ impl Bus for NesBus {
     }
 
     fn write(&mut self, addr: u16, value: u8) {
+        self.tick_apu();
         self.open_bus = value;
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)] = value,
@@ -201,7 +228,7 @@ impl Bus for NesBus {
                     pad.write_strobe(value);
                 }
             }
-            // APU and other I/O registers are not emulated.
+            0x4000..=0x4013 | 0x4015 | 0x4017 => self.apu.write_register(addr, value),
             0x4000..=0x5FFF => {}
             _ => self.cartridge.cpu_write(addr, value),
         }
@@ -226,6 +253,7 @@ impl Nes {
         };
         nes.cpu.reset(&mut nes.bus);
         nes.bus.clock_ppu(mos6502::INTERRUPT_CYCLES);
+        nes.sync_apu();
         nes
     }
 
@@ -237,13 +265,31 @@ impl Nes {
     /// Presses the reset button.
     pub fn reset(&mut self) {
         self.bus.ppu.reset();
+        self.bus.apu.reset();
         self.cpu.reset(&mut self.bus);
         self.bus.clock_ppu(mos6502::INTERRUPT_CYCLES);
+        self.sync_apu();
+    }
+
+    /// Clocks the APU up to the CPU cycle count. DMC fetches stall the
+    /// CPU: their cycles are added to the CPU counter (and the APU runs
+    /// through them too). Returns the stall cycles added.
+    fn sync_apu(&mut self) -> u32 {
+        let mut stall = 0;
+        loop {
+            let pending = core::mem::take(&mut self.bus.dmc_stall);
+            self.cpu.cycles += u64::from(pending);
+            stall += pending;
+            if self.bus.apu.cycles() >= self.cpu.cycles {
+                return stall;
+            }
+            self.bus.tick_apu();
+        }
     }
 
     /// Runs one CPU instruction (or interrupt sequence), plus the OAM DMA
-    /// it triggered if any, and catches the PPU up. Returns the CPU cycles
-    /// taken, including the DMA stall.
+    /// it triggered if any, and catches the PPU and APU up. Returns the
+    /// CPU cycles taken, including DMA stalls.
     pub fn step(&mut self) -> Result<u32, Error> {
         self.bus.cartridge.begin_instruction(self.cpu.cycles);
         let mut cycles = self.cpu.step(&mut self.bus)?;
@@ -255,11 +301,13 @@ impl Nes {
             self.cpu.cycles += u64::from(stall);
             cycles += stall;
         }
+        cycles += self.sync_apu();
         self.bus.clock_ppu(cycles);
         if self.bus.ppu.take_nmi() {
             self.cpu.trigger_nmi();
         }
-        self.cpu.set_irq(self.bus.cartridge.irq_pending());
+        self.cpu
+            .set_irq(self.bus.cartridge.irq_pending() || self.bus.apu.irq());
         Ok(cycles)
     }
 
@@ -276,6 +324,19 @@ impl Nes {
     /// 256x240 palette indices (`$00-$3F`); map through [`NES_PALETTE`].
     pub fn frame_buffer(&self) -> &[u8] {
         self.bus.ppu.frame_buffer()
+    }
+
+    /// Moves the audio samples generated so far (mono, about
+    /// `-1.0..=1.0`, at [`Nes::set_audio_sample_rate`]) to the end of
+    /// `out`.
+    pub fn take_audio(&mut self, out: &mut Vec<f32>) {
+        self.bus.apu.take_samples(out);
+    }
+
+    /// Sets the audio output rate in Hz (default [`DEFAULT_SAMPLE_RATE`]);
+    /// `0` turns sample generation off.
+    pub fn set_audio_sample_rate(&mut self, hz: f64) {
+        self.bus.apu.set_sample_rate(hz);
     }
 
     /// Sets the pressed buttons of controller `port` (0 or 1; other values

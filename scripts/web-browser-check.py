@@ -15,7 +15,9 @@ and L/R buttons and shows a 256:240 picture. Prints the canvas height
 ratio per viewport. PREVIEWS then force other machines' layouts on the
 running page (picture aspect and the X/Y, L/R buttons, as main.js would
 set them) and repeat the layout checks with a screenshot each; a .sfc and
-a .gb file must show a "not supported yet" message. Then repeats the
+a .sfc file must show a "not supported yet" message. Real Game Boy runs
+use GB_ROMS from the shared testdata when present (skipped otherwise):
+160:144 canvas, no X/Y/L/R, a screenshot each. Then repeats the
 desktop run in dark mode, once with a
 dark color scheme preference and once with Chrome's auto dark theme forced
 on (DARK_MODES), and checks that the shell is still painted in the light
@@ -93,8 +95,14 @@ PREVIEWS: dict[str, Preview] = {
     'gb-phone': Preview('phone', 160, 144, ()),
 }
 # Files for machines without a core yet: (name, expected message part).
-UNSUPPORTED = [('test.sfc', 'SNES games are not supported yet'),
-               ('test.gb', 'Game Boy games are not supported yet')]
+UNSUPPORTED = [('test.sfc', 'SNES games are not supported yet')]
+# Game Boy ROMs under the repo's testdata/ (scripts/fetch-gb-testdata.sh
+# acid2): run name -> (path, viewport).
+GB_ROMS: dict[str, tuple[str, str]] = {
+    'gb-dmg-acid2': ('testdata/acid2/dmg-acid2.gb', 'phone'),
+    'gb-dmg-acid2-portrait': ('testdata/acid2/dmg-acid2.gb', 'portrait'),
+    'gbc-cgb-acid2': ('testdata/acid2/cgb-acid2.gbc', 'desktop'),
+}
 
 
 class DarkMode(NamedTuple):
@@ -373,6 +381,25 @@ def check_preview(page: Page, preview: Preview, url: str, rom: Path, shot: Path)
     return problems
 
 
+def check_gb(page: Page, view: Viewport, url: str, rom: Path, shot: Path) -> list[str]:
+    '''Runs a Game Boy ROM: 160x144 picture, two-button layout.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    page.goto(url)
+    page.set_input_files('#rom-input', str(rom))
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    page.wait_for_timeout(2000)
+    page.screenshot(path=str(shot))
+    size = page.evaluate('(c => [c.width, c.height])(document.getElementById("screen"))')
+    if size != [160, 144]:
+        problems.append(f'canvas is {size[0]}x{size[1]} pixels, want 160x144')
+    ratio, layout = check_layout(page, view, (160, 144), {})
+    problems += layout
+    print(f'  canvas height {ratio:.1%} of the viewport')
+    problems += check_press(page, '.btn.a', 'A')
+    return problems
+
+
 def check_unsupported(page: Page, url: str) -> list[str]:
     '''ROMs of machines without a core show a clear message.'''
     problems: list[str] = []
@@ -433,6 +460,22 @@ def main(argv: list[str]) -> int:
                     print(f'{name}: {view.width}x{view.height} as {preview.width}x{preview.height}'
                           f' {" ".join(preview.classes)}, screenshot {out / name}.png')
                     found = check_preview(page, preview, url, rom_copy, out / f'{name}.png')
+                    problems += [f'{name}: {m}' for m in found]
+                    page.close()
+                root = Path(__file__).resolve().parent.parent
+                for name, (rel, view_name) in GB_ROMS.items():
+                    gb_rom = root / rel
+                    if not gb_rom.is_file():
+                        print(f'{name}: skipped, {rel} not fetched')
+                        continue
+                    view = VIEWPORTS[view_name]
+                    page = browser.new_page(
+                        viewport={'width': view.width, 'height': view.height},
+                        is_mobile=view.mobile,
+                        has_touch=view.mobile,
+                    )
+                    print(f'{name}: {view.width}x{view.height}, screenshot {out / name}.png')
+                    found = check_gb(page, view, url, gb_rom, out / f'{name}.png')
                     problems += [f'{name}: {m}' for m in found]
                     page.close()
                 page = browser.new_page()

@@ -644,6 +644,7 @@ name = "nes-frontend"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "gb-core",
  "gilrs",
  "minifb",
  "nes-core",
@@ -653,6 +654,7 @@ dependencies = [
 name = "nes-web"
 version = "0.1.0"
 dependencies = [
+ "gb-core",
  "nes-core",
 ]
 

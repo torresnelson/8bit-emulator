@@ -1,10 +1,10 @@
 //! Windowed emulator frontend:
 //! `nes [--mute] [--input-config <path>] [--print-controls] <rom>`.
 //!
-//! The ROM file extension picks the machine (see [`system`]): `.nes` runs
-//! the NES (as does any other extension); `.gb`, `.gbc`, `.sfc` and `.smc`
-//! are recognized and rejected with a clear message until their cores
-//! land. The window follows the
+//! The ROM file extension picks the machine (see [`system`]): `.gb` and
+//! `.gbc` run the Game Boy (DMG or CGB from the cartridge header), `.sfc`
+//! and `.smc` are recognized and rejected with a clear message until the
+//! SNES core lands, anything else runs as NES. The window follows the
 //! machine's picture size (NES 256x240, Game Boy 160x144, SNES 256x224),
 //! scaled by an integer factor to about [`TARGET_HEIGHT`] pixels, and the
 //! machine runs at its own frame rate (NTSC NES about 60.1 Hz), paced by
@@ -35,7 +35,7 @@ const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
 
 fn usage() -> String {
     "usage: nes [--mute] [--input-config <path>] [--print-controls] <rom>\n\
-     <rom>: a .nes file (.gb, .gbc, .sfc and .smc are not supported yet)\n\
+     <rom>: a .nes, .gb or .gbc file (.sfc and .smc are not supported yet)\n\
      --mute: no sound (does not open an audio device)\n\
      --input-config <path>: keyboard mapping file (default:\n  \
      $XDG_CONFIG_HOME/8bit-emulator/nes-input.conf if it exists)\n\

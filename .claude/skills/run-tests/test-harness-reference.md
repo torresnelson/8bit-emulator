@@ -99,6 +99,9 @@ workspace; there is no Python code or pytest here.
 | nes-web unit tests | `cargo test -p nes-web` |
 | SNES APU unit tests | `cargo test -p snes-apu` (DSP only: `cargo test -p snes-apu dsp::`) |
 | SNES APU system (SPC700 + APU) | `cargo test -p snes-apu --test system -- --nocapture` (renders `testdata/spc/*.spc` if present) |
+| SNES test data | `scripts/fetch-snes-testdata.sh` (krom's ROMs -> `testdata/snes-peterlemon/`) |
+| SNES system + ROM runners | `cargo test --release -p snes-core -- --nocapture` (`SNES_FILTER=PPU/`, `SNES_SMOKE_FRAMES=300`) |
+| SNES screenshot (PNG) | `cargo run --release -p snes-core --example screenshot -- <rom.sfc> <out.png> [frames] [start@60-65]` |
 | SPC to WAV | `cargo run --release -p snes-apu --example spc_play -- <file.spc> <out.wav> [seconds]` |
 | SPC700 unit tests | `cargo test -p spc700 --lib` |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
@@ -134,7 +137,8 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
-| `crates/snes-apu/**` | `cargo test -p snes-apu`, then the full suite |
+| `crates/snes-apu/**` | `cargo test -p snes-apu`, then `cargo test --release -p snes-core` (the APU drives `Snes`), then the full suite |
+| `crates/snes-core/**`, `crates/wdc65816/**`, `scripts/fetch-snes-testdata.sh` | `cargo test --release -p snes-core -- --nocapture` with `testdata/snes-peterlemon/` present (23 CPU tests PASS), screenshots of changed PPU areas, then the full suite |
 | `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
@@ -207,6 +211,11 @@ case weekly and when `crates/mos6502` changes.
   a second. `spc_files_in_testdata_render` prints `skipping ...` without
   `testdata/spc/`. The round-trip test leaves a generated
   `target/tmp/square.spc` for trying `spc_play`.
+- `snes-core`: `tests/system.rs` (9 hand-assembled ROM tests: cycle
+  costs, NMI, DMA, STP/reset, APU ports, audio) and
+  `tests/peterlemon.rs` (`cpu_tests`: all 23 krom CPU ROMs PASS in
+  about 1 s release; `smoke_all_roms`: 97 ROMs x 120 frames in about
+  25 s release). Both ROM runners print `skipping ...` without data.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

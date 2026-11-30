@@ -226,4 +226,10 @@ impl Cartridge {
     pub fn notify_ppu_a12(&mut self, addr: u16, ppu_cycle: u64) {
         self.mapper.notify_ppu_a12(addr, ppu_cycle);
     }
+
+    /// Tells the mapper the console's reset button was pressed (see
+    /// [`Mapper::reset`]).
+    pub fn reset(&mut self) {
+        self.mapper.reset();
+    }
 }

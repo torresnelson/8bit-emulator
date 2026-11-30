@@ -302,6 +302,7 @@ impl Nes {
 
     /// Presses the reset button.
     pub fn reset(&mut self) {
+        self.bus.cartridge.reset();
         self.bus.ppu.reset();
         self.bus.apu.reset();
         self.cpu.reset(&mut self.bus);

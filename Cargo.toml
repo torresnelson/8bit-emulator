@@ -4,10 +4,13 @@ members = [
     "crates/chip8-core",
     "crates/chip8-frontend",
     "crates/gb-apu",
+    "crates/gb-core",
     "crates/mos6502",
     "crates/nes-core",
     "crates/nes-frontend",
     "crates/nes-web",
+    "crates/sm83",
+    "crates/spc700",
 ]
 
 [workspace.package]

@@ -1,0 +1,496 @@
+//! The CPU address space ([`GbBus`]): memory map, I/O registers,
+//! interrupts, OAM DMA, CGB HDMA and the double-speed switch.
+//!
+//! | Range         | Device                                            |
+//! |---------------|---------------------------------------------------|
+//! | `$0000-$7FFF` | cartridge ROM, MBC registers on write             |
+//! | `$8000-$9FFF` | VRAM (CGB: bank picked by VBK `$FF4F`)            |
+//! | `$A000-$BFFF` | cartridge RAM / RTC                               |
+//! | `$C000-$CFFF` | WRAM bank 0                                       |
+//! | `$D000-$DFFF` | WRAM bank 1 (CGB: 1-7 picked by SVBK `$FF70`)     |
+//! | `$E000-$FDFF` | echo of `$C000-$DDFF`                             |
+//! | `$FE00-$FE9F` | OAM (reads `$FF` while OAM DMA runs)              |
+//! | `$FEA0-$FEFF` | unusable, reads `$00`                             |
+//! | `$FF00-$FF7F` | I/O registers                                     |
+//! | `$FF80-$FFFE` | HRAM                                              |
+//! | `$FFFF`       | IE                                                |
+//!
+//! Timing: [`GbBus::tick`] advances everything by CPU M-cycles. The
+//! timer, serial port and OAM DMA run at CPU speed; the PPU and the
+//! cartridge clock get 4 dots per M-cycle at normal speed and 2 in CGB
+//! double speed. A CPU adapter should call `tick(1)` once per M-cycle,
+//! before that cycle's memory access (or for an internal cycle), so
+//! timer quirks land on the right cycle.
+//!
+//! Not modeled: OAM DMA bus conflicts (on hardware the CPU can only use
+//! HRAM during DMA; here only OAM is blocked) and the boot ROM (the bus
+//! starts in the post-boot state).
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::apu::ApuRegs;
+use crate::cartridge::{Cartridge, CgbSupport};
+use crate::interrupt;
+use crate::joypad::Joypad;
+use crate::ppu::{OAM_SIZE, Ppu};
+use crate::serial::Serial;
+use crate::timer::Timer;
+use crate::{Error, Model};
+
+/// WRAM size: 8 banks of 4 KiB on CGB (DMG uses the first two).
+pub const WRAM_SIZE: usize = 0x8000;
+pub const HRAM_SIZE: usize = 0x7F;
+/// M-cycles of an OAM DMA transfer (one byte per cycle), not counting
+/// the start-up cycle.
+pub const OAM_DMA_MCYCLES: u32 = 160;
+/// M-cycles the CPU is stalled per 16-byte HDMA block at normal speed
+/// (twice as many in double speed).
+pub const HDMA_BLOCK_MCYCLES: u32 = 8;
+/// About how many M-cycles a CGB speed switch keeps the CPU stopped.
+pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
+
+#[derive(Debug, Clone, Default)]
+struct OamDma {
+    /// Last value written to `$FF46`.
+    reg: u8,
+    source: u16,
+    /// Bytes copied so far.
+    index: u8,
+    active: bool,
+    /// M-cycles before the first byte moves.
+    delay: u8,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Hdma {
+    source: u16,
+    /// Offset into VRAM (`$0000-$1FF0`).
+    dest: u16,
+    /// 16-byte blocks left.
+    remaining: u8,
+    /// HBlank mode transfer in progress.
+    hblank_active: bool,
+}
+
+/// The Game Boy address space and every device on it except the CPU.
+#[derive(Debug, Clone)]
+pub struct GbBus {
+    pub cartridge: Cartridge,
+    pub ppu: Ppu,
+    pub timer: Timer,
+    pub joypad: Joypad,
+    pub serial: Serial,
+    /// Sound register storage (no sound yet).
+    pub apu: ApuRegs,
+    wram: Vec<u8>,
+    hram: [u8; HRAM_SIZE],
+    /// IF bits 0-4.
+    interrupt_flag: u8,
+    interrupt_enable: u8,
+    model: Model,
+    cgb_mode: bool,
+    /// SVBK bits 0-2 as written.
+    wram_bank: u8,
+    key1_prepare: bool,
+    double_speed: bool,
+    dma: OamDma,
+    hdma: Hdma,
+    /// CPU M-cycles the CPU must idle for (HDMA).
+    stall: u32,
+    mcycles: u64,
+}
+
+impl GbBus {
+    /// Builds the bus for `cartridge` with the model its header asks for
+    /// ([`Model::for_cartridge`]).
+    pub fn new(cartridge: Cartridge) -> Self {
+        let model = Model::for_cartridge(&cartridge);
+        Self::with_model(cartridge, model)
+    }
+
+    /// Parses a ROM image and builds the bus.
+    pub fn from_rom(data: &[u8]) -> Result<Self, Error> {
+        Ok(Self::new(Cartridge::from_rom(data)?))
+    }
+
+    /// Builds the bus for a given model. A CGB runs CGB-aware cartridges
+    /// in CGB mode; DMG-only cartridges run in DMG mode with the DMG
+    /// shades (the CGB boot ROM's compatibility palettes are not
+    /// emulated).
+    pub fn with_model(cartridge: Cartridge, model: Model) -> Self {
+        let cgb_mode = model == Model::Cgb && cartridge.header().cgb != CgbSupport::DmgOnly;
+        let counter = if model == Model::Cgb { 0x1EA0 } else { 0xABCC };
+        GbBus {
+            cartridge,
+            ppu: Ppu::new(cgb_mode),
+            timer: Timer::new(counter),
+            joypad: Joypad::new(),
+            serial: Serial::new(model == Model::Cgb),
+            apu: ApuRegs::new(),
+            wram: vec![0; WRAM_SIZE],
+            hram: [0; HRAM_SIZE],
+            interrupt_flag: interrupt::VBLANK,
+            interrupt_enable: 0,
+            model,
+            cgb_mode,
+            wram_bank: 1,
+            key1_prepare: false,
+            double_speed: false,
+            dma: OamDma::default(),
+            hdma: Hdma::default(),
+            stall: 0,
+            mcycles: 0,
+        }
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    /// CGB features active (CGB model and a CGB-aware cartridge).
+    pub fn cgb_mode(&self) -> bool {
+        self.cgb_mode
+    }
+
+    /// CPU M-cycles ticked so far.
+    pub fn mcycles(&self) -> u64 {
+        self.mcycles
+    }
+
+    // ---- Interrupts ----
+
+    /// IF bits 0-4 ([`interrupt`] constants).
+    pub fn interrupt_flag(&self) -> u8 {
+        self.interrupt_flag
+    }
+
+    pub fn set_interrupt_flag(&mut self, value: u8) {
+        self.interrupt_flag = value & interrupt::ALL;
+    }
+
+    /// IE as written (all 8 bits).
+    pub fn interrupt_enable(&self) -> u8 {
+        self.interrupt_enable
+    }
+
+    pub fn set_interrupt_enable(&mut self, value: u8) {
+        self.interrupt_enable = value;
+    }
+
+    /// Sets IF bits.
+    pub fn request_interrupt(&mut self, bits: u8) {
+        self.interrupt_flag |= bits & interrupt::ALL;
+    }
+
+    /// Requested and enabled interrupts (`IE & IF`, bits 0-4). The CPU
+    /// services the lowest set bit first; any bit wakes HALT.
+    pub fn pending_interrupts(&self) -> u8 {
+        self.interrupt_enable & self.interrupt_flag & interrupt::ALL
+    }
+
+    /// Clears IF bits (the CPU does this when it dispatches).
+    pub fn acknowledge_interrupt(&mut self, bits: u8) {
+        self.interrupt_flag &= !bits;
+    }
+
+    // ---- Host side ----
+
+    /// Sets the pressed buttons ([`crate::buttons`] mask) and requests
+    /// the joypad interrupt on a press of a selected line.
+    pub fn set_buttons(&mut self, pressed: u8) {
+        if self.joypad.set_buttons(pressed) {
+            self.request_interrupt(interrupt::JOYPAD);
+        }
+    }
+
+    /// 160x144 frame, `0x00RRGGBB`.
+    pub fn frame_buffer(&self) -> &[u32] {
+        self.ppu.frame_buffer()
+    }
+
+    /// Returns and clears the frame-ready flag.
+    pub fn take_frame_ready(&mut self) -> bool {
+        self.ppu.take_frame_ready()
+    }
+
+    // ---- Speed switch ----
+
+    pub fn double_speed(&self) -> bool {
+        self.double_speed
+    }
+
+    /// KEY1 bit 0: a speed switch is armed.
+    pub fn speed_switch_armed(&self) -> bool {
+        self.key1_prepare
+    }
+
+    /// Called by the CPU's `STOP`. In CGB mode with KEY1 armed, toggles
+    /// the CPU speed, disarms KEY1, resets DIV and returns `true`; the
+    /// CPU then idles about [`SPEED_SWITCH_MCYCLES`] and continues.
+    /// Otherwise returns `false` (a real `STOP`).
+    pub fn speed_switch(&mut self) -> bool {
+        if !self.cgb_mode || !self.key1_prepare {
+            return false;
+        }
+        self.double_speed = !self.double_speed;
+        self.key1_prepare = false;
+        self.timer.reset_counter();
+        true
+    }
+
+    /// Returns and clears the M-cycles the CPU must idle (while ticking
+    /// the bus) because of a general-purpose or HBlank HDMA transfer.
+    pub fn take_stall(&mut self) -> u32 {
+        core::mem::take(&mut self.stall)
+    }
+
+    // ---- Timing ----
+
+    /// Advances all devices by `mcycles` CPU M-cycles.
+    pub fn tick(&mut self, mcycles: u32) {
+        for _ in 0..mcycles {
+            self.tick_mcycle();
+        }
+    }
+
+    fn tick_mcycle(&mut self) {
+        self.mcycles += 1;
+        if self.timer.tick_mcycle() {
+            self.request_interrupt(interrupt::TIMER);
+        }
+        if self.serial.tick_mcycle() {
+            self.request_interrupt(interrupt::SERIAL);
+        }
+        self.step_oam_dma();
+        let dots = if self.double_speed { 2 } else { 4 };
+        self.ppu.tick(dots);
+        let ppu_irq = self.ppu.take_interrupts();
+        self.request_interrupt(ppu_irq);
+        if self.ppu.take_hblank() && self.hdma.hblank_active {
+            self.hdma_block();
+        }
+        self.cartridge.tick(dots);
+    }
+
+    // ---- Memory map ----
+
+    fn wram_index(&self, addr: u16) -> usize {
+        let offset = usize::from(addr & 0x0FFF);
+        if addr & 0x1000 == 0 {
+            offset
+        } else {
+            let bank = if self.cgb_mode {
+                usize::from(self.wram_bank.max(1))
+            } else {
+                1
+            };
+            bank * 0x1000 + offset
+        }
+    }
+
+    /// Reads without side effects (debuggers, DMA sources). The same as
+    /// [`GbBus::read`]: no register here changes on read.
+    pub fn peek(&self, addr: u16) -> u8 {
+        match addr {
+            0x0000..=0x7FFF | 0xA000..=0xBFFF => self.cartridge.read(addr),
+            0x8000..=0x9FFF => self.ppu.read_vram(addr),
+            0xC000..=0xFDFF => self.wram[self.wram_index(addr)],
+            0xFE00..=0xFE9F => {
+                if self.dma.active {
+                    0xFF
+                } else {
+                    self.ppu.read_oam(addr)
+                }
+            }
+            0xFEA0..=0xFEFF => 0x00,
+            0xFF80..=0xFFFE => self.hram[usize::from(addr - 0xFF80)],
+            0xFFFF => self.interrupt_enable,
+            _ => self.read_io(addr),
+        }
+    }
+
+    /// CPU read.
+    pub fn read(&mut self, addr: u16) -> u8 {
+        self.peek(addr)
+    }
+
+    /// CPU write.
+    pub fn write(&mut self, addr: u16, value: u8) {
+        match addr {
+            0x0000..=0x7FFF | 0xA000..=0xBFFF => self.cartridge.write(addr, value),
+            0x8000..=0x9FFF => self.ppu.write_vram(addr, value),
+            0xC000..=0xFDFF => {
+                let i = self.wram_index(addr);
+                self.wram[i] = value;
+            }
+            0xFE00..=0xFE9F => {
+                if !self.dma.active {
+                    self.ppu.write_oam(addr, value);
+                }
+            }
+            0xFEA0..=0xFEFF => {}
+            0xFF80..=0xFFFE => self.hram[usize::from(addr - 0xFF80)] = value,
+            0xFFFF => self.interrupt_enable = value,
+            _ => self.write_io(addr, value),
+        }
+    }
+
+    fn read_io(&self, addr: u16) -> u8 {
+        match addr {
+            0xFF00 => self.joypad.read(),
+            0xFF01 | 0xFF02 => self.serial.read(addr),
+            0xFF04..=0xFF07 => self.timer.read(addr),
+            0xFF0F => 0xE0 | self.interrupt_flag,
+            0xFF10..=0xFF3F => self.apu.read(addr),
+            0xFF46 => self.dma.reg,
+            0xFF40..=0xFF4B | 0xFF4F | 0xFF68..=0xFF6C => self.ppu.read_register(addr),
+            0xFF4D if self.cgb_mode => {
+                0x7E | if self.double_speed { 0x80 } else { 0 } | u8::from(self.key1_prepare)
+            }
+            0xFF55 if self.cgb_mode => self.hdma_status(),
+            0xFF70 if self.cgb_mode => 0xF8 | self.wram_bank,
+            _ => 0xFF,
+        }
+    }
+
+    fn write_io(&mut self, addr: u16, value: u8) {
+        match addr {
+            0xFF00 => {
+                if self.joypad.write(value) {
+                    self.request_interrupt(interrupt::JOYPAD);
+                }
+            }
+            0xFF01 | 0xFF02 => self.serial.write(addr, value),
+            0xFF04..=0xFF07 => self.timer.write(addr, value),
+            0xFF0F => self.set_interrupt_flag(value),
+            0xFF10..=0xFF3F => self.apu.write(addr, value),
+            0xFF46 => self.start_oam_dma(value),
+            0xFF40..=0xFF4B | 0xFF4F | 0xFF68..=0xFF6C => {
+                self.ppu.write_register(addr, value);
+                let irq = self.ppu.take_interrupts();
+                self.request_interrupt(irq);
+            }
+            0xFF4D if self.cgb_mode => self.key1_prepare = value & 0x01 != 0,
+            0xFF51 if self.cgb_mode => {
+                self.hdma.source = (self.hdma.source & 0x00FF) | u16::from(value) << 8;
+            }
+            0xFF52 if self.cgb_mode => {
+                self.hdma.source = (self.hdma.source & 0xFF00) | u16::from(value & 0xF0);
+            }
+            0xFF53 if self.cgb_mode => {
+                self.hdma.dest = (self.hdma.dest & 0x00FF) | u16::from(value & 0x1F) << 8;
+            }
+            0xFF54 if self.cgb_mode => {
+                self.hdma.dest = (self.hdma.dest & 0x1F00) | u16::from(value & 0xF0);
+            }
+            0xFF55 if self.cgb_mode => self.start_hdma(value),
+            0xFF70 if self.cgb_mode => self.wram_bank = value & 0x07,
+            _ => {}
+        }
+    }
+
+    // ---- OAM DMA ----
+
+    fn start_oam_dma(&mut self, value: u8) {
+        let mut source = u16::from(value) << 8;
+        // `$E000-$FFFF` sources read the WRAM echo.
+        if source >= 0xE000 {
+            source -= 0x2000;
+        }
+        self.dma = OamDma {
+            reg: value,
+            source,
+            index: 0,
+            active: true,
+            delay: 1,
+        };
+    }
+
+    /// OAM DMA in progress (OAM reads `$FF` to the CPU).
+    pub fn oam_dma_active(&self) -> bool {
+        self.dma.active
+    }
+
+    fn step_oam_dma(&mut self) {
+        if !self.dma.active {
+            return;
+        }
+        if self.dma.delay > 0 {
+            self.dma.delay -= 1;
+            return;
+        }
+        let i = self.dma.index;
+        let value = self.dma_source_read(self.dma.source + u16::from(i));
+        self.ppu.write_oam(u16::from(i), value);
+        self.dma.index += 1;
+        if usize::from(self.dma.index) == OAM_SIZE {
+            self.dma.active = false;
+        }
+    }
+
+    /// What a DMA unit reads at `addr`: ROM, VRAM, cartridge RAM or WRAM;
+    /// `$FF` elsewhere.
+    fn dma_source_read(&self, addr: u16) -> u8 {
+        match addr {
+            0x0000..=0x7FFF | 0xA000..=0xBFFF => self.cartridge.read(addr),
+            0x8000..=0x9FFF => self.ppu.read_vram(addr),
+            0xC000..=0xDFFF => self.wram[self.wram_index(addr)],
+            _ => 0xFF,
+        }
+    }
+
+    // ---- CGB HDMA ----
+
+    fn hdma_status(&self) -> u8 {
+        if self.hdma.remaining == 0 {
+            0xFF
+        } else {
+            let left = self.hdma.remaining - 1;
+            if self.hdma.hblank_active {
+                left
+            } else {
+                0x80 | left
+            }
+        }
+    }
+
+    fn start_hdma(&mut self, value: u8) {
+        if self.hdma.hblank_active && value & 0x80 == 0 {
+            // Cancel: the remaining length stays readable with bit 7 set.
+            self.hdma.hblank_active = false;
+            return;
+        }
+        self.hdma.remaining = (value & 0x7F) + 1;
+        if value & 0x80 != 0 {
+            self.hdma.hblank_active = true;
+            if !self.ppu.lcd_on() {
+                self.hdma_block();
+            }
+        } else {
+            while self.hdma.remaining > 0 {
+                self.hdma_block();
+            }
+        }
+    }
+
+    /// Copies one 16-byte block and charges its CPU stall.
+    fn hdma_block(&mut self) {
+        for _ in 0..16 {
+            let value = self.dma_source_read(self.hdma.source);
+            self.ppu.write_vram(0x8000 | self.hdma.dest, value);
+            self.hdma.source = self.hdma.source.wrapping_add(1);
+            self.hdma.dest = (self.hdma.dest + 1) & 0x1FFF;
+        }
+        let per_block = if self.double_speed {
+            2 * HDMA_BLOCK_MCYCLES
+        } else {
+            HDMA_BLOCK_MCYCLES
+        };
+        self.stall += per_block;
+        self.hdma.remaining -= 1;
+        if self.hdma.remaining == 0 {
+            self.hdma.hblank_active = false;
+        }
+    }
+}

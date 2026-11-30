@@ -14,11 +14,13 @@ use core::fmt;
 use crate::Error;
 use crate::cartridge::{Header, Mirroring};
 
+mod axrom;
 mod cnrom;
 mod mmc1;
 mod nrom;
 mod uxrom;
 
+pub use axrom::Axrom;
 pub use cnrom::Cnrom;
 pub use mmc1::Mmc1;
 pub use nrom::Nrom;
@@ -26,8 +28,13 @@ pub use uxrom::Uxrom;
 
 /// Mapper numbers this core implements, with board names, for error
 /// messages and frontends.
-pub const SUPPORTED_MAPPERS: &[(u16, &str)] =
-    &[(0, "NROM"), (1, "MMC1"), (2, "UxROM"), (3, "CNROM")];
+pub const SUPPORTED_MAPPERS: &[(u16, &str)] = &[
+    (0, "NROM"),
+    (1, "MMC1"),
+    (2, "UxROM"),
+    (3, "CNROM"),
+    (7, "AxROM"),
+];
 
 /// Builds the board for `header.mapper` after checking that the ROM sizes
 /// in `mem` suit it. This is the single registration point for mappers.
@@ -37,6 +44,7 @@ pub fn create(header: &Header, mem: &CartMemory) -> Result<Box<dyn Mapper>, Erro
         1 => Box::new(Mmc1::new(header, mem)?),
         2 => Box::new(Uxrom::new(header, mem)?),
         3 => Box::new(Cnrom::new(header, mem)?),
+        7 => Box::new(Axrom::new(header, mem)?),
         mapper => return Err(Error::UnsupportedMapper { mapper }),
     })
 }

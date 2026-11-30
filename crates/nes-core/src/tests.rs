@@ -130,7 +130,7 @@ fn rejects_unsupported_mapper() {
     );
     assert_eq!(
         alloc::format!("{}", Error::UnsupportedMapper { mapper: 5 }),
-        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM)"
+        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM)"
     );
 }
 
@@ -1305,4 +1305,96 @@ fn run_frame_takes_one_frame_of_cpu_time() {
     // 89342 dots / 3 = 29780.67 CPU cycles, within one instruction.
     let elapsed = nes.cpu.cycles - start;
     assert!((29778..=29784).contains(&elapsed), "{elapsed}");
+}
+
+// ---- AxROM ----
+
+/// AxROM image with `banks32` 32K banks; 32K bank `n` is filled with
+/// `n + 1`.
+fn axrom_image(banks32: u8) -> Vec<u8> {
+    let mut data = ines(banks32 * 2, 0, 0x70, 0);
+    for (i, byte) in data[HEADER_SIZE..].iter_mut().enumerate() {
+        *byte = 1 + (i / (2 * PRG_UNIT)) as u8;
+    }
+    data
+}
+
+#[test]
+fn axrom_switches_32k_bank_and_wraps() {
+    let mut cart = Cartridge::from_ines(&axrom_image(4)).unwrap();
+    assert_eq!(cart.cpu_read(0x8000), Some(1));
+    assert_eq!(cart.cpu_read(0xFFFF), Some(1));
+    cart.cpu_write(0x8000, 2);
+    assert_eq!(cart.cpu_read(0x8000), Some(3));
+    assert_eq!(cart.cpu_read(0xFFFF), Some(3));
+    // Only bits 0-2 select the bank, wrapping at the ROM size.
+    cart.cpu_write(0xC123, 0x05);
+    assert_eq!(cart.cpu_read(0xA000), Some(2));
+    cart.cpu_write(0x8000, 0xE3);
+    assert_eq!(cart.cpu_read(0x8000), Some(4));
+    assert_eq!(cart.cpu_read(0x6000), None);
+}
+
+#[test]
+fn axrom_toggles_single_screen_mirroring() {
+    let mut cart = Cartridge::from_ines(&axrom_image(2)).unwrap();
+    assert_eq!(cart.mirroring(), Mirroring::SingleScreenLower);
+    cart.cpu_write(0x8000, 0x10);
+    assert_eq!(cart.mirroring(), Mirroring::SingleScreenUpper);
+    cart.cpu_write(0x8000, 0x01);
+    assert_eq!(cart.mirroring(), Mirroring::SingleScreenLower);
+    assert_eq!(cart.cpu_read(0x8000), Some(2));
+}
+
+#[test]
+fn axrom_has_chr_ram_and_rejects_bad_prg_size() {
+    let mut cart = Cartridge::from_ines(&axrom_image(1)).unwrap();
+    cart.chr_write(0x1ABC, 0x5A);
+    assert_eq!(cart.chr_read(0x1ABC), 0x5A);
+    assert_eq!(
+        Cartridge::from_ines(&ines(1, 0, 0x70, 0)).unwrap_err(),
+        Error::UnsupportedPrgSize { size: PRG_UNIT }
+    );
+}
+
+#[test]
+fn axrom_bus_conflicts_only_for_submapper_2() {
+    let mut data = axrom_image(4);
+    data[prg_offset(0)] = 0x01; // ROM byte at $8000
+    // iNES default and submapper 1: no conflict, bank 2 and upper screen.
+    for submapper in [None, Some(1)] {
+        let mut d = data.clone();
+        if let Some(s) = submapper {
+            set_submapper(&mut d, s);
+        }
+        let mut cart = Cartridge::from_ines(&d).unwrap();
+        cart.cpu_write(0x8000, 0x12);
+        assert_eq!(cart.cpu_read(0x8001), Some(3));
+        assert_eq!(cart.mirroring(), Mirroring::SingleScreenUpper);
+    }
+    // Submapper 2 (AOROM): $12 & $01 = 0 => bank 0, lower screen.
+    set_submapper(&mut data, 2);
+    let mut cart = Cartridge::from_ines(&data).unwrap();
+    cart.cpu_write(0x8000, 0x12);
+    assert_eq!(cart.cpu_read(0x8001), Some(1));
+    assert_eq!(cart.mirroring(), Mirroring::SingleScreenLower);
+}
+
+#[test]
+fn axrom_runs_through_nes_bus() {
+    // LDA #$12; STA $8010 (bank 2, upper screen); the program lives in
+    // every bank at the same place, so copy it into bank 0 only and
+    // check the switch from the bus side.
+    let mut data = axrom_image(4);
+    let program = [0xA9, 0x12, 0x8D, 0x10, 0x80];
+    let start = prg_offset(0x100);
+    data[start..start + program.len()].copy_from_slice(&program);
+    let vector = prg_offset(0x7FFC);
+    data[vector..vector + 2].copy_from_slice(&0x8100u16.to_le_bytes());
+    let mut nes = Nes::from_ines(&data).unwrap();
+    assert_eq!(nes.bus.peek(0x9000), 1);
+    nes.step().unwrap();
+    nes.step().unwrap();
+    assert_eq!(nes.bus.read(0x9000), 3);
+    assert_eq!(nes.bus.read(0xFFFF), 3);
 }

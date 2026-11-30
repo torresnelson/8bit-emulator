@@ -42,7 +42,7 @@ workspace; there is no Python code or pytest here.
 | Full suite | `cargo test --workspace` |
 | One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`) |
 | Filter by name | `cargo test -p mos6502 <substring>` |
-| NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom mapper a12` |
+| NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mapper a12` |
 | nestest golden log | `cargo test -p nes-core --test nestest -- --nocapture` |
 | nestest by hand | `cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes [testdata/nestest/nestest.log]` |
 | Ignored suite runners | `cargo test -p <crate> -- --ignored` |

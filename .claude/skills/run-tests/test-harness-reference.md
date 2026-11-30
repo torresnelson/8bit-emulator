@@ -215,11 +215,16 @@ case weekly and when `crates/mos6502` changes.
   a second. `spc_files_in_testdata_render` prints `skipping ...` without
   `testdata/spc/`. The round-trip test leaves a generated
   `target/tmp/square.spc` for trying `spc_play`.
-- `snes-core`: `tests/system.rs` (9 hand-assembled ROM tests: cycle
-  costs, NMI, DMA, STP/reset, APU ports, audio) and
+- `snes-core`: `tests/system.rs` (10 hand-assembled ROM tests: cycle
+  costs, NMI, DMA, STP/reset, APU ports, audio, frame size) and
   `tests/peterlemon.rs` (`cpu_tests`: all 23 krom CPU ROMs PASS in
   about 1 s release; `smoke_all_roms`: 97 ROMs x 120 frames in about
-  25 s release). Both ROM runners print `skipping ...` without data.
+  25 s release; `screenshot_hashes`: 12 eye-checked PPU ROMs, frame
+  size and FNV-1a hash after 120 frames, including 512x224 pseudo
+  hi-res and 512x448 interlace; `controller_latency_follows_pad`).
+  The ROM runners print `skipping ...` without data. A changed hash
+  prints the new value: inspect the `screenshot` example's PNG
+  before updating the golden.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

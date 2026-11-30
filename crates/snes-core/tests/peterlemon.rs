@@ -8,13 +8,17 @@
 //! numbers in the BG1 map at VRAM byte `$F800`, so the runner reads the
 //! verdict straight from VRAM instead of comparing pixels.
 //!
-//! `SNES_FILTER=<substring>` limits both runners to matching paths.
+//! The screenshot tests hash the frame buffer (FNV-1a over the
+//! little-endian pixels, as printed by the `screenshot` example) after a
+//! fixed number of frames, for ROMs whose output was checked by eye.
+//!
+//! `SNES_FILTER=<substring>` limits the runners to matching paths.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use snes_core::{RunState, Snes};
+use snes_core::{RunState, Snes, buttons};
 
 /// BG1 map of the CPU tests: VRAM word address of byte `$F800`.
 const TEXT_MAP: usize = 0xF800 / 2;
@@ -163,4 +167,157 @@ fn smoke_all_roms() {
     }
     eprintln!("smoke: {} ROMs x {frames} frames", roms.len());
     assert!(short.is_empty(), "ROMs that missed VBlank: {short:?}");
+}
+
+/// FNV-1a over the frame, the same hash as the `screenshot` example.
+fn frame_hash(pixels: &[u32]) -> u64 {
+    pixels
+        .iter()
+        .flat_map(|p| p.to_le_bytes())
+        .fold(0xCBF2_9CE4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
+        })
+}
+
+/// A ROM (path under the testdata folder), frames to run from power on
+/// and the expected frame size and hash. To update an entry, run
+/// `cargo run --release -p snes-core --example screenshot -- <rom>
+/// out.png <frames>` and look at `out.png` first.
+struct Golden {
+    rom: &'static str,
+    frames: u32,
+    size: (usize, usize),
+    hash: u64,
+}
+
+const GOLDEN: &[Golden] = &[
+    Golden {
+        rom: "HelloWorld/HelloWorld.sfc",
+        frames: 120,
+        size: (256, 224),
+        hash: 0xe910_bab2_b552_873c,
+    },
+    Golden {
+        rom: "PPU/BGMAP/8x8/4BPP/8x8BGMap4BPP32x328PAL/8x8BGMap4BPP32x328PAL.sfc",
+        frames: 120,
+        size: (256, 224),
+        hash: 0x4b3b_269d_3b75_2927,
+    },
+    Golden {
+        rom: "PPU/Blend/HiColor/HiColor575Myst/HiColor575Myst.sfc",
+        frames: 120,
+        size: (256, 224),
+        hash: 0x96e3_efa3_a3ea_7854,
+    },
+    Golden {
+        rom: "PPU/HDMA/RedSpaceHDMA/RedSpaceHDMA.sfc",
+        frames: 120,
+        size: (256, 224),
+        hash: 0xa284_bd44_a5e9_a325,
+    },
+    Golden {
+        rom: "PPU/Window/WindowHDMA/WindowHDMA.sfc",
+        frames: 120,
+        size: (256, 224),
+        hash: 0xc076_aa9f_6834_4779,
+    },
+    Golden {
+        rom: "PPU/Rings/Rings.sfc",
+        frames: 120,
+        size: (256, 224),
+        hash: 0xae03_868a_749d_be0f,
+    },
+    // Pseudo hi-res (`SETINI` bit 3): 512 wide.
+    Golden {
+        rom: "PPU/HDMA/HiColor64PerTileRowPseudoHiRes/HiColor64PerTileRowPseudoHiRes.sfc",
+        frames: 120,
+        size: (512, 224),
+        hash: 0x8c90_0947_aa77_6615,
+    },
+    Golden {
+        rom: "PPU/HDMA/HiColor64PerTileRowPseudoHiRes/TEST/RGB_24bits_palette_color_test_chart64PerTileRowHiRes.sfc",
+        frames: 120,
+        size: (512, 224),
+        hash: 0xa6f8_2172_fad9_4a3d,
+    },
+    // Mode 5 interlace: 512x448, both fields woven.
+    Golden {
+        rom: "PPU/Interlace/InterlaceFont/InterlaceFont.sfc",
+        frames: 120,
+        size: (512, 448),
+        hash: 0x2817_0854_7acf_816c,
+    },
+    Golden {
+        rom: "PPU/Interlace/InterlaceMystHDMA/InterlaceMystHDMA.sfc",
+        frames: 120,
+        size: (512, 448),
+        hash: 0x96e0_14f3_7c5f_b841,
+    },
+    Golden {
+        rom: "PPU/Interlace/InterlaceSimpsonsHDMA/InterlaceSimpsonsHDMA.sfc",
+        frames: 120,
+        size: (512, 448),
+        hash: 0xb5c3_760a_779a_2fcb,
+    },
+    // OBJ interlace sprite over a mode 5 interlaced map.
+    Golden {
+        rom: "PPU/Interlace/InterlaceRPG/InterlaceRPG.sfc",
+        frames: 120,
+        size: (512, 448),
+        hash: 0xba7d_3f20_8b77_af58,
+    },
+];
+
+#[test]
+fn screenshot_hashes() {
+    let root = testdata();
+    let filter = env::var("SNES_FILTER").unwrap_or_default();
+    let mut failed = Vec::new();
+    let mut ran = 0;
+    for golden in GOLDEN.iter().filter(|g| g.rom.contains(&filter)) {
+        let Ok(data) = fs::read(root.join(golden.rom)) else {
+            eprintln!("skipping {}: not fetched", golden.rom);
+            continue;
+        };
+        let mut snes = Snes::new(&data).expect("load ROM");
+        for _ in 0..golden.frames {
+            snes.run_frame();
+        }
+        ran += 1;
+        let size = (snes.width(), snes.height());
+        let hash = frame_hash(snes.framebuffer());
+        if (size, hash) != (golden.size, golden.hash) {
+            eprintln!(
+                "{}: got {}x{} {hash:016x}, want {}x{} {:016x}",
+                golden.rom, size.0, size.1, golden.size.0, golden.size.1, golden.hash
+            );
+            failed.push(golden.rom);
+        }
+    }
+    eprintln!("screenshots: {ran} of {} ROMs checked", GOLDEN.len());
+    assert!(failed.is_empty(), "frames changed: {failed:?}");
+}
+
+/// `ControllerLatency` shows a white screen while any button is held
+/// and a black one otherwise (so a black screen without input is
+/// right). The pad is read by auto-joypad at VBlank.
+#[test]
+fn controller_latency_follows_pad() {
+    let path = testdata().join("INPUT/ControllerLatency/ControllerLatency.sfc");
+    let Ok(data) = fs::read(path) else {
+        eprintln!("skipping: ControllerLatency not fetched");
+        return;
+    };
+    let mut snes = Snes::new(&data).expect("load ROM");
+    let solid = |snes: &Snes, rgb: u32| snes.framebuffer().iter().all(|&p| p == rgb);
+    for _ in 0..30 {
+        snes.run_frame();
+    }
+    assert!(solid(&snes, 0), "black without input");
+    snes.set_buttons(0, buttons::A);
+    snes.run_frame();
+    assert!(solid(&snes, 0xFF_FFFF), "white on the frame A is pressed");
+    snes.set_buttons(0, 0);
+    snes.run_frame();
+    assert!(solid(&snes, 0), "black again once released");
 }

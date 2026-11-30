@@ -1,0 +1,7 @@
+[package]
+name = "snes-core"
+description = "SNES core without the CPUs and audio: cartridge, memory map, timing, DMA/HDMA, PPU, joypads, no I/O"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

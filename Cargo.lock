@@ -1032,6 +1032,10 @@ name = "snes-apu"
 version = "0.1.0"
 
 [[package]]
+name = "snes-core"
+version = "0.1.0"
+
+[[package]]
 name = "spc700"
 version = "0.1.0"
 dependencies = [

@@ -81,7 +81,7 @@ impl Mmc3 {
     /// header's mirroring until the game writes `$A000`.
     pub fn new(header: &Header, mem: &CartMemory) -> Result<Self, Error> {
         let size = mem.prg_rom.len();
-        if size == 0 || size % PRG_BANK_8K != 0 {
+        if size == 0 || !size.is_multiple_of(PRG_BANK_8K) {
             return Err(Error::UnsupportedPrgSize { size });
         }
         Ok(Mmc3 {

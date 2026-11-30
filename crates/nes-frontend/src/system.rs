@@ -32,14 +32,31 @@ pub mod pad {
     pub const BASIC: u16 = 0x00FF;
 }
 
+/// Logical size of a `width` x `height` picture, which sets the display
+/// aspect and the window size: the SNES doubles its width in hi-res modes
+/// (512 for 256) and its lines when interlaced (448 or 478 for 224 or
+/// 239), so a dimension above the base 256x240 is halved. The frontend
+/// still shows every pixel, squeezed into the logical size.
+pub fn display_size(width: usize, height: usize) -> (usize, usize) {
+    let width = if width > 256 { width / 2 } else { width };
+    let height = if height > 240 { height / 2 } else { height };
+    (width, height)
+}
+
 /// A machine the frontend can run.
 pub trait System {
     /// Short name for the window title, e.g. `nes`.
     fn name(&self) -> &'static str;
     /// Current picture size in pixels: NES 256x240, Game Boy 160x144,
     /// SNES 256x224 (256x239 with overscan; it can change between
-    /// frames).
+    /// frames; 512 wide in hi-res modes and 448 or 478 lines when
+    /// interlaced).
     fn screen_size(&self) -> (usize, usize);
+    /// Size the picture is shown at, see [`display_size`].
+    fn display_size(&self) -> (usize, usize) {
+        let (width, height) = self.screen_size();
+        display_size(width, height)
+    }
     /// Frames per second the machine runs at.
     fn frame_rate(&self) -> f64;
     /// The [`pad`] buttons the machine reads; the others are ignored.
@@ -342,6 +359,21 @@ mod tests {
             assert_eq!(generic, u16::from(nes));
         }
         assert_eq!(pad::X | pad::Y | pad::L | pad::R, 0x0F00);
+    }
+
+    #[test]
+    fn display_size_halves_hires_and_interlace() {
+        // Base pictures are shown as they are.
+        assert_eq!(display_size(256, 240), (256, 240));
+        assert_eq!(display_size(160, 144), (160, 144));
+        assert_eq!(display_size(256, 224), (256, 224));
+        assert_eq!(display_size(256, 239), (256, 239));
+        // SNES hi-res and interlace keep the base aspect.
+        assert_eq!(display_size(512, 224), (256, 224));
+        assert_eq!(display_size(512, 239), (256, 239));
+        assert_eq!(display_size(256, 448), (256, 224));
+        assert_eq!(display_size(512, 448), (256, 224));
+        assert_eq!(display_size(512, 478), (256, 239));
     }
 
     #[test]

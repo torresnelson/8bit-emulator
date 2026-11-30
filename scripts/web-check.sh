@@ -35,7 +35,9 @@ for extra in \
   "$root"/testdata/acid2/cgb-acid2.gbc \
   "$root"/testdata/snes-peterlemon/HelloWorld/HelloWorld.sfc \
   "$root"/testdata/snes-peterlemon/PPU/Mode7/Perspective/Perspective.sfc \
-  "$root"/testdata/snes-peterlemon/SPC700/Twinkle/Twinkle.sfc; do
+  "$root"/testdata/snes-peterlemon/SPC700/Twinkle/Twinkle.sfc \
+  "$root"/testdata/snes-peterlemon/PPU/HDMA/HiColor64PerTileRowPseudoHiRes/HiColor64PerTileRowPseudoHiRes.sfc \
+  "$root"/testdata/snes-peterlemon/PPU/Interlace/InterlaceMoogle/InterlaceMoogle.sfc; do
   if [ -f "$extra" ]; then
     echo "-- $(basename "$extra")"
     nix shell nixpkgs#nodejs -c node "$root/scripts/web-smoke.mjs" \

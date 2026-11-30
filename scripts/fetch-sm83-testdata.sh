@@ -18,8 +18,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-sst_url=https://raw.githubusercontent.com/SingleStepTests/sm83/main/v1
-blargg_url=https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/individual
+# Pinned upstream commits, so CI caches (keyed on this file) stay stable.
+sst_rev=f9c30210245dd691661db39f5ace022c465ecc2f
+blargg_rev=c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15
+sst_url=https://raw.githubusercontent.com/SingleStepTests/sm83/$sst_rev/v1
+blargg_url=https://raw.githubusercontent.com/retrio/gb-test-roms/$blargg_rev/cpu_instrs/individual
 
 # Opcodes without a SingleStepTests file: the eleven unused ones and CB.
 sst_missing=" cb d3 db dd e3 e4 eb ec ed f4 fc fd "

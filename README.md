@@ -132,6 +132,15 @@ Claude agent and skill definitions in `.claude/` are well formed.
 | Repo checks | `scripts/check-repo.sh` |
 | Lint | `cargo fmt --check`, clippy with `-D warnings` |
 | Test | fetches (and caches) nestest and the Klaus Dormann functional test, `cargo test --workspace`, then runs `chip8` (tiny ROM, 3 s) and `nes` (nestest.nes, 5 s) under Xvfb via `scripts/smoke-frontend.sh` |
+| Reference suites | fetches (and caches, keyed on the fetch scripts) the NES, Game Boy, SM83, SPC700 and 65816 suite data, then runs the integration tests of `nes-core`, `gb-core`, `sm83`, `spc700` and `wdc65816` with `REQUIRE_TESTDATA=1`, so missing data fails instead of skipping |
+
+The fetch scripts (`scripts/fetch-*-testdata.sh`) pin their upstream
+commits or releases, so the cached data only changes with the scripts.
+The 65816 suite is fetched with `--cases 1000`: the first 1000 cases of
+each of its 512 files (about 300 MB instead of 2.8 GB), the same cases a
+default local run checks; run all of them locally with `SST_LIMIT=0`.
+The `snes-apu` SPC render test is not part of CI (its `.spc` files are
+game rips and are never downloaded).
 
 `.github/workflows/nix.yml` checks the Nix dev shell (`nix flake check`, the
 toolchain and `chip8-core` tests inside `nix develop`) only when
@@ -214,7 +223,9 @@ curl -fsSL -o testdata/nestest/nestest.log https://www.qmtpro.com/~nes/misc/nest
 wc -l testdata/nestest/nestest.log   # 8991
 ```
 
-Mirror if those hosts are down:
+Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
+pinned mirror below; it also fetches `apu_test` and `mmc3` without
+arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -386,11 +397,7 @@ missing. Tests 1, 2, 3, 5 and 6 (as NES 2.0 submapper 4) pass;
 `4-scanline_timing` needs CPU-cycle-exact PPU sync and is a known failure.
 
 ```sh
-mkdir -p testdata/mmc3_test_2
-for f in 1-clocking 2-details 3-A12_clocking 4-scanline_timing 5-MMC3 6-MMC3_alt; do
-  curl -fsSL -o "testdata/mmc3_test_2/$f.nes" \
-    "https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/mmc3_test_2/rom_singles/$f.nes"
-done
+scripts/fetch-nes-testdata.sh mmc3     # into testdata/mmc3_test_2/
 cargo test -p nes-core --test mmc3_test -- --nocapture
 ```
 
@@ -573,11 +580,13 @@ What the suites changed in `mos6502`:
 The `wdc65816` crate (the SNES CPU core) is checked against Tom Harte's
 [SingleStepTests/65816](https://github.com/SingleStepTests/65816): one
 file per opcode and mode (`v1/<op>.n.json`, `v1/<op>.e.json`), 10000
-cases each (200 for `MVN`/`MVP`), about 3.1 GB. Not committed; fetch it
+cases each (100 for `MVN`/`MVP`), about 2.8 GB. Not committed; fetch it
 into the shared `testdata/` folder:
 
 ```sh
-git clone --depth 1 https://github.com/SingleStepTests/65816 testdata/65816
+scripts/fetch-65816-testdata.sh          # all 512 files, ~2.8 GB, into testdata/65816/v1
+scripts/fetch-65816-testdata.sh --cases 1000   # first 1000 cases per file, ~300 MB
+SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p wdc65816 --test single_step
 cargo test -p wdc65816 --test single_step -- --nocapture
 SST_OPCODE=54,a9.e SST_LIMIT=0 cargo test -p wdc65816 --test single_step -- --nocapture
 ```
@@ -642,9 +651,7 @@ cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.
 gitignored `testdata/spc700/` (shared across worktrees by `scripts/dev`):
 
 ```sh
-mkdir -p testdata/spc700
-curl -L https://codeload.github.com/SingleStepTests/spc700/tar.gz/refs/heads/main \
-  | tar xz -C testdata/spc700 --strip-components=1
+scripts/fetch-spc700-testdata.sh         # pinned commit, into testdata/spc700/v1
 cargo test -p spc700 --test single_step -- --nocapture
 SST_OPCODE=9e,cf cargo test -p spc700 --test single_step -- --nocapture
 ```

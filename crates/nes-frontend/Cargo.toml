@@ -11,5 +11,7 @@ path = "src/main.rs"
 [dependencies]
 nes-core = { path = "../nes-core" }
 minifb = "0.28"
+# Gamepads (evdev through udev on Linux); see README "Dependencies".
+gilrs = "0.11"
 # Audio output (ALSA on Linux, CoreAudio, WASAPI); see README "Dependencies".
 cpal = "0.17"

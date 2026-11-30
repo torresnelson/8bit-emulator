@@ -255,11 +255,12 @@ cargo run --release -p nes-frontend -- roms/some-game.nes
 
 The ROM file extension picks the machine: `.gb` and `.gbc` run the Game
 Boy (`gb-core`; DMG or CGB from the cartridge header, one player), `.sfc`
-and `.smc` are recognized but rejected with "SNES games are not supported
-yet" until that core is wired in (`System` in
-`crates/nes-frontend/src/system.rs`), anything else runs as NES. The
-window follows the picture size (NES 256x240 at 3x, Game Boy 160x144 at
-5x, SNES 256x224 at 3x). The
+and `.smc` the SNES (`snes-core`; two pads with X, Y, L and R; boards
+with a coprocessor are rejected with the core's message), anything else
+the NES (`System` in `crates/nes-frontend/src/system.rs`). The window
+follows the picture size (NES 256x240 at 3x, Game Boy 160x144 at 5x,
+SNES 256x224 at 3x; SNES overscan frames, 239 lines, are stretched to
+the window). The
 console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
 time. `F5` resets the game. Sound plays on the default output
 device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
@@ -271,8 +272,8 @@ prints one warning and runs silently.
 `crates/nes-web` compiles `nes-core` to WebAssembly with a plain C ABI (no
 bindings generator), and `web/` is a landscape handheld-style page around
 it: `LOAD ROM` on top opens a ROM from the device (or drop one on
-the page; `.gb` and `.gbc` run the Game Boy, `.sfc` and `.smc` show a
-"not supported yet" message for now), the d-pad is on the left, B and A on the right, Select and Start
+the page; `.gb` and `.gbc` run the Game Boy, `.sfc` and `.smc` the
+SNES, which also shows X/Y and L/R buttons), the d-pad is on the left, B and A on the right, Select and Start
 at the bottom, around a screen as tall as the viewport allows (portrait
 puts the controls below it). `FULLSCREEN` hides the browser bars where
 the browser supports it. It takes touch, the keyboard (player 1 keys below) and

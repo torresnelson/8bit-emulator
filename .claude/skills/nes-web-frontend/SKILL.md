@@ -37,13 +37,14 @@ modules and the wasm has zero imports. Keep it that way unless asked.
 ## 2. The C ABI
 
 The global instance is a `Box<dyn Machine>` (`WebNes` for the NES,
-`WebGb` for `SYSTEM_GB`/`SYSTEM_GBC`);
+`WebGb` for `SYSTEM_GB`/`SYSTEM_GBC`, `WebSnes` for `SYSTEM_SNES`);
 the `nes_` prefix is historical and serves every machine. Exports (all
 `#[unsafe(no_mangle)] pub extern "C"`): `nes_rom_buffer(len) -> *mut u8`,
 `nes_load_system(system) -> i32` (`SYSTEM_NES` 0, `SYSTEM_GB` 1,
-`SYSTEM_GBC` 2, `SYSTEM_SNES` 3; 0 ok, 1 error or not supported yet, the
-reason in the message), `nes_load()` (= NES), `nes_frame_width()`,
-`nes_frame_height()`, `nes_frame_rate() -> f64`, `nes_button_mask()` (the
+`SYSTEM_GBC` 2, `SYSTEM_SNES` 3; 0 ok, 1 error with the reason in the
+message), `nes_load()` (= NES), `nes_frame_width()`,
+`nes_frame_height()` (the SNES switches between 224 and 239 lines;
+`draw()` re-reads it and resizes the canvas), `nes_frame_rate() -> f64`, `nes_button_mask()` (the
 `pad` bits the machine reads; 0 before a load), `nes_run_frame() -> i32`
 (0 ok, 1 stopped, 2 no game), `nes_frame_ptr() -> *const u32` (width x
 height RGBA words, little-endian R,G,B,A bytes for `ImageData`),
@@ -55,8 +56,9 @@ error text).
 
 Adding a machine: implement `Machine` for a wrapper over the core (RGBA
 picture, `frame_size`, `frame_rate`, `buttons`), return it from
-`load_machine` for its id instead of "not supported yet", and unit test it
-natively like `nes_machine_reports_its_shape`. `main.js` already maps the
+`load_machine` for a new id (and the extension in `main.js`
+`SYSTEMS`), and unit test it natively like
+`snes_machine_reports_its_shape`. `main.js` already maps the
 extension to the id, sizes the canvas and the `--ar-w`/`--ar-h` aspect
 from the core, and shows X/Y (`.has-xy`) and L/R (`.has-lr`) only when
 `nes_button_mask()` has them.

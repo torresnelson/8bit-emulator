@@ -26,14 +26,22 @@ out=$(realpath -m "${2:-$root/target/web-check}")
 echo '== wasm smoke (node)'
 nix shell nixpkgs#nodejs -c node "$root/scripts/web-smoke.mjs" \
   "$root/target/web/nes.wasm" "$rom" 300
-# Game Boy test ROMs from the shared testdata, when fetched
-# (scripts/fetch-gb-testdata.sh acid2); the browser check uses them too.
-for gb in "$root"/testdata/acid2/dmg-acid2.gb "$root"/testdata/acid2/cgb-acid2.gbc; do
-  if [ -f "$gb" ]; then
+# Game Boy and SNES test ROMs from the shared testdata, when fetched
+# (scripts/fetch-gb-testdata.sh acid2, scripts/fetch-snes-testdata.sh);
+# the browser check uses them too. The SNES runs report its wasm ms per
+# frame, which must stay well under 16.6 ms.
+for extra in \
+  "$root"/testdata/acid2/dmg-acid2.gb \
+  "$root"/testdata/acid2/cgb-acid2.gbc \
+  "$root"/testdata/snes-peterlemon/HelloWorld/HelloWorld.sfc \
+  "$root"/testdata/snes-peterlemon/PPU/Mode7/Perspective/Perspective.sfc \
+  "$root"/testdata/snes-peterlemon/SPC700/Twinkle/Twinkle.sfc; do
+  if [ -f "$extra" ]; then
+    echo "-- $(basename "$extra")"
     nix shell nixpkgs#nodejs -c node "$root/scripts/web-smoke.mjs" \
-      "$root/target/web/nes.wasm" "$gb" 120
+      "$root/target/web/nes.wasm" "$extra" 300
   else
-    echo "skipping $gb (not fetched)"
+    echo "skipping $extra (not fetched)"
   fi
 done
 

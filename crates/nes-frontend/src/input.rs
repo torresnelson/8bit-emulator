@@ -16,8 +16,15 @@ use crate::system::pad;
 /// Stick travel (0.0 to 1.0) above which a direction counts as pressed.
 pub const DEADZONE: f32 = 0.5;
 
-/// Config file name below `$XDG_CONFIG_HOME/8bit-emulator/`.
+/// Config file name below `$XDG_CONFIG_HOME/<CONFIG_DIR>/`.
 pub const CONFIG_FILE: &str = "nes-input.conf";
+
+/// Config directory below `$XDG_CONFIG_HOME`.
+pub const CONFIG_DIR: &str = "retrobox";
+
+/// Config directory used before the repo was renamed to retrobox; read
+/// when the file in [`CONFIG_DIR`] does not exist.
+pub const LEGACY_CONFIG_DIR: &str = "8bit-emulator";
 
 /// Number of [`pad`] buttons.
 pub const BUTTON_COUNT: usize = 12;
@@ -305,40 +312,46 @@ impl Controls {
     }
 }
 
-/// `$XDG_CONFIG_HOME/8bit-emulator/nes-input.conf`, falling back to
-/// `$HOME/.config/...`.
-pub fn default_config_path(xdg: Option<String>, home: Option<String>) -> Option<PathBuf> {
+/// Candidate config files in lookup order:
+/// `$XDG_CONFIG_HOME/retrobox/nes-input.conf`, then the same file in the
+/// legacy `8bit-emulator` directory. `$XDG_CONFIG_HOME` falls back to
+/// `$HOME/.config`.
+pub fn default_config_paths(xdg: Option<String>, home: Option<String>) -> Vec<PathBuf> {
     let base = match xdg.filter(|s| !s.is_empty()) {
         Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(home.filter(|s| !s.is_empty())?).join(".config"),
+        None => match home.filter(|s| !s.is_empty()) {
+            Some(home) => PathBuf::from(home).join(".config"),
+            None => return Vec::new(),
+        },
     };
-    Some(base.join("8bit-emulator").join(CONFIG_FILE))
+    [CONFIG_DIR, LEGACY_CONFIG_DIR]
+        .iter()
+        .map(|dir| base.join(dir).join(CONFIG_FILE))
+        .collect()
 }
 
 /// Loads the effective controls: `explicit` (an error if unreadable),
-/// else the default config file when it exists, else the defaults.
+/// else the first default config file that exists, else the defaults.
 pub fn load_controls(explicit: Option<&str>) -> Result<Controls, String> {
-    let (path, required) = match explicit {
-        Some(p) => (Some(PathBuf::from(p)), true),
+    let (paths, required) = match explicit {
+        Some(p) => (vec![PathBuf::from(p)], true),
         None => (
-            default_config_path(
+            default_config_paths(
                 std::env::var("XDG_CONFIG_HOME").ok(),
                 std::env::var("HOME").ok(),
             ),
             false,
         ),
     };
-    let Some(path) = path else {
-        return Ok(Controls::default());
-    };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if !required && e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Controls::default());
-        }
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
-    Controls::from_config(&text).map_err(|e| format!("{}: {e}", path.display()))
+    for path in paths {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if !required && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        return Controls::from_config(&text).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    Ok(Controls::default())
 }
 
 /// Direction bits for one stick or hat; y is positive up (gilrs).
@@ -662,19 +675,19 @@ mod tests {
     #[test]
     fn config_path_resolution() {
         let some = |s: &str| Some(s.to_string());
+        let paths = |base: &str| {
+            vec![
+                PathBuf::from(format!("{base}/retrobox/nes-input.conf")),
+                PathBuf::from(format!("{base}/8bit-emulator/nes-input.conf")),
+            ]
+        };
+        assert_eq!(default_config_paths(some("/x"), some("/h")), paths("/x"));
+        assert_eq!(default_config_paths(None, some("/h")), paths("/h/.config"));
         assert_eq!(
-            default_config_path(some("/x"), some("/h")),
-            Some(PathBuf::from("/x/8bit-emulator/nes-input.conf"))
+            default_config_paths(some(""), some("/h")),
+            paths("/h/.config")
         );
-        assert_eq!(
-            default_config_path(None, some("/h")),
-            Some(PathBuf::from("/h/.config/8bit-emulator/nes-input.conf"))
-        );
-        assert_eq!(
-            default_config_path(some(""), some("/h")),
-            Some(PathBuf::from("/h/.config/8bit-emulator/nes-input.conf"))
-        );
-        assert_eq!(default_config_path(None, None), None);
+        assert!(default_config_paths(None, None).is_empty());
     }
 
     #[test]

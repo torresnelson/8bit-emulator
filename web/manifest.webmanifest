@@ -1,7 +1,7 @@
 {
-  "name": "8bit-emulator",
-  "short_name": "8bit-emu",
-  "description": "8-bit console emulator in the browser: load a .nes ROM from your device and play with touch, keyboard or a gamepad.",
+  "name": "retrobox",
+  "short_name": "retrobox",
+  "description": "Retro console emulator in the browser: load a ROM from your device and play with touch, keyboard or a gamepad.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

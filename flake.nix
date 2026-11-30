@@ -1,5 +1,5 @@
 {
-  description = "8-bit emulator in Rust (CHIP-8 first, 6502 next)";
+  description = "retrobox: retro console emulator in Rust (NES, Game Boy, Game Boy Color, SNES)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

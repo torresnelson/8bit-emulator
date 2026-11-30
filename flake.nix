@@ -1,0 +1,48 @@
+{
+  description = "8-bit emulator in Rust (CHIP-8 first, 6502 next)";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in
+    {
+      devShells = forAllSystems (
+        pkgs:
+        let
+          # Libraries minifb loads or links at runtime for X11 and Wayland.
+          runtimeLibs = with pkgs; [
+            libx11
+            libxcursor
+            libxrandr
+            libxi
+            libxkbcommon
+            wayland
+          ];
+        in
+        {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              cargo
+              rustc
+              clippy
+              rustfmt
+              rust-analyzer
+              pkg-config
+            ];
+            buildInputs = runtimeLibs;
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
+            RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+          };
+        }
+      );
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
+    };
+}

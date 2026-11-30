@@ -8,6 +8,7 @@ use crate::mbc::NINTENDO_LOGO;
 mod bus;
 mod cartridge;
 mod devices;
+mod ppu;
 
 /// Builds a ROM image of `rom_code` size (32 KiB << code) with cartridge
 /// type `cart_type` and RAM size code `ram_code`. Every byte of 16 KiB

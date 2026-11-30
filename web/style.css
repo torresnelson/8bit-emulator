@@ -32,27 +32,33 @@
     calc((var(--inner-h) - var(--strip-top) - var(--strip-bot)) * 16 / 15),
     calc(var(--inner-w) - var(--frame) - var(--frame-l) - 2 * var(--side-min)));
   --canvas-h: calc(var(--canvas-w) * 15 / 16);
-  /* Palette of the classic grey handheld. */
-  --plastic: #bfbcb3;        /* shell: warm light grey plastic */
-  --plastic-hi: #d3d0c8;     /* lit top-left of the shell */
-  --plastic-dark: #a29e94;   /* shell edges, recesses, d-pad well */
-  --plastic-shadow: #7b776f; /* deep shadow, grooves, speaker slots */
-  --bezel: #5d6273;          /* screen bezel: dark slate blue-grey */
-  --bezel-dark: #464a59;
+  /* Palette: the off-white plastic of the first web version (soft
+     gradient, light inset highlight) with the classic handheld's
+     slate bezel, magenta buttons and navy print. */
+  --plastic: #cfcdc6;        /* shell: off-white plastic */
+  --plastic-hi: #dedcd5;     /* lit top-left of the shell */
+  --plastic-light: #ecebe6;  /* inset highlight on lit edges */
+  --plastic-dark: #b3b0a7;   /* shell edges, recesses, button wells */
+  --plastic-shadow: #8f8c83; /* deep shadow, grooves, speaker slots */
+  --bezel: #5a5c6e;          /* screen bezel: dark slate blue-grey */
+  --bezel-dark: #44465a;
   --line-a: #8c2858;         /* bezel line pair: maroon over navy */
   --line-b: #343a8a;
-  --ink: #262c78;            /* printed labels: navy */
-  --ab: #a1235e;             /* A and B: deep magenta */
-  --ab-hi: #c9508a;
-  --ab-dark: #6a1440;
-  --dpad: #232327;           /* near-black d-pad */
-  --dpad-hi: #4a4a52;
-  --pill: #8d8b92;           /* Select and Start rubber */
-  --pill-dark: #646269;
+  --ink: #2d2f86;            /* printed labels: navy */
+  --ab: #9c2459;             /* A and B: deep magenta */
+  --ab-hi: #c4467c;
+  --ab-dark: #6e1640;
+  --dpad: #2a2a2e;           /* near-black d-pad */
+  --dpad-hi: #4a4a50;
+  --pill: #8c8a93;           /* Select, Start and FULLSCREEN rubber */
+  --pill-hi: #a6a4ad;
+  --pill-dark: #6c6a72;
+  --slot: #3c3d47;           /* cartridge slot tab */
+  --slot-dark: #23242c;
   --screen-off: #8b9a5b;
   --led-on: #ff3b30;
   --led-off: #4a1c22;
-  --page: #262933;           /* page around the shell, theme-color */
+  --page: #2b2d3a;           /* page around the shell, theme-color */
   color-scheme: light dark;
 }
 
@@ -90,7 +96,7 @@ html, body {
 
 body {
   height: calc(var(--vh) * 100);
-  background: radial-gradient(circle at 50% 30%, #363a47, var(--page));
+  background: radial-gradient(circle at 50% 30%, #3b3e52, var(--page));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -111,16 +117,14 @@ body {
   padding:
     calc(var(--pad) + var(--sat)) calc(var(--pad) + var(--sar))
     calc(var(--pad) + var(--sab)) calc(var(--pad) + var(--sal));
-  /* Matte plastic: lit from the top left, darker toward the corner. */
-  background:
-    radial-gradient(ellipse at 20% 10%, rgb(255 255 255 / 0.22), transparent 55%),
-    linear-gradient(165deg, var(--plastic-hi), var(--plastic) 35%, var(--plastic) 70%, var(--plastic-dark));
+  /* Off-white plastic: a soft gradient lit from the top left, a light
+     inset highlight there and a darker lip along the bottom right. */
+  background: linear-gradient(170deg, var(--plastic-hi), var(--plastic) 40%, var(--plastic-dark));
   border-radius: calc(var(--u) * 2.5) calc(var(--u) * 2.5) calc(var(--u) * 13) calc(var(--u) * 2.5);
   box-shadow:
-    inset calc(var(--u) * -0.6) calc(var(--u) * -0.8) 0 var(--plastic-dark),
-    inset calc(var(--u) * -0.9) calc(var(--u) * -1.2) calc(var(--u) * 0.8) rgb(0 0 0 / 0.18),
-    inset calc(var(--u) * 0.3) calc(var(--u) * 0.3) 0 rgb(255 255 255 / 0.55),
-    0 calc(var(--u) * 0.6) calc(var(--u) * 2) rgb(0 0 0 / 0.45);
+    inset calc(var(--u) * -0.6) calc(var(--u) * -0.8) 0 var(--plastic-shadow),
+    inset calc(var(--u) * 0.4) calc(var(--u) * 0.4) 0 var(--plastic-light),
+    0 calc(var(--u) * 1) calc(var(--u) * 3) rgb(0 0 0 / 0.55);
   display: grid;
   column-gap: var(--pad);
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -141,8 +145,8 @@ body {
   height: calc(var(--u) * 2.4);
   background: repeating-linear-gradient(
     to bottom,
-    var(--plastic-shadow) 0 1px,
-    rgb(255 255 255 / 0.5) 1px 2px,
+    var(--plastic-dark) 0 1px,
+    var(--plastic-light) 1px 2px,
     transparent 2px max(calc(var(--u) * 0.9), 4px));
   pointer-events: none;
 }
@@ -162,54 +166,98 @@ body {
   }
 }
 
-/* Top: the cartridge slot doubles as the ROM picker; fullscreen beside. */
+/* Top: the cartridge slot doubles as the ROM picker, a dark tab that
+   hangs from the top edge with ridges like a cartridge end; FULLSCREEN
+   beside it is a small rubber pill in a recessed slot. Both buttons
+   are thumb-sized targets; the visible part is drawn inside them. */
 .cart-slot, .fs-btn {
   position: relative;
   justify-self: center;
   width: min(100%, max(calc(var(--u) * 26), 120px));
   height: var(--ctl-h);
-  margin-top: calc(var(--pad) * -1);
   border: 0;
   padding: 0;
   cursor: pointer;
   font: inherit;
-  background: linear-gradient(var(--bezel), var(--bezel-dark));
-  border-radius: 0 0 calc(var(--u) * 1.2) calc(var(--u) * 1.2);
-  box-shadow:
-    inset 0 calc(var(--u) * -0.4) 0 rgb(0 0 0 / 0.45),
-    0 calc(var(--u) * 0.3) 0 var(--plastic-shadow);
   display: flex;
   align-items: center;
   justify-content: center;
   -webkit-tap-highlight-color: transparent;
 }
 
-.cart-slot { grid-area: load; }
-
-.fs-btn {
-  grid-area: full;
-  width: min(100%, max(calc(var(--u) * 20), 100px));
-  background: linear-gradient(var(--pill), var(--pill-dark));
+.cart-slot {
+  grid-area: load;
+  margin-top: calc(var(--pad) * -1);
+  background:
+    repeating-linear-gradient(90deg,
+      transparent 0 calc(var(--u) * 1.6),
+      rgb(255 255 255 / 0.05) calc(var(--u) * 1.6) calc(var(--u) * 1.9)) 0 0 / 100% 35% no-repeat,
+    linear-gradient(var(--slot), var(--slot-dark));
+  border-radius: 0 0 calc(var(--u) * 1.2) calc(var(--u) * 1.2);
+  box-shadow:
+    inset 0 calc(var(--u) * -0.4) 0 #000,
+    inset 0 calc(var(--u) * 0.6) calc(var(--u) * 0.6) rgb(0 0 0 / 0.45),
+    0 calc(var(--u) * 0.3) 0 var(--plastic-shadow),
+    0 calc(var(--u) * 0.5) 0 var(--plastic-light);
+  transition: transform 60ms, box-shadow 60ms;
 }
 
 .cart-slot input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 
-.cart-label, .fs-btn span {
-  color: #ecebe6;
+.cart-label {
+  color: #e6e3d8;
   font-weight: bold;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.25em;
   font-size: clamp(10px, calc(var(--u) * 2.4), 15px);
   pointer-events: none;
 }
 
-.fs-btn span { letter-spacing: 0.12em; font-size: clamp(9px, calc(var(--u) * 2), 13px); }
-
 .cart-slot:hover .cart-label,
-.cart-slot:focus-within .cart-label,
-.fs-btn:hover span { color: #fff; text-shadow: 0 0 calc(var(--u) * 0.8) #9fd0ff; }
+.cart-slot:focus-within .cart-label { color: #fff; text-shadow: 0 0 calc(var(--u) * 0.8) #9fd0ff; }
 
-.cart-slot:active, .fs-btn:active {
-  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.4) rgb(0 0 0 / 0.5);
+.cart-slot:active {
+  transform: translateY(calc(var(--u) * 0.3));
+  box-shadow:
+    inset 0 calc(var(--u) * -0.15) 0 #000,
+    inset 0 calc(var(--u) * 0.8) calc(var(--u) * 0.8) rgb(0 0 0 / 0.6),
+    0 0 0 var(--plastic-shadow);
+}
+
+.fs-btn {
+  grid-area: full;
+  width: min(100%, max(calc(var(--u) * 20), 100px));
+  background: none;
+}
+
+/* The recessed slot and the rubber pill with its label printed on it. */
+.fs-btn span {
+  position: relative;
+  padding: calc(var(--ctl-h) * 0.13) calc(var(--ctl-h) * 0.45);
+  border-radius: var(--ctl-h);
+  color: #ecebe6;
+  font-weight: bold;
+  letter-spacing: 0.12em;
+  font-size: clamp(8px, calc(var(--u) * 1.7), 12px);
+  background: linear-gradient(var(--pill-hi), var(--pill) 45%, var(--pill-dark));
+  box-shadow:
+    0 calc(var(--u) * 0.35) 0 #4d4b52,
+    0 0 0 calc(var(--u) * 0.5) var(--plastic-dark),
+    0 calc(var(--u) * -0.25) 0 calc(var(--u) * 0.5) var(--plastic-shadow),
+    0 calc(var(--u) * 0.2) 0 calc(var(--u) * 0.55) var(--plastic-light);
+  text-shadow: 0 -1px 0 rgb(0 0 0 / 0.3);
+  pointer-events: none;
+}
+
+.fs-btn:hover span { color: #fff; }
+
+.fs-btn:active span {
+  transform: translateY(calc(var(--u) * 0.3));
+  background: linear-gradient(var(--pill-dark), var(--pill));
+  /* The slot stays put: its rings shift back by the press distance. */
+  box-shadow:
+    0 calc(var(--u) * -0.3) 0 calc(var(--u) * 0.5) var(--plastic-dark),
+    0 calc(var(--u) * -0.55) 0 calc(var(--u) * 0.5) var(--plastic-shadow),
+    0 calc(var(--u) * -0.1) 0 calc(var(--u) * 0.55) var(--plastic-light);
 }
 
 /* Middle: screen bezel, sized around the canvas. Small corners except
@@ -366,22 +414,28 @@ body {
 }
 
 .dpad::before {
-  /* Recessed circular well around the cross. */
+  /* Recessed circular well: shadowed at the top left, a light lip at
+     the bottom right where the plastic catches the light. */
   content: "";
   position: absolute;
-  inset: -7%;
+  inset: -8%;
   border-radius: 50%;
-  background: radial-gradient(circle, var(--plastic-dark) 52%, rgb(162 158 148 / 0.5) 64%, transparent 72%);
-  box-shadow: inset 0 calc(var(--u) * 0.4) calc(var(--u) * 0.8) rgb(0 0 0 / 0.12);
+  background: radial-gradient(circle at 50% 45%, var(--plastic-dark) 55%, var(--plastic) 72%);
+  box-shadow:
+    inset calc(var(--u) * 0.4) calc(var(--u) * 0.6) calc(var(--u) * 0.9) rgb(0 0 0 / 0.22),
+    calc(var(--u) * 0.15) calc(var(--u) * 0.25) 0 var(--plastic-light);
 }
 
+/* The raised cross: each arm is a near-black block with a lit top
+   edge, a darker bottom lip and a drop shadow into the well. */
 .dpad-arm, .dpad-hub {
   position: absolute;
-  background: linear-gradient(160deg, #303036, var(--dpad) 60%);
+  background: linear-gradient(160deg, #38383f, var(--dpad) 55%, #1d1d21);
   box-shadow:
-    inset 0 calc(var(--u) * -0.4) 0 #000,
+    inset 0 calc(var(--u) * -0.45) 0 #0b0b0d,
     inset 0 calc(var(--u) * 0.2) 0 var(--dpad-hi),
-    0 calc(var(--u) * 0.5) calc(var(--u) * 0.6) rgb(0 0 0 / 0.35);
+    0 calc(var(--u) * 0.6) calc(var(--u) * 0.6) rgb(0 0 0 / 0.4);
+  transition: transform 50ms, box-shadow 50ms;
 }
 
 .dpad-arm { width: 34%; height: 34%; border-radius: 9%; }
@@ -389,13 +443,25 @@ body {
 .dpad-arm.down { left: 33%; bottom: 0; }
 .dpad-arm.left { left: 0; top: 33%; }
 .dpad-arm.right { right: 0; top: 33%; }
-.dpad-hub { left: 32%; top: 32%; width: 36%; height: 36%; box-shadow: none; background: var(--dpad); }
+.dpad-hub {
+  left: 32%;
+  top: 32%;
+  width: 36%;
+  height: 36%;
+  background: var(--dpad);
+  box-shadow: none;
+}
+
+/* Concave center dimple: dark at the top left, lit at the bottom right. */
 .dpad-hub::after {
   content: "";
   position: absolute;
-  inset: 30%;
+  inset: 26%;
   border-radius: 50%;
-  background: radial-gradient(circle, #161619, #2e2e34);
+  background: radial-gradient(circle at 42% 40%, #1c1c20, var(--dpad) 60%, #34343a);
+  box-shadow:
+    inset calc(var(--u) * 0.15) calc(var(--u) * 0.2) calc(var(--u) * 0.3) rgb(0 0 0 / 0.5),
+    calc(var(--u) * 0.06) calc(var(--u) * 0.08) 0 rgb(255 255 255 / 0.06);
 }
 
 /* Small embossed arrows on the arms. */
@@ -406,19 +472,24 @@ body {
   top: 50%;
   border: solid transparent;
   border-width: 0 calc(var(--u) * 0.9) calc(var(--u) * 1.1);
-  border-bottom-color: #3c3c43;
+  border-bottom-color: #3e3e45;
   transform: translate(-50%, -60%);
 }
 .dpad-arm.down::after { transform: translate(-50%, -40%) rotate(180deg); }
 .dpad-arm.left::after { transform: translate(-60%, -50%) rotate(-90deg); }
 .dpad-arm.right::after { transform: translate(-40%, -50%) rotate(90deg); }
 
+/* A pressed arm sinks toward the well: it drops a little, loses its
+   drop shadow and its lit edge turns into an inner shadow. */
 .dpad-arm.pressed {
-  background: #3a3a41;
-  box-shadow: inset 0 calc(var(--u) * 0.4) calc(var(--u) * 0.3) #000;
+  transform: translateY(calc(var(--u) * 0.35)) scale(0.97);
+  background: linear-gradient(160deg, #1b1b1f, #26262a);
+  box-shadow:
+    inset 0 calc(var(--u) * 0.35) calc(var(--u) * 0.35) #000,
+    0 calc(var(--u) * 0.1) calc(var(--u) * 0.2) rgb(0 0 0 / 0.3);
 }
 
-/* Right: A and B, slanted like a thumb arc. */
+/* Right: A and B, slanted like a thumb arc, in a recessed pill well. */
 .ab {
   --ab-size: min(31cqw, 32cqh, 96px);
   display: flex;
@@ -426,8 +497,10 @@ body {
   transform: rotate(-25deg);
   padding: calc(var(--ab-size) * 0.12);
   border-radius: var(--ab-size);
-  background: linear-gradient(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.12));
-  box-shadow: inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.5) rgb(0 0 0 / 0.18);
+  background: linear-gradient(var(--plastic-dark), #bfbcb4);
+  box-shadow:
+    inset 0 calc(var(--u) * 0.4) calc(var(--u) * 0.6) var(--plastic-shadow),
+    0 calc(var(--u) * 0.25) 0 var(--plastic-light);
 }
 
 /* Browsers without container query units (before 2023). */
@@ -445,15 +518,21 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Convex magenta buttons: a soft highlight at the top left, a darker
+   rim and a solid bottom edge that disappears when pressed. */
 .btn.round {
   position: relative;
   width: var(--ab-size);
   height: var(--ab-size);
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, var(--ab-hi), var(--ab) 55%, var(--ab-dark));
+  background:
+    radial-gradient(circle at 32% 26%, rgb(255 255 255 / 0.35), transparent 22%),
+    radial-gradient(circle at 38% 32%, var(--ab-hi), var(--ab) 52%, var(--ab-dark));
   box-shadow:
+    inset 0 calc(var(--u) * -0.3) calc(var(--u) * 0.4) rgb(0 0 0 / 0.25),
     0 calc(var(--u) * 0.6) 0 var(--ab-dark),
-    0 calc(var(--u) * 0.9) calc(var(--u) * 0.6) rgb(0 0 0 / 0.35);
+    0 calc(var(--u) * 0.9) calc(var(--u) * 0.7) rgb(0 0 0 / 0.35);
+  transition: transform 50ms, box-shadow 50ms;
 }
 
 .btn.round span {
@@ -469,14 +548,27 @@ body {
 
 .btn.round.pressed, .btn.round:active {
   transform: translateY(calc(var(--u) * 0.5));
-  background: radial-gradient(circle at 35% 30%, var(--ab), var(--ab-dark));
-  box-shadow: 0 calc(var(--u) * 0.1) 0 var(--ab-dark);
+  background:
+    radial-gradient(circle at 32% 26%, rgb(255 255 255 / 0.15), transparent 22%),
+    radial-gradient(circle at 38% 32%, var(--ab), var(--ab-dark));
+  box-shadow:
+    inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.5) rgb(0 0 0 / 0.35),
+    0 calc(var(--u) * 0.1) 0 var(--ab-dark);
+}
+
+/* The label moves back up so only the button sinks. */
+.btn.round.pressed span, .btn.round:active span {
+  margin-bottom: calc(var(--u) * 0.5);
 }
 
 /* Bottom: Select and Start beside the screen. The button is a thumb
    sized transparent target; its label holds the slanted rubber pill
-   (::before) with the navy wording printed under it. */
+   (::before) in its recessed slot (::after) with the navy wording
+   printed under it. */
 .btn.pill {
+  --pill-w: calc(var(--ctl-h) * 1.25);
+  --pill-h: calc(var(--ctl-h) * 0.34);
+  --slot-pad: calc(var(--ctl-h) * 0.09);
   width: min(100%, max(calc(var(--u) * 16), 76px));
   height: calc(var(--ctl-h) * 1.4);
   background: none;
@@ -489,34 +581,53 @@ body {
 .btn.pill.start { grid-area: start; justify-self: start; }
 
 .btn.pill span {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: calc(var(--ctl-h) * 0.1);
+  gap: calc(var(--ctl-h) * 0.16);
   transform: rotate(-25deg);
   color: var(--ink);
   font-style: italic;
   font-weight: bold;
   letter-spacing: 0.1em;
+  text-transform: uppercase;
   font-size: clamp(8px, calc(var(--u) * 1.8), 12px);
   pointer-events: none;
 }
 
 .btn.pill span::before {
   content: "";
-  width: calc(var(--ctl-h) * 1.25);
-  height: calc(var(--ctl-h) * 0.36);
+  width: var(--pill-w);
+  height: var(--pill-h);
   border-radius: var(--ctl-h);
-  background: linear-gradient(#a3a1a8, var(--pill) 45%, var(--pill-dark));
+  background: linear-gradient(var(--pill-hi), var(--pill) 45%, var(--pill-dark));
   box-shadow:
-    0 calc(var(--u) * 0.35) 0 #4d4b52,
-    0 0 0 calc(var(--u) * 0.35) rgb(123 119 111 / 0.35);
+    inset 0 1px 0 rgb(255 255 255 / 0.25),
+    0 calc(var(--u) * 0.35) 0 #4d4b52;
+  transition: transform 50ms, box-shadow 50ms;
+}
+
+.btn.pill span::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: calc(var(--slot-pad) * -1);
+  left: 50%;
+  width: calc(var(--pill-w) + 2 * var(--slot-pad));
+  height: calc(var(--pill-h) + 2 * var(--slot-pad) + var(--u) * 0.3);
+  transform: translateX(-50%);
+  border-radius: var(--ctl-h);
+  background: var(--plastic-dark);
+  box-shadow:
+    inset 0 calc(var(--u) * 0.3) calc(var(--u) * 0.4) var(--plastic-shadow),
+    0 calc(var(--u) * 0.2) 0 var(--plastic-light);
 }
 
 .btn.pill.pressed span::before, .btn.pill:active span::before {
   transform: translateY(calc(var(--u) * 0.3));
   background: linear-gradient(var(--pill-dark), var(--pill));
-  box-shadow: 0 0 0 calc(var(--u) * 0.35) rgb(123 119 111 / 0.35);
+  box-shadow: inset 0 calc(var(--u) * 0.2) calc(var(--u) * 0.3) rgb(0 0 0 / 0.35);
 }
 
 /* Diagonal speaker slots in the big rounded corner. */
@@ -535,10 +646,10 @@ body {
   width: calc(var(--u) * 0.9);
   height: calc(var(--u) * 6);
   border-radius: calc(var(--u) * 0.45);
-  background: linear-gradient(90deg, #4f4c46, var(--plastic-shadow));
+  background: linear-gradient(90deg, #6f6c64, var(--plastic-shadow));
   box-shadow:
-    inset calc(var(--u) * 0.2) calc(var(--u) * 0.3) calc(var(--u) * 0.3) rgb(0 0 0 / 0.55),
-    calc(var(--u) * 0.15) calc(var(--u) * 0.15) 0 rgb(255 255 255 / 0.45);
+    inset calc(var(--u) * 0.2) calc(var(--u) * 0.3) calc(var(--u) * 0.3) rgb(0 0 0 / 0.5),
+    calc(var(--u) * 0.15) calc(var(--u) * 0.15) 0 var(--plastic-light);
 }
 
 @media (orientation: portrait) {

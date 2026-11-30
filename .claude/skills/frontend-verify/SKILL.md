@@ -49,6 +49,8 @@ fails on the first problem:
    (SMB3 is about 2.2 ms, 7x real time), audio samples (about 799 per
    frame at 48 kHz) and the last frame's color count and hash.
 3. `scripts/web-browser-check.py` with Playwright Chromium from nixpkgs:
+   first the install metadata (manifest fields, every icon served at its
+   stated PNG size, apple-touch-icon), then
    desktop 1280x720, phone landscape 915x412, 844x390 and 740x360
    (touch emulation) and portrait 390x844; ROM via `#rom-input`,
    keyboard Start, on-screen A registers `.pressed`, every control is

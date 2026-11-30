@@ -281,7 +281,11 @@ async function toggleFullscreen() {
     // No orientation lock on this browser or device.
   }
 }
-if (requestFullscreen && (document.fullscreenEnabled ?? document.webkitFullscreenEnabled)) {
+// Installed to the home screen (see manifest.webmanifest) the app already
+// runs without browser bars, so the button is not needed there.
+const installed = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches
+  || navigator.standalone === true;
+if (!installed && requestFullscreen && (document.fullscreenEnabled ?? document.webkitFullscreenEnabled)) {
   fullscreenButton.hidden = false;
   fullscreenButton.addEventListener('click', toggleFullscreen);
   for (const type of ['fullscreenchange', 'webkitfullscreenchange']) {

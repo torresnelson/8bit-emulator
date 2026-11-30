@@ -27,6 +27,7 @@ core, `nes-web`, `web/` or the build script redeploys it.
 | `web/style.css` | the shell fills the viewport (`dvh`/`dvw`, safe-area insets); `--canvas-w`/`--canvas-h` size the screen first (about 89% of a landscape viewport's height), the side columns take the rest and size the d-pad and A/B with container query units; portrait stacks the controls below |
 | `web/main.js` | loads `nes.wasm`, input, rAF loop, drawing, audio posting |
 | `web/audio-worklet.js` | ring buffer player, drops oldest beyond ~120 ms |
+| `web/manifest.webmanifest`, `web/icon*.png`, `web/icon.svg`, `web/apple-touch-icon.png` | home screen install (fullscreen, landscape); the PNGs are rendered from `icon.svg` with `nix shell nixpkgs#librsvg -c rsvg-convert -w <n> -h <n> web/icon.svg -o <png>` (512, 192, 180); keep the art inside the central 80% for the maskable icon. `web/` stays flat: `build-web.sh` copies `web/*` without subfolders |
 | `scripts/build-web.sh [out]` | release + LTO wasm build, copies `web/*` and `nes.wasm` to `target/web` |
 | `.github/workflows/pages.yml` | builds on PRs touching the web paths, deploys `master` |
 

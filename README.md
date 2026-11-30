@@ -549,6 +549,28 @@ variables: `SST65816_DIR` (data folder, default `testdata/65816/v1`),
 (cases per file, default 1000, `0` for all). Interrupts, `WAI` wake-up
 and `STP` are not in the suite; unit tests cover them.
 
+## SM83 CPU
+
+`crates/sm83` is the Sharp SM83 core of the Game Boy and Game Boy Color
+(`no_std`, no dependencies): all 245 base and 256 `CB` opcodes with
+M-cycle timing (one `Bus::tick` per M-cycle, then the access), `EI`
+delay, `HALT` and the HALT bug, `STOP` with a CGB speed-switch hook,
+interrupt dispatch through `Bus::pending_interrupts` and post-boot
+register states (`Cpu::post_boot_dmg`, `post_boot_cgb`,
+`post_boot_cgb_dmg_mode`). The crate docs describe the bus contract.
+
+```sh
+scripts/fetch-sm83-testdata.sh            # SingleStepTests sm83 (~160 MB) + cpu_instrs
+cargo test -p sm83 --test single_step -- --nocapture
+SST_OPCODE=3e,cb11 cargo test -p sm83 --test single_step -- --nocapture
+cargo test -p sm83 --test cpu_instrs -- --nocapture
+```
+
+| Suite | Source | Runner | Result |
+|-------|--------|--------|--------|
+| SingleStepTests `sm83/v1` | [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) | `crates/sm83/tests/single_step.rs` | 498,000 / 498,000 cases (registers, RAM, M-cycles, per-cycle bus accesses); `STOP` and `HALT` skipped (the suite models them as 1-byte no-ops) |
+| Blargg `cpu_instrs` | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) `cpu_instrs/individual/` | `crates/sm83/tests/cpu_instrs.rs` | 11 / 11 ROMs print `Passed` (minimal bus: flat RAM, timer, serial capture, `LY = 144`) |
+
 ## Dependencies
 
 `chip8-core`, `mos6502` and `wdc65816` have no dependencies; `nes-core` depends only on

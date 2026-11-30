@@ -2,7 +2,9 @@
 
     python3 scripts/web-browser-check.py <site-dir> <rom.nes> <out-dir>
 
-Serves <site-dir> on 127.0.0.1, then for each viewport in VIEWPORTS
+Serves <site-dir> on 127.0.0.1 and first checks the home screen install
+metadata (manifest fields, every icon served at its stated PNG size, the
+apple-touch-icon). Then for each viewport in VIEWPORTS
 (desktop, phone landscape and portrait): loads the ROM through the LOAD ROM
 file input, presses Start on the keyboard, saves a screenshot to
 <out-dir>/<viewport>.png and checks that the on-screen A button registers
@@ -16,13 +18,14 @@ browsers from nixpkgs.
 
 import functools
 import http.server
+import json
 import shutil
 import sys
 import tempfile
 import threading
 from pathlib import Path
-
 from typing import NamedTuple
+from urllib.parse import urljoin
 
 from playwright.sync_api import FloatRect, Page, sync_playwright
 
@@ -102,6 +105,52 @@ def check_layout(page: Page, view: Viewport) -> tuple[float, list[str]]:
     return ratio, problems
 
 
+def png_size(data: bytes) -> tuple[int, int] | None:
+    '''Width and height from a PNG header, or None if it is not a PNG.'''
+    if data[:8] != b'\x89PNG\r\n\x1a\n' or data[12:16] != b'IHDR':
+        return None
+    return int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+
+
+def check_manifest(page: Page, url: str) -> list[str]:
+    '''Checks the home screen install metadata the page links to.'''
+    problems: list[str] = []
+    page.goto(url)
+    href = page.locator('link[rel=manifest]').get_attribute('href')
+    if not href:
+        return ['no <link rel=manifest>']
+    manifest_url = urljoin(url, href)
+    response = page.request.get(manifest_url)
+    if not response.ok:
+        return [f'manifest {manifest_url}: HTTP {response.status}']
+    manifest = json.loads(response.text())
+    for key in ('name', 'short_name', 'start_url', 'display', 'icons'):
+        if not manifest.get(key):
+            problems.append(f'manifest has no {key}')
+    icons = manifest.get('icons', [])
+    png_sizes = {i['sizes'] for i in icons if i.get('type') == 'image/png'}
+    for size in ('192x192', '512x512'):
+        if size not in png_sizes:
+            problems.append(f'manifest has no {size} PNG icon')
+    if not any('maskable' in i.get('purpose', '') for i in icons):
+        problems.append('manifest has no maskable icon')
+    apple = page.locator('link[rel=apple-touch-icon]').get_attribute('href')
+    checks = [(i['src'], i.get('sizes', 'any')) for i in icons]
+    checks.append((apple or 'missing-apple-touch-icon', '180x180'))
+    for src, sizes in checks:
+        icon = page.request.get(urljoin(manifest_url, src))
+        if not icon.ok:
+            problems.append(f'icon {src}: HTTP {icon.status}')
+            continue
+        if src.endswith('.png'):
+            size = png_size(icon.body())
+            if size is None or f'{size[0]}x{size[1]}' != sizes:
+                problems.append(f'icon {src}: size {size}, manifest says {sizes}')
+    names = ', '.join(sorted({src for src, _ in checks}))
+    print(f'manifest: display {manifest.get("display")}, icons {names}')
+    return problems
+
+
 def check_viewport(page: Page, view: Viewport, url: str, rom: Path, shot: Path) -> list[str]:
     problems: list[str] = []
     page.on('pageerror', lambda e: problems.append(f'page error: {e}'))
@@ -142,6 +191,9 @@ def main(argv: list[str]) -> int:
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(args=['--autoplay-policy=no-user-gesture-required'])
+                page = browser.new_page()
+                problems += [f'manifest: {m}' for m in check_manifest(page, url)]
+                page.close()
                 for name, view in VIEWPORTS.items():
                     page = browser.new_page(
                         viewport={'width': view.width, 'height': view.height},

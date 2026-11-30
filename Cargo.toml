@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/chip8-core", "crates/chip8-frontend"]
+members = [
+    "crates/chip8-core",
+    "crates/chip8-frontend",
+    "crates/mos6502",
+    "crates/nes-core",
+]
 
 [workspace.package]
 version = "0.1.0"

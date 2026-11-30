@@ -314,6 +314,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mos6502"
+version = "0.1.0"
+
+[[package]]
+name = "nes-core"
+version = "0.1.0"
+dependencies = [
+ "mos6502",
+]
+
+[[package]]
 name = "nix"
 version = "0.24.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

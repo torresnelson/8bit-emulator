@@ -38,6 +38,19 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Fetch nestest data
+        # Third-party test data is not committed; without it the nestest
+        # integration test skips. Try the original hosts, then a mirror.
+        run: |
+          mirror=https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other
+          fetch() {
+            curl -fsSL --retry 3 --retry-delay 2 -o "testdata/nestest/$1" "$2" ||
+              curl -fsSL --retry 3 --retry-delay 2 -o "testdata/nestest/$1" "$mirror/$1"
+          }
+          mkdir -p testdata/nestest
+          fetch nestest.nes https://www.nickmass.com/images/nestest.nes
+          fetch nestest.log https://www.qmtpro.com/~nes/misc/nestest.log
+          test "$(wc -l < testdata/nestest/nestest.log)" -eq 8991
       - name: Test
         run: cargo test --workspace --locked
       - name: Build release

@@ -3,9 +3,13 @@
 A multi-system 8-bit emulator written in Rust. The plan is to grow it one
 machine at a time, each with its own well-tested core:
 
-1. **CHIP-8** (this milestone): the interpreter core and a windowed frontend.
-2. **MOS 6502** next, validated with Klaus Dormann's functional tests and
-   Tom Harte's SingleStepTests, as the base for a full console later.
+1. **CHIP-8** (done): the interpreter core and a windowed frontend.
+2. **NES CPU** (in progress): an NMOS 6502 core (`mos6502`) and the CPU side
+   of the NES (`nes-core`: iNES loader, mapper 0, memory map) that runs
+   `nestest.nes` in automation mode and matches its golden log on every
+   line. No PPU, APU or frontend yet.
+3. Next: Klaus Dormann's functional tests and Tom Harte's SingleStepTests
+   for the 6502, then the PPU.
 
 ## Layout
 
@@ -19,12 +23,31 @@ crates/
     src/rng.rs             xorshift32 PRNG for CXNN
     src/tests.rs           per-opcode unit tests
   chip8-frontend/          `chip8` binary: window, keyboard, timing (minifb)
+  mos6502/                 NMOS 6502 CPU: no_std, no dependencies
+    src/lib.rs             registers, Bus trait, addressing, execution
+    src/opcodes.rs         opcode decoder (mnemonic, mode, base cycles)
+    src/tests.rs           per-instruction-group unit tests
+  nes-core/                NES: no_std + alloc, depends on mos6502
+    src/lib.rs             Nes, CPU memory map (NesBus), errors
+    src/cartridge.rs       iNES / NES 2.0 header, NROM cartridge
+    tests/nestest.rs       nestest golden-log runner
+    examples/nestest.rs    run any .nes in nestest automation mode
 roms/                      your test ROMs (gitignored, not committed)
+testdata/                  third-party suite data (gitignored)
 ```
 
-The core exposes `Chip8::step()` (one instruction), `Chip8::tick_timers()`
+The CHIP-8 core exposes `Chip8::step()` (one instruction), `Chip8::tick_timers()`
 (call at 60 Hz), `Chip8::set_key()`, and `Chip8::display()`, so it can
 be driven by any frontend or test harness.
+
+`mos6502::Cpu::step(&mut bus)` runs one instruction against any type that
+implements `mos6502::Bus` and returns the cycles taken. It implements the 151
+official opcodes and the unofficial ones nestest uses (`LAX`, `SAX`, `DCP`,
+`ISB`, `SLO`, `RLA`, `SRE`, `RRA`, unofficial `NOP`s, `SBC $EB`); other
+unofficial opcodes return `Error::IllegalOpcode` instead of panicking.
+`Config::RP2A03` disables decimal mode, as on the NES. `nes_core::Nes` wires
+the CPU to 2K of mirrored RAM, stubbed PPU/APU registers (open bus reads,
+ignored writes) and an NROM cartridge.
 
 ## Development environment
 
@@ -64,7 +87,7 @@ Claude agent and skill definitions in `.claude/` are well formed.
 | Job | What it checks |
 |-----|----------------|
 | Repo checks | `scripts/check-repo.sh` |
-| Rust | `cargo fmt --check`, clippy with `-D warnings`, tests, release build |
+| Rust | `cargo fmt --check`, clippy with `-D warnings`, fetches nestest data, tests, release build |
 | Frontend smoke test | runs the release `chip8` binary on a tiny ROM for 3 s under Xvfb |
 | Nix dev shell | `nix flake check` and the test suite inside `nix develop` |
 
@@ -123,9 +146,56 @@ mkdir -p roms
 ./target/release/chip8 roms/5-quirks.ch8   # choose "CHIP-8" in the menu
 ```
 
+## NES CPU: nestest
+
+[nestest.nes](https://www.nesdev.org/wiki/Emulator_tests) by kevtris checks
+every official and most unofficial 6502 opcodes. In "automation mode"
+(execution starts at `$C000`, no PPU needed) it is compared line by line
+against Nintendulator's golden log. Neither file is committed; fetch them
+into the gitignored `testdata/` folder:
+
+```sh
+mkdir -p testdata/nestest
+curl -fsSL -o testdata/nestest/nestest.nes https://www.nickmass.com/images/nestest.nes
+curl -fsSL -o testdata/nestest/nestest.log https://www.qmtpro.com/~nes/misc/nestest.log
+wc -l testdata/nestest/nestest.log   # 8991
+```
+
+Mirror if those hosts are down:
+`https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
+(same file names).
+
+Run the golden-log test (it prints a skip message and passes when the files
+are missing):
+
+```sh
+cargo test -p nes-core --test nestest -- --nocapture
+```
+
+It compares PC, A, X, Y, P, SP and the cycle counter on all 8991 lines (the
+PPU column and the disassembly are ignored) and checks that the result codes
+at `$02` and `$03` are `00`.
+
+To try it by hand:
+
+```sh
+# Trace (nestest-style lines) and result codes:
+cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes
+# Diff summary against the golden log:
+cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes testdata/nestest/nestest.log
+```
+
+Any `.nes` file is accepted: the example prints its header (format, mapper,
+PRG/CHR sizes, mirroring) and reports a clear error for mappers other than 0.
+
+Limitations: cycles are counted per instruction, not per bus access; most
+dummy reads are not performed; interrupt polling has no one-instruction
+delay after `CLI`/`SEI`/`PLP`; there is no PPU, APU, controller or DMA yet.
+
 ## Dependencies
 
-`chip8-core` has no dependencies. The frontend uses only
+`chip8-core` and `mos6502` have no dependencies; `nes-core` depends only on
+`mos6502`. The frontend uses only
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a
 64x32 monochrome display needs. It is much lighter than a `winit` + `pixels`

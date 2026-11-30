@@ -1,0 +1,7 @@
+[package]
+name = "mos6502"
+description = "NMOS 6502 CPU core (with 2A03 no-BCD option): no I/O, no dependencies"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

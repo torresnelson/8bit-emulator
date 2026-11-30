@@ -432,9 +432,12 @@ APU limitations:
 
 Limitations:
 
-- The CPU is instruction-stepped, so CPU/PPU interactions are resolved to an
-  instruction, not a cycle. Register reads see the PPU as of the end of the
-  previous instruction. Tests of exact vblank/NMI timing fail
+- The CPU is instruction-stepped. PPU register accesses catch the PPU up
+  to the start of their bus cycle (so a `BIT $2002` vblank poll can win
+  the race against the NMI, which Baseball Stars 2 needs), but NMIs and
+  IRQs are only polled between instructions and the read-vs-set races
+  inside a CPU cycle are not modeled. Tests of exact vblank/NMI timing
+  failed before this per-access catch-up and were not re-checked
   (`vbl_nmi_timing` 2, 3 and 5-7, blargg's `vbl_clear_time`), and
   mid-scanline `PPUMASK` effects can be a few pixels off (`scanline.nes`).
 - Sprite evaluation happens at once on dot 257 instead of over dots 65-256,

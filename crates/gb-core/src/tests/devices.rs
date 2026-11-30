@@ -1,4 +1,4 @@
-//! Timer, joypad, serial and sound register storage.
+//! Timer, joypad and serial.
 
 use alloc::vec::Vec;
 
@@ -175,37 +175,4 @@ fn serial_cgb_fast_clock() {
         cycles += 1;
     }
     assert_eq!(cycles, 8 * 16 / 4);
-}
-
-// ---- Sound registers ----
-
-#[test]
-fn apu_registers_read_back_with_masks() {
-    let mut a = ApuRegs::new();
-    a.write(0xFF11, 0x00);
-    assert_eq!(a.read(0xFF11), 0x3F, "length bits write-only");
-    a.write(0xFF13, 0x12);
-    assert_eq!(a.read(0xFF13), 0xFF);
-    a.write(0xFF24, 0x55);
-    assert_eq!(a.read(0xFF24), 0x55);
-    a.write(0xFF30, 0x9C);
-    assert_eq!(a.read(0xFF30), 0x9C);
-    assert_eq!(a.read(0xFF27), 0xFF);
-    assert_eq!(a.read(0xFF26), 0xF0);
-}
-
-#[test]
-fn apu_power_off_clears_and_locks_registers() {
-    let mut a = ApuRegs::new();
-    a.write(0xFF24, 0x55);
-    a.write(0xFF26, 0x00);
-    assert_eq!(a.read(0xFF26), 0x70);
-    assert_eq!(a.read(0xFF24), 0x00);
-    a.write(0xFF24, 0x33);
-    assert_eq!(a.read(0xFF24), 0x00, "ignored while off");
-    a.write(0xFF31, 0x11);
-    assert_eq!(a.read(0xFF31), 0x11, "wave RAM still writable");
-    a.write(0xFF26, 0x80);
-    a.write(0xFF24, 0x33);
-    assert_eq!(a.read(0xFF24), 0x33);
 }

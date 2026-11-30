@@ -29,7 +29,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::apu::ApuRegs;
+use gb_apu::Apu;
+
+use crate::apu;
 use crate::cartridge::{Cartridge, CgbSupport};
 use crate::interrupt;
 use crate::joypad::Joypad;
@@ -84,8 +86,8 @@ pub struct GbBus {
     pub timer: Timer,
     pub joypad: Joypad,
     pub serial: Serial,
-    /// Sound register storage (no sound yet).
-    pub apu: ApuRegs,
+    /// Sound ([`crate::apu`]).
+    pub apu: Apu,
     wram: Vec<u8>,
     hram: [u8; HRAM_SIZE],
     /// IF bits 0-4.
@@ -130,7 +132,7 @@ impl GbBus {
             timer: Timer::new(counter),
             joypad: Joypad::new(),
             serial: Serial::new(model == Model::Cgb),
-            apu: ApuRegs::new(),
+            apu: apu::post_boot(model),
             wram: vec![0; WRAM_SIZE],
             hram: [0; HRAM_SIZE],
             interrupt_flag: interrupt::VBLANK,
@@ -238,7 +240,9 @@ impl GbBus {
         }
         self.double_speed = !self.double_speed;
         self.key1_prepare = false;
+        let before = self.div_apu_bit();
         self.timer.reset_counter();
+        self.div_apu_edge(before);
         true
     }
 
@@ -259,21 +263,38 @@ impl GbBus {
 
     fn tick_mcycle(&mut self) {
         self.mcycles += 1;
+        let before = self.div_apu_bit();
         if self.timer.tick_mcycle() {
             self.request_interrupt(interrupt::TIMER);
         }
+        self.div_apu_edge(before);
         if self.serial.tick_mcycle() {
             self.request_interrupt(interrupt::SERIAL);
         }
         self.step_oam_dma();
         let dots = if self.double_speed { 2 } else { 4 };
         self.ppu.tick(dots);
+        self.apu.tick(dots);
         let ppu_irq = self.ppu.take_interrupts();
         self.request_interrupt(ppu_irq);
         if self.ppu.take_hblank() && self.hdma.hblank_active {
             self.hdma_block();
         }
         self.cartridge.tick(dots);
+    }
+
+    /// The DIV bit whose falling edge clocks the APU frame sequencer:
+    /// DIV bit 4 (counter bit 12), bit 5 in double speed.
+    fn div_apu_bit(&self) -> bool {
+        let bit = if self.double_speed { 13 } else { 12 };
+        self.timer.counter() & (1 << bit) != 0
+    }
+
+    /// Sends the APU a DIV event if the DIV-APU bit fell since `before`.
+    fn div_apu_edge(&mut self, before: bool) {
+        if before && !self.div_apu_bit() {
+            self.apu.div_event();
+        }
     }
 
     // ---- Memory map ----
@@ -345,7 +366,7 @@ impl GbBus {
             0xFF01 | 0xFF02 => self.serial.read(addr),
             0xFF04..=0xFF07 => self.timer.read(addr),
             0xFF0F => 0xE0 | self.interrupt_flag,
-            0xFF10..=0xFF3F => self.apu.read(addr),
+            0xFF10..=0xFF3F | 0xFF76 | 0xFF77 => self.apu.read(addr),
             0xFF46 => self.dma.reg,
             0xFF40..=0xFF4B | 0xFF4F | 0xFF68..=0xFF6C => self.ppu.read_register(addr),
             0xFF4D if self.cgb_mode => {
@@ -365,7 +386,11 @@ impl GbBus {
                 }
             }
             0xFF01 | 0xFF02 => self.serial.write(addr, value),
-            0xFF04..=0xFF07 => self.timer.write(addr, value),
+            0xFF04..=0xFF07 => {
+                let before = self.div_apu_bit();
+                self.timer.write(addr, value);
+                self.div_apu_edge(before);
+            }
             0xFF0F => self.set_interrupt_flag(value),
             0xFF10..=0xFF3F => self.apu.write(addr, value),
             0xFF46 => self.start_oam_dma(value),

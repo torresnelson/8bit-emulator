@@ -37,7 +37,69 @@ fn post_boot_state_and_constants() {
     assert_eq!(gb.framebuffer().len(), 160 * 144);
     assert!((gb.frame_rate() - 59.7275).abs() < 1e-4);
     assert!((FRAME_RATE - 59.7275).abs() < 1e-4);
-    assert!(gb.audio().is_empty());
+}
+
+#[test]
+fn audio_comes_out_at_the_sample_rate() {
+    let mut gb = dmg(&SPIN);
+    gb.set_audio_sample_rate(48_000.0);
+    gb.run_frame().unwrap();
+    let mut out = Vec::new();
+    gb.take_audio(&mut out);
+    out.clear();
+    gb.run_frame().unwrap();
+    gb.take_audio(&mut out);
+    // 48000 / 59.7275 = 803.6 samples per frame.
+    assert!((802..=805).contains(&out.len()), "{}", out.len());
+    let mut stereo = Vec::new();
+    gb.run_frame().unwrap();
+    gb.take_stereo_audio(&mut stereo);
+    assert!((1604..=1610).contains(&stereo.len()), "{}", stereo.len());
+}
+
+#[test]
+fn post_boot_sound_registers() {
+    let gb = dmg(&SPIN);
+    assert_eq!(gb.bus.peek(0xFF24), 0x77);
+    assert_eq!(gb.bus.peek(0xFF25), 0xF3);
+    assert_eq!(gb.bus.peek(0xFF26), 0xF0);
+    assert_eq!(gb.bus.peek(0xFF11), 0xBF);
+    assert_eq!(gb.bus.peek(0xFF76), 0xFF, "no PCM12 on DMG");
+    let gbc = GameBoy::new(&rom(0x00, 0, 0x80, &SPIN)).unwrap();
+    assert_eq!(gbc.bus.peek(0xFF76), 0x00, "PCM12 on CGB");
+}
+
+/// The frame sequencer runs off DIV: a length-2 square note stops
+/// within two length clocks (256 Hz, 16384 T-cycles apart), in both
+/// speeds. (Length 1 would depend on the frame sequencer phase: the
+/// extra clock on enabling length can zero it and the trigger then
+/// reloads 63.)
+#[test]
+fn div_clocks_the_apu_length_counter() {
+    for double in [false, true] {
+        // LD A,1; LDH ($4D),A; STOP; JR -2
+        let program = if double {
+            vec![0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00, 0x18, 0xFE]
+        } else {
+            SPIN.to_vec()
+        };
+        let mut gb = GameBoy::new(&rom(0x00, 0, 0x80, &program)).unwrap();
+        gb.run_frame().unwrap();
+        assert_eq!(gb.bus.double_speed(), double);
+        let bus = &mut gb.bus;
+        bus.write(0xFF17, 0xF0);
+        bus.write(0xFF16, 0x3E);
+        bus.write(0xFF19, 0xC0);
+        assert!(bus.apu.channel_active(2));
+        let per_mcycle = if double { 2 } else { 4 };
+        let mut t = 0;
+        while bus.apu.channel_active(2) && t <= 2 * 16384 {
+            bus.tick(1);
+            t += per_mcycle;
+        }
+        assert!(!bus.apu.channel_active(2), "double speed {double}");
+        assert!(t > 0);
+    }
 }
 
 #[test]
@@ -170,7 +232,7 @@ fn battery_ram_survives_reset() {
 #[test]
 fn smoke_all_test_roms() {
     let mut roms = Vec::new();
-    for dir in ["gb-blargg", "cpu_instrs", "mooneye", "acid2"] {
+    for dir in ["gb-blargg", "cpu_instrs", "mooneye", "acid2", "gb-sound"] {
         roms.extend(common::roms_in(&common::testdata(dir)));
     }
     if roms.is_empty() {

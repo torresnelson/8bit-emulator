@@ -6,7 +6,9 @@ workspace; there is no Python code or pytest here.
 ## Environment
 
 - Preferred: `nix develop` from the repo root provides cargo, rustc,
-  clippy, rustfmt, pkg-config and the X11/Wayland runtime libraries.
+  clippy, rustfmt, pkg-config, the X11/Wayland runtime libraries and
+  `alsa-lib` (needed to build `nes-frontend`, which uses `cpal`; without
+  Nix install `libasound2-dev` and `pkg-config`).
   Flakes only see git-tracked files, so `flake.nix` must be committed.
 - Fallback when `cargo` is not on `PATH`: prefix every command with
 
@@ -27,6 +29,9 @@ workspace; there is no Python code or pytest here.
   `README.md` ("NES CPU: nestest"); CI fetches them before the Test step.
   `crates/nes-core/tests/render.rs` also uses `nestest.nes` (headless PPU
   rendering from the reset vector).
+- `testdata/apu_test/*.nes` (blargg's `apu_test` single ROMs, fetched by
+  `scripts/fetch-apu-testdata.sh`) feed `crates/nes-core/tests/apu_test.rs`.
+  CI does not fetch them, so the runner skips there.
 - 6502 suites (README "6502 test suites"), fetched by
   `scripts/fetch-6502-testdata.sh`: `testdata/klaus/` (Klaus Dormann
   functional test and the assembled decimal test, `decimal` target needs
@@ -53,10 +58,13 @@ workspace; there is no Python code or pytest here.
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
+| APU test data | `scripts/fetch-apu-testdata.sh` |
+| blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
+| APU unit tests | `cargo test -p nes-core apu::` |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
-| NES frontend smoke (Xvfb) | `nix develop --command nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY xvfb-run -a timeout 5 cargo run --release -p nes-frontend -- testdata/nestest/nestest.nes` (expect exit 124) |
+| NES frontend smoke (Xvfb) | `nix develop --command nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY xvfb-run -a timeout 5 cargo run --release -p nes-frontend -- testdata/nestest/nestest.nes` (expect exit 124; add `--mute` to skip audio) |
 
 A change is verified only when the format check, lint and full suite all
 pass. Also run `bash scripts/check-repo.sh` when touching `.claude/` or any
@@ -76,12 +84,14 @@ case weekly and when `crates/mos6502` changes.
 | `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest), then the full suite |
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
+| `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
+| `scripts/fetch-apu-testdata.sh` | `bash scripts/fetch-apu-testdata.sh`, then `cargo test -p nes-core --test apu_test -- --nocapture` |
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
-| `flake.nix` | `nix-instantiate --parse flake.nix > /dev/null` |
+| `flake.nix` | `nix-instantiate --parse flake.nix > /dev/null`, `nix flake check --no-build`, then any `scripts/dev` command (re-evaluates the shell) |
 
 ## Known Outcomes
 
@@ -95,9 +105,13 @@ case weekly and when `crates/mos6502` changes.
   per file: about 7 s per variant on 4 cores; `SST_LIMIT=0`: 2,440,000
   cases per variant, about 5 s each on 12 cores). The `JAM` opcodes are
   skipped by design. Without data each prints `skipping ...` and passes.
-- `nes-core`: 75 unit tests (including the UxROM/CNROM mapper tests and
-  the A12/IRQ wiring checks with a probe mapper) plus 2 integration tests in `tests/nestest.rs`
-  and 1 in `tests/render.rs`, all passing. With the data present,
+- `nes-core`: 127 unit tests (including the mapper tests, the A12/IRQ
+  wiring checks with a probe mapper and 34 APU tests in
+  `src/apu/tests.rs`) plus 2 integration tests in
+  `tests/nestest.rs`, 1 in `tests/render.rs` and 1 in
+  `tests/apu_test.rs`, all passing. With the data present,
+  `blargg_apu_test` passes all 8 `apu_test` ROMs (about 0.5 s in debug);
+  without it, it prints `skipping apu_test: ...`. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles
   and the PPU scanline/dot column) and ends with `$02 = $03 = $00` (about
   0.02 s); without it, it prints `skipping nestest: ...` and passes.
@@ -105,9 +119,12 @@ case weekly and when `crates/mos6502` changes.
   2 s in debug) and compares two recorded frame hashes; without the ROM it
   prints `skipping render test: ...`. Run with `--nocapture` to tell the
   cases apart.
-- `nes-frontend`: 2 unit tests (key mapping, 3x scaling). The Xvfb smoke
-  run exits 124 (still running after the timeout) when the window opens
-  and frames run; exit 1 with a message means a load or window error.
+- `nes-frontend`: 6 unit tests (key mapping, 3x scaling, argument
+  parsing, audio rate control, underrun fade, latency). The Xvfb smoke run
+  exits 124 (still running after the timeout) when the window opens and
+  frames run; exit 1 with a message means a load or window error. Without
+  an audio device it prints one `warning: no audio output (...)` line
+  (plus any ALSA library messages) and still exits 124.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

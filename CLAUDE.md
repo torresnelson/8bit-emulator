@@ -52,3 +52,20 @@ the full suite.
   Keep README edits to your own section to avoid merge conflicts.
 - The `emu-rust` agent and the repo skills in `.claude/skills/` hold the
   domain guidance (CPU cores, test ROMs, trace debugging, new systems).
+
+## ai.skillz
+
+General workflow skills (commit-msg, commit-plan, git-mgmt, gish,
+code-review, pr-msg, run-tests, ...) come from the `ai.skillz` submodule
+at `.ai/ai.skillz` (https://github.com/baudco/ai.skillz) and are linked
+into `.claude/skills/` with relative symlinks. The `emu-*` skills and
+`run-tests/test-harness-reference.md` are this repo's own files.
+
+```sh
+git submodule update --init                 # after cloning
+bash .ai/ai.skillz/scripts/deploy.sh update "$PWD"   # bump the pin
+bash .ai/ai.skillz/scripts/deploy.sh status "$PWD" --provider claude
+```
+
+Linked skill content is vendored: `scripts/check-repo.sh` skips symlinks
+for the ASCII rule, so edit those skills upstream, not here.

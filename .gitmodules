@@ -1,0 +1,3 @@
+[submodule ".ai/ai.skillz"]
+	path = .ai/ai.skillz
+	url = https://github.com/baudco/ai.skillz.git

@@ -77,10 +77,21 @@ fn decode_unofficial_set() {
         .filter_map(decode)
         .filter(|i| !i.official)
         .count();
-    // 27 NOPs + 6 LAX + 4 SAX + SBC $EB + 6 RMW combos x 7 modes.
-    assert_eq!(unofficial, 27 + 6 + 4 + 1 + 42);
+    // 27 NOPs + 6 LAX + 4 SAX + SBC $EB + 6 RMW combos x 7 modes, plus
+    // ANC x2, ALR, ARR, AXS, LAS, XAA, LAX #imm, AHX x2, TAS, SHY, SHX.
+    assert_eq!(unofficial, 27 + 6 + 4 + 1 + 42 + 13);
     assert_eq!(decode(0xEB).unwrap().op, Op::Sbc);
-    assert_eq!(decode(0x02), None);
+    // Everything decodes except the 12 JAMs.
+    let jams = [
+        0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2,
+    ];
+    for opcode in 0..=255u8 {
+        assert_eq!(
+            decode(opcode).is_none(),
+            jams.contains(&opcode),
+            "{opcode:02X}"
+        );
+    }
 }
 
 #[test]
@@ -817,4 +828,420 @@ fn cycle_counter_accumulates() {
     cpu.cycles = 7;
     run(&mut cpu, &mut bus, 3);
     assert_eq!(cpu.cycles, 7 + 2 + 3 + 2);
+}
+
+// ---- Bus access order ----
+//
+// Every cycle is one bus access, in hardware order, including dummy reads
+// (64doc; settled by SingleStepTests' `cycles` lists). Before these were
+// added, the core skipped them, so I/O registers with read side effects
+// (for example NES `$2002`/`$2007`/`$4016`) saw too few reads.
+
+type Access = (u16, u8, bool);
+
+const fn rd(addr: u16, value: u8) -> Access {
+    (addr, value, false)
+}
+
+const fn wr(addr: u16, value: u8) -> Access {
+    (addr, value, true)
+}
+
+/// RAM bus that records up to 16 accesses.
+struct LogBus {
+    ram: Ram,
+    log: [Access; 16],
+    len: usize,
+}
+
+impl LogBus {
+    fn accesses(&self) -> &[Access] {
+        &self.log[..self.len]
+    }
+
+    fn record(&mut self, access: Access) {
+        self.log[self.len] = access;
+        self.len += 1;
+    }
+}
+
+impl Bus for LogBus {
+    fn read(&mut self, addr: u16) -> u8 {
+        let value = self.ram.read(addr);
+        self.record(rd(addr, value));
+        value
+    }
+
+    fn write(&mut self, addr: u16, value: u8) {
+        self.ram.write(addr, value);
+        self.record(wr(addr, value));
+    }
+}
+
+/// Runs one step on a logging bus and checks one access per cycle.
+fn logged_step(cpu: &mut Cpu, ram: Ram) -> LogBus {
+    let mut bus = LogBus {
+        ram,
+        log: [(0, 0, false); 16],
+        len: 0,
+    };
+    let cycles = cpu.step(&mut bus).unwrap();
+    assert_eq!(cycles as usize, bus.len, "one bus access per cycle");
+    bus
+}
+
+#[test]
+fn implied_reads_next_byte() {
+    let (mut cpu, ram) = setup(&[0x18, 0x77]); // CLC
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(bus.accesses(), [rd(0x0200, 0x18), rd(0x0201, 0x77)]);
+}
+
+#[test]
+fn zero_page_x_dummy_reads_base() {
+    let (mut cpu, mut ram) = setup(&[0xB5, 0x80]); // LDA $80,X
+    ram.mem[0x80] = 0x11;
+    ram.mem[0x85] = 0x42;
+    cpu.x = 5;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses(),
+        [
+            rd(0x0200, 0xB5),
+            rd(0x0201, 0x80),
+            rd(0x0080, 0x11),
+            rd(0x0085, 0x42)
+        ]
+    );
+}
+
+#[test]
+fn indirect_x_dummy_reads_base() {
+    let (mut cpu, mut ram) = setup(&[0xA1, 0x10]); // LDA ($10,X)
+    ram.mem[0x10] = 0x77;
+    ram.set16(0x0014, 0x3000);
+    ram.mem[0x3000] = 0x99;
+    cpu.x = 4;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses(),
+        [
+            rd(0x0200, 0xA1),
+            rd(0x0201, 0x10),
+            rd(0x0010, 0x77),
+            rd(0x0014, 0x00),
+            rd(0x0015, 0x30),
+            rd(0x3000, 0x99)
+        ]
+    );
+}
+
+#[test]
+fn absolute_x_read_dummy_reads_only_on_page_cross() {
+    // LDA $10F0,X: X=$05 stays in the page, X=$20 crosses to $1110 after
+    // a dummy read of $1010 (high byte not yet fixed).
+    let (mut cpu, mut ram) = setup(&[0xBD, 0xF0, 0x10]);
+    ram.mem[0x10F5] = 0x55;
+    cpu.x = 0x05;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(bus.accesses()[3..], [rd(0x10F5, 0x55)]);
+
+    let (mut cpu, mut ram) = setup(&[0xBD, 0xF0, 0x10]);
+    ram.mem[0x1010] = 0xAA;
+    ram.mem[0x1110] = 0xBB;
+    cpu.x = 0x20;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(bus.accesses()[3..], [rd(0x1010, 0xAA), rd(0x1110, 0xBB)]);
+    assert_eq!(cpu.a, 0xBB);
+}
+
+#[test]
+fn store_absolute_x_always_dummy_reads() {
+    let (mut cpu, mut ram) = setup(&[0x9D, 0x00, 0x10]); // STA $1000,X
+    ram.mem[0x1005] = 0x33;
+    cpu.x = 5;
+    cpu.a = 0x44;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(bus.accesses()[3..], [rd(0x1005, 0x33), wr(0x1005, 0x44)]);
+}
+
+#[test]
+fn store_indirect_y_dummy_reads_unfixed_address() {
+    let (mut cpu, mut ram) = setup(&[0x91, 0x10]); // STA ($10),Y
+    ram.set16(0x0010, 0x20F8);
+    ram.mem[0x2008] = 0x66;
+    cpu.y = 0x10;
+    cpu.a = 0x44;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses()[2..],
+        [
+            rd(0x0010, 0xF8),
+            rd(0x0011, 0x20),
+            rd(0x2008, 0x66),
+            wr(0x2108, 0x44)
+        ]
+    );
+}
+
+#[test]
+fn rmw_absolute_x_dummy_read_then_double_write() {
+    let (mut cpu, mut ram) = setup(&[0xFE, 0xF0, 0x10]); // INC $10F0,X
+    ram.mem[0x1010] = 0x01;
+    ram.mem[0x1110] = 0x7F;
+    cpu.x = 0x20;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses()[3..],
+        [
+            rd(0x1010, 0x01),
+            rd(0x1110, 0x7F),
+            wr(0x1110, 0x7F),
+            wr(0x1110, 0x80)
+        ]
+    );
+}
+
+#[test]
+fn jsr_pushes_before_fetching_high_byte() {
+    let (mut cpu, mut ram) = setup(&[0x20, 0x00, 0x30]);
+    ram.mem[0x01FD] = 0xEE;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses(),
+        [
+            rd(0x0200, 0x20),
+            rd(0x0201, 0x00),
+            rd(0x01FD, 0xEE),
+            wr(0x01FD, 0x02),
+            wr(0x01FC, 0x02),
+            rd(0x0202, 0x30)
+        ]
+    );
+    assert_eq!(cpu.pc, 0x3000);
+}
+
+#[test]
+fn rts_and_pla_dummy_read_stack() {
+    let (mut cpu, mut ram) = setup(&[0x60, 0xEA]); // RTS
+    cpu.sp = 0xFB;
+    ram.mem[0x01FB] = 0x11;
+    ram.set16(0x01FC, 0x3002);
+    ram.mem[0x3002] = 0x5A;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses(),
+        [
+            rd(0x0200, 0x60),
+            rd(0x0201, 0xEA),
+            rd(0x01FB, 0x11),
+            rd(0x01FC, 0x02),
+            rd(0x01FD, 0x30),
+            rd(0x3002, 0x5A)
+        ]
+    );
+    assert_eq!(cpu.pc, 0x3003);
+
+    let (mut cpu, mut ram) = setup(&[0x68, 0xEA]); // PLA
+    cpu.sp = 0xFC;
+    ram.mem[0x01FC] = 0x11;
+    ram.mem[0x01FD] = 0x80;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(bus.accesses()[2..], [rd(0x01FC, 0x11), rd(0x01FD, 0x80)]);
+    assert_eq!(cpu.a, 0x80);
+}
+
+#[test]
+fn taken_branch_dummy_reads() {
+    // BCS +$10 at $02F0: reads the next opcode at $02F2, then $0202
+    // (target low byte, old high byte), and lands on $0302.
+    let mut ram = Ram::new();
+    ram.load(0x02F0, &[0xB0, 0x10, 0xC4]);
+    ram.mem[0x0202] = 0xD5;
+    let mut cpu = Cpu::new();
+    cpu.pc = 0x02F0;
+    cpu.set_flag(CARRY, true);
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses(),
+        [
+            rd(0x02F0, 0xB0),
+            rd(0x02F1, 0x10),
+            rd(0x02F2, 0xC4),
+            rd(0x0202, 0xD5)
+        ]
+    );
+    assert_eq!(cpu.pc, 0x0302);
+}
+
+#[test]
+fn brk_and_nmi_bus_order() {
+    let (mut cpu, mut ram) = setup(&[0x00, 0xEA]);
+    ram.set16(IRQ_VECTOR, 0x4000);
+    cpu.p = UNUSED;
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses(),
+        [
+            rd(0x0200, 0x00),
+            rd(0x0201, 0xEA),
+            wr(0x01FD, 0x02),
+            wr(0x01FC, 0x02),
+            wr(0x01FB, UNUSED | BREAK),
+            rd(0xFFFE, 0x00),
+            rd(0xFFFF, 0x40)
+        ]
+    );
+
+    let (mut cpu, mut ram) = setup(&[0xEA]);
+    ram.set16(NMI_VECTOR, 0x5000);
+    cpu.p = UNUSED;
+    cpu.trigger_nmi();
+    let bus = logged_step(&mut cpu, ram);
+    assert_eq!(
+        bus.accesses(),
+        [
+            rd(0x0200, 0xEA),
+            rd(0x0200, 0xEA),
+            wr(0x01FD, 0x02),
+            wr(0x01FC, 0x00),
+            wr(0x01FB, UNUSED),
+            rd(0xFFFA, 0x00),
+            rd(0xFFFB, 0x50)
+        ]
+    );
+}
+
+// ---- Remaining unofficial opcodes ----
+
+/// Runs a two-byte immediate instruction with the given A, X and carry.
+fn imm(config: Config, opcode: u8, operand: u8, a: u8, x: u8, carry: bool) -> Cpu {
+    let (mut cpu, mut bus) = setup_with(config, &[opcode, operand]);
+    cpu.a = a;
+    cpu.x = x;
+    cpu.set_flag(CARRY, carry);
+    assert_eq!(step(&mut cpu, &mut bus), 2);
+    cpu
+}
+
+#[test]
+fn anc_copies_negative_into_carry() {
+    for opcode in [0x0B, 0x2B] {
+        let cpu = imm(Config::NMOS, opcode, 0x81, 0xF0, 0, false);
+        assert_eq!(cpu.a, 0x80);
+        assert!(cpu.flag(NEGATIVE) && cpu.flag(CARRY));
+        let cpu = imm(Config::NMOS, opcode, 0x0F, 0xF0, 0, true);
+        assert_eq!(cpu.a, 0x00);
+        assert!(cpu.flag(ZERO) && !cpu.flag(CARRY));
+    }
+}
+
+#[test]
+fn alr_ands_then_shifts_right() {
+    let cpu = imm(Config::NMOS, 0x4B, 0x03, 0xFF, 0, false);
+    assert_eq!(cpu.a, 0x01);
+    assert!(cpu.flag(CARRY) && !cpu.flag(ZERO) && !cpu.flag(NEGATIVE));
+}
+
+#[test]
+fn arr_binary_flags_from_bits_6_and_5() {
+    // $FF & $C0 = $C0, ROR with C=1 -> $E0: C = bit 6, V = bit 6 ^ bit 5.
+    let cpu = imm(Config::NMOS, 0x6B, 0xC0, 0xFF, 0, true);
+    assert_eq!(cpu.a, 0xE0);
+    assert!(cpu.flag(NEGATIVE) && cpu.flag(CARRY) && !cpu.flag(OVERFLOW));
+    // $40 -> $20: C = 0, V = 1.
+    let cpu = imm(Config::NMOS, 0x6B, 0x40, 0xFF, 0, false);
+    assert_eq!(cpu.a, 0x20);
+    assert!(!cpu.flag(CARRY) && cpu.flag(OVERFLOW));
+}
+
+#[test]
+fn arr_decimal_mode_fixup_only_on_nmos() {
+    let run_arr = |config| {
+        let (mut cpu, mut bus) = setup_with(config, &[0x6B, 0xFF]);
+        cpu.a = 0xFF;
+        cpu.set_flag(DECIMAL, true);
+        step(&mut cpu, &mut bus);
+        cpu
+    };
+    // $FF -> ROR $7F, then both nibble fixups: $75, + $60 = $D5, C = 1.
+    let cpu = run_arr(Config::NMOS);
+    assert_eq!(cpu.a, 0xD5);
+    assert!(cpu.flag(CARRY) && !cpu.flag(OVERFLOW) && !cpu.flag(NEGATIVE));
+    // 2A03: binary result.
+    let cpu = run_arr(Config::RP2A03);
+    assert_eq!(cpu.a, 0x7F);
+    assert!(cpu.flag(CARRY) && !cpu.flag(OVERFLOW));
+}
+
+#[test]
+fn axs_subtracts_from_a_and_x_without_borrow() {
+    let cpu = imm(Config::NMOS, 0xCB, 0x10, 0xF0, 0x3C, false);
+    assert_eq!(cpu.x, 0x20);
+    assert!(cpu.flag(CARRY));
+    let cpu = imm(Config::NMOS, 0xCB, 0x40, 0xF0, 0x3C, true);
+    assert_eq!(cpu.x, 0xF0);
+    assert!(!cpu.flag(CARRY) && cpu.flag(NEGATIVE));
+    assert_eq!(cpu.a, 0xF0);
+}
+
+#[test]
+fn xaa_and_lax_immediate_use_magic_constant() {
+    let cpu = imm(Config::NMOS, 0x8B, 0xFF, 0x00, 0xFF, false);
+    assert_eq!(cpu.a, 0xEE);
+    assert!(cpu.flag(NEGATIVE));
+    let cpu = imm(Config::NMOS, 0xAB, 0x13, 0x01, 0x00, false);
+    assert_eq!((cpu.a, cpu.x), (0x03, 0x03));
+}
+
+#[test]
+fn las_ands_memory_with_stack_pointer() {
+    let (mut cpu, mut bus) = setup(&[0xBB, 0x00, 0x10]); // LAS $1000,Y
+    bus.mem[0x1000] = 0xF3;
+    cpu.sp = 0x5D;
+    assert_eq!(step(&mut cpu, &mut bus), 4);
+    assert_eq!((cpu.a, cpu.x, cpu.sp), (0x51, 0x51, 0x51));
+}
+
+#[test]
+fn sh_stores_and_with_high_byte_plus_one() {
+    // SHX $1000,Y: X & ($10 + 1).
+    let (mut cpu, mut bus) = setup(&[0x9E, 0x00, 0x10]);
+    cpu.x = 0xFF;
+    cpu.y = 5;
+    assert_eq!(step(&mut cpu, &mut bus), 5);
+    assert_eq!(bus.mem[0x1005], 0x11);
+
+    // Page cross: $10F0 + $20 = $1110, but the value ($0F & $11 = $01)
+    // replaces the high byte, so the write goes to $0110.
+    let (mut cpu, mut bus) = setup(&[0x9E, 0xF0, 0x10]);
+    cpu.x = 0x0F;
+    cpu.y = 0x20;
+    step(&mut cpu, &mut bus);
+    assert_eq!(bus.mem[0x0110], 0x01);
+    assert_eq!(bus.mem[0x1110], 0x00);
+
+    // SHY $2000,X: Y & $21.
+    let (mut cpu, mut bus) = setup(&[0x9C, 0x00, 0x20]);
+    cpu.y = 0xFF;
+    cpu.x = 1;
+    assert_eq!(step(&mut cpu, &mut bus), 5);
+    assert_eq!(bus.mem[0x2001], 0x21);
+
+    // TAS $1000,Y: SP = A & X, stores SP & $11.
+    let (mut cpu, mut bus) = setup(&[0x9B, 0x00, 0x10]);
+    cpu.a = 0xF3;
+    cpu.x = 0x3F;
+    assert_eq!(step(&mut cpu, &mut bus), 5);
+    assert_eq!(cpu.sp, 0x33);
+    assert_eq!(bus.mem[0x1000], 0x11);
+
+    // AHX ($10),Y: A & X & $11.
+    let (mut cpu, mut bus) = setup(&[0x93, 0x10]);
+    bus.set16(0x0010, 0x1000);
+    cpu.a = 0xFF;
+    cpu.x = 0xFF;
+    cpu.y = 2;
+    assert_eq!(step(&mut cpu, &mut bus), 6);
+    assert_eq!(bus.mem[0x1002], 0x11);
 }

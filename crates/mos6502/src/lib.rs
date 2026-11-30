@@ -8,19 +8,33 @@
 //! Scope:
 //!
 //! - all 151 official opcodes;
-//! - the stable unofficial opcodes exercised by nestest: `LAX`, `SAX`,
-//!   `DCP`, `ISB`, `SLO`, `RLA`, `SRE`, `RRA`, the unofficial `NOP`s and
-//!   `SBC #imm` at `$EB` (see [`decode`] for what is left out);
+//! - all unofficial opcodes except the twelve `JAM`s, which return
+//!   [`Error::IllegalOpcode`] (see [`decode`]). The unstable ones follow
+//!   the model of Tom Harte's SingleStepTests: `XAA` and `LAX #imm` use
+//!   the constant `$EE` (`A = (A | $EE) & ...`), and `AHX`/`SHX`/`SHY`/
+//!   `TAS` store `value & (base high byte + 1)`, replacing the target's
+//!   high byte with that value when indexing crosses a page. Real chips
+//!   vary on these, so software should not rely on them;
 //! - decimal mode, which can be disabled with [`Config::RP2A03`] for the
-//!   NES CPU (the D flag is still stored, but `ADC`/`SBC` stay binary);
+//!   NES CPU (the D flag is still stored, but `ADC`/`SBC`/`ARR` stay
+//!   binary);
 //! - cycle counts per instruction, including page-cross and branch
-//!   penalties. Bus accesses are not cycle-timed and most dummy reads are
-//!   not performed; read-modify-write instructions do perform the dummy
-//!   write of the unmodified value.
+//!   penalties, and every bus access of the instruction in hardware
+//!   order: dummy reads (implied operand byte, unindexed zero-page base,
+//!   unfixed indexed address, stack pointer before pulls, branch
+//!   targets) and the dummy write of read-modify-write instructions.
+//!   Accesses are not cycle-timed: all of them happen inside one
+//!   [`Cpu::step`] call.
+//!
+//! Validated against Klaus Dormann's 6502 functional test, Bruce Clark's
+//! decimal mode test, Tom Harte's SingleStepTests (`nes6502` and `6502`:
+//! registers, RAM, cycle counts and bus access order) and nestest (see
+//! the README).
 //!
 //! References: the NESdev wiki ("CPU", "Status flags", "CPU unofficial
-//! opcodes"), 6502.org's opcode tables and Bruce Clark's decimal mode
-//! tutorial.
+//! opcodes"), 6502.org's opcode tables, "64doc" by John West and Marko
+//! Makela (cycle-by-cycle bus activity, `ARR` in decimal mode) and Bruce
+//! Clark's decimal mode tutorial.
 
 #![no_std]
 
@@ -41,6 +55,10 @@ pub const RESET_VECTOR: u16 = 0xFFFC;
 pub const IRQ_VECTOR: u16 = 0xFFFE;
 /// Cycles taken by reset, NMI and IRQ sequences.
 pub const INTERRUPT_CYCLES: u32 = 7;
+
+/// Constant ORed into `A` by the unstable `XAA` and `LAX #imm`. It varies
+/// between chips and with temperature; `$EE` matches SingleStepTests.
+const UNSTABLE_MAGIC: u8 = 0xEE;
 
 /// Bit masks for the status register `P`.
 pub mod flags {
@@ -247,7 +265,13 @@ impl Cpu {
             return Err(Error::IllegalOpcode { opcode, addr });
         };
         self.pc = addr.wrapping_add(1);
-        let (operand, crossed) = self.resolve(bus, instr.mode);
+        // JSR fetches its high address byte after pushing the return
+        // address, so it does its own operand fetch.
+        let (operand, crossed) = if instr.op == Op::Jsr {
+            (0, false)
+        } else {
+            self.resolve(bus, instr)
+        };
         let mut cycles = u32::from(instr.cycles);
         if crossed && instr.op.page_cross_penalty() {
             cycles += 1;
@@ -301,6 +325,12 @@ impl Cpu {
         self.push(bus, lo);
     }
 
+    /// The dummy read of the stack before a pull: the CPU reads `$0100 | SP`
+    /// while it increments `SP`.
+    fn stack_dummy_read(&mut self, bus: &mut impl Bus) {
+        bus.read(0x0100 | u16::from(self.sp));
+    }
+
     fn pull16(&mut self, bus: &mut impl Bus) -> u16 {
         let lo = self.pull(bus);
         let hi = self.pull(bus);
@@ -328,33 +358,52 @@ impl Cpu {
     }
 
     fn hardware_interrupt(&mut self, bus: &mut impl Bus, vector: u16) -> u32 {
+        // Two dummy reads of the next opcode byte, then the BRK sequence.
+        bus.read(self.pc);
+        bus.read(self.pc);
         self.enter_interrupt(bus, vector, false);
         self.cycles += u64::from(INTERRUPT_CYCLES);
         INTERRUPT_CYCLES
     }
 
-    /// Fetches the operand and returns the effective address (for
-    /// `Immediate`, the address of the operand byte; for `Relative`, the
-    /// branch target) and whether indexing or branching crossed a page.
-    fn resolve(&mut self, bus: &mut impl Bus, mode: Mode) -> (u16, bool) {
-        match mode {
-            Mode::Implied | Mode::Accumulator => (0, false),
+    /// Fetches the operand, performs the addressing mode's dummy reads and
+    /// returns the effective address (for `Immediate`, the address of the
+    /// operand byte; for `Relative`, the branch target) and whether
+    /// indexing or branching crossed a page.
+    fn resolve(&mut self, bus: &mut impl Bus, instr: Instr) -> (u16, bool) {
+        let read_op = instr.op.page_cross_penalty();
+        match instr.mode {
+            Mode::Implied | Mode::Accumulator => {
+                // One-byte instructions still read the next byte (for BRK
+                // this is the padding byte).
+                bus.read(self.pc);
+                (0, false)
+            }
             Mode::Immediate => {
                 let addr = self.pc;
                 self.pc = self.pc.wrapping_add(1);
                 (addr, false)
             }
             Mode::ZeroPage => (u16::from(self.fetch(bus)), false),
-            Mode::ZeroPageX => (u16::from(self.fetch(bus).wrapping_add(self.x)), false),
-            Mode::ZeroPageY => (u16::from(self.fetch(bus).wrapping_add(self.y)), false),
+            Mode::ZeroPageX | Mode::ZeroPageY => {
+                let base = self.fetch(bus);
+                // Dummy read of the base while the index is added.
+                bus.read(u16::from(base));
+                let index = if instr.mode == Mode::ZeroPageX {
+                    self.x
+                } else {
+                    self.y
+                };
+                (u16::from(base.wrapping_add(index)), false)
+            }
             Mode::Absolute => (self.fetch16(bus), false),
             Mode::AbsoluteX => {
                 let base = self.fetch16(bus);
-                indexed(base, self.x)
+                self.index(bus, base, self.x, read_op)
             }
             Mode::AbsoluteY => {
                 let base = self.fetch16(bus);
-                indexed(base, self.y)
+                self.index(bus, base, self.y, read_op)
             }
             Mode::Indirect => {
                 let ptr = self.fetch16(bus);
@@ -366,13 +415,14 @@ impl Cpu {
                 (u16::from_le_bytes([lo, hi]), false)
             }
             Mode::IndirectX => {
-                let ptr = self.fetch(bus).wrapping_add(self.x);
-                (self.read16_zp(bus, ptr), false)
+                let base = self.fetch(bus);
+                bus.read(u16::from(base));
+                (self.read16_zp(bus, base.wrapping_add(self.x)), false)
             }
             Mode::IndirectY => {
                 let ptr = self.fetch(bus);
                 let base = self.read16_zp(bus, ptr);
-                indexed(base, self.y)
+                self.index(bus, base, self.y, read_op)
             }
             Mode::Relative => {
                 let offset = self.fetch(bus) as i8;
@@ -380,6 +430,17 @@ impl Cpu {
                 (target, (target ^ self.pc) & 0xFF00 != 0)
             }
         }
+    }
+
+    /// Indexes `base` and performs the dummy read from the address with
+    /// the unfixed high byte: only on a page cross for read instructions,
+    /// always for stores and read-modify-write instructions.
+    fn index(&mut self, bus: &mut impl Bus, base: u16, index: u8, read_op: bool) -> (u16, bool) {
+        let (addr, crossed) = indexed(base, index);
+        if crossed || !read_op {
+            bus.read((base & 0xFF00) | (addr & 0x00FF));
+        }
+        (addr, crossed)
     }
 
     /// Executes a decoded instruction. Returns extra cycles beyond the base
@@ -401,7 +462,11 @@ impl Cpu {
                 self.set_zn(self.y);
             }
             Op::Lax => {
-                let value = bus.read(addr);
+                let mut value = bus.read(addr);
+                if mode == Mode::Immediate {
+                    // Unstable `$AB` (LXA).
+                    value &= self.a | UNSTABLE_MAGIC;
+                }
                 self.a = value;
                 self.x = value;
                 self.set_zn(value);
@@ -438,10 +503,12 @@ impl Cpu {
             Op::Pha => self.push(bus, self.a),
             Op::Php => self.push(bus, self.p | BREAK | UNUSED),
             Op::Pla => {
+                self.stack_dummy_read(bus);
                 self.a = self.pull(bus);
                 self.set_zn(self.a);
             }
             Op::Plp => {
+                self.stack_dummy_read(bus);
                 let value = self.pull(bus);
                 self.set_p_from_stack(value);
             }
@@ -547,35 +614,91 @@ impl Cpu {
                 self.adc(value);
             }
 
+            // Unofficial immediate and stack-pointer combos.
+            Op::Anc => {
+                self.a &= bus.read(addr);
+                self.set_zn(self.a);
+                self.set_flag(CARRY, self.a & 0x80 != 0);
+            }
+            Op::Alr => {
+                let value = self.a & bus.read(addr);
+                self.a = self.lsr(value);
+                self.set_zn(self.a);
+            }
+            Op::Arr => {
+                let value = bus.read(addr);
+                self.arr(value);
+            }
+            Op::Axs => {
+                let value = bus.read(addr);
+                let ax = self.a & self.x;
+                self.set_flag(CARRY, ax >= value);
+                self.x = ax.wrapping_sub(value);
+                self.set_zn(self.x);
+            }
+            Op::Las => {
+                let value = bus.read(addr) & self.sp;
+                self.a = value;
+                self.x = value;
+                self.sp = value;
+                self.set_zn(value);
+            }
+            Op::Xaa => {
+                let value = bus.read(addr);
+                self.a = (self.a | UNSTABLE_MAGIC) & self.x & value;
+                self.set_zn(self.a);
+            }
+
+            // Unofficial unstable stores.
+            Op::Ahx => self.unstable_store(bus, addr, self.y, crossed, self.a & self.x),
+            Op::Shx => self.unstable_store(bus, addr, self.y, crossed, self.x),
+            Op::Shy => self.unstable_store(bus, addr, self.x, crossed, self.y),
+            Op::Tas => {
+                self.sp = self.a & self.x;
+                self.unstable_store(bus, addr, self.y, crossed, self.sp);
+            }
+
             // Jumps and calls.
             Op::Jmp => self.pc = addr,
             Op::Jsr => {
-                // Pushes the address of the last byte of the JSR.
-                self.push16(bus, self.pc.wrapping_sub(1));
-                self.pc = addr;
+                // Bus order: low byte, dummy stack read, push PCH and PCL
+                // (the address of the high byte, i.e. the last byte of the
+                // JSR), then fetch the high byte.
+                let lo = self.fetch(bus);
+                self.stack_dummy_read(bus);
+                self.push16(bus, self.pc);
+                let hi = bus.read(self.pc);
+                self.pc = u16::from_le_bytes([lo, hi]);
             }
-            Op::Rts => self.pc = self.pull16(bus).wrapping_add(1),
+            Op::Rts => {
+                self.stack_dummy_read(bus);
+                let ret = self.pull16(bus);
+                // Dummy read of the pulled address while PC increments.
+                bus.read(ret);
+                self.pc = ret.wrapping_add(1);
+            }
             Op::Rti => {
+                self.stack_dummy_read(bus);
                 let value = self.pull(bus);
                 self.set_p_from_stack(value);
                 self.pc = self.pull16(bus);
             }
             Op::Brk => {
-                // BRK has a padding byte: the pushed return address is the
-                // opcode address + 2.
+                // BRK has a padding byte (already read by `resolve`): the
+                // pushed return address is the opcode address + 2.
                 self.pc = self.pc.wrapping_add(1);
                 self.enter_interrupt(bus, IRQ_VECTOR, true);
             }
 
             // Branches.
-            Op::Bcc => return self.branch(!self.flag(CARRY), addr, crossed),
-            Op::Bcs => return self.branch(self.flag(CARRY), addr, crossed),
-            Op::Bne => return self.branch(!self.flag(ZERO), addr, crossed),
-            Op::Beq => return self.branch(self.flag(ZERO), addr, crossed),
-            Op::Bpl => return self.branch(!self.flag(NEGATIVE), addr, crossed),
-            Op::Bmi => return self.branch(self.flag(NEGATIVE), addr, crossed),
-            Op::Bvc => return self.branch(!self.flag(OVERFLOW), addr, crossed),
-            Op::Bvs => return self.branch(self.flag(OVERFLOW), addr, crossed),
+            Op::Bcc => return self.branch(bus, !self.flag(CARRY), addr, crossed),
+            Op::Bcs => return self.branch(bus, self.flag(CARRY), addr, crossed),
+            Op::Bne => return self.branch(bus, !self.flag(ZERO), addr, crossed),
+            Op::Beq => return self.branch(bus, self.flag(ZERO), addr, crossed),
+            Op::Bpl => return self.branch(bus, !self.flag(NEGATIVE), addr, crossed),
+            Op::Bmi => return self.branch(bus, self.flag(NEGATIVE), addr, crossed),
+            Op::Bvc => return self.branch(bus, !self.flag(OVERFLOW), addr, crossed),
+            Op::Bvs => return self.branch(bus, self.flag(OVERFLOW), addr, crossed),
 
             // Flags.
             Op::Clc => self.set_flag(CARRY, false),
@@ -596,13 +719,40 @@ impl Cpu {
         0
     }
 
-    /// Taken branches cost one extra cycle, two when crossing a page.
-    fn branch(&mut self, taken: bool, target: u16, crossed: bool) -> u32 {
+    /// Taken branches cost one extra cycle, two when crossing a page. Each
+    /// extra cycle is a dummy read: first of the next opcode, then of the
+    /// target with the unfixed high byte.
+    fn branch(&mut self, bus: &mut impl Bus, taken: bool, target: u16, crossed: bool) -> u32 {
         if !taken {
             return 0;
         }
+        bus.read(self.pc);
+        if crossed {
+            bus.read((self.pc & 0xFF00) | (target & 0x00FF));
+        }
         self.pc = target;
         if crossed { 2 } else { 1 }
+    }
+
+    /// `AHX`/`SHX`/`SHY`/`TAS`: stores `value & (H + 1)`, where `H` is the
+    /// high byte of the unindexed base address. When indexing crosses a
+    /// page, the stored value also replaces the target's high byte.
+    fn unstable_store(
+        &mut self,
+        bus: &mut impl Bus,
+        addr: u16,
+        index: u8,
+        crossed: bool,
+        value: u8,
+    ) {
+        let base_hi = (addr.wrapping_sub(u16::from(index)) >> 8) as u8;
+        let value = value & base_hi.wrapping_add(1);
+        let target = if crossed {
+            (u16::from(value) << 8) | (addr & 0x00FF)
+        } else {
+            addr
+        };
+        bus.write(target, value);
     }
 
     /// Read-modify-write on memory, including the dummy write of the
@@ -647,6 +797,37 @@ impl Cpu {
         let carry_in = u8::from(self.flag(CARRY)) << 7;
         self.set_flag(CARRY, value & 0x01 != 0);
         (value >> 1) | carry_in
+    }
+
+    /// `ARR`: `AND #imm` then `ROR A`, with C and V taken from bits 6 and
+    /// 5 of the result. In NMOS decimal mode it also applies a BCD fixup
+    /// (64doc).
+    fn arr(&mut self, value: u8) {
+        let and = self.a & value;
+        let carry_in = u8::from(self.flag(CARRY));
+        let result = (and >> 1) | (carry_in << 7);
+        if !self.decimal_active() {
+            self.a = result;
+            self.set_zn(result);
+            self.set_flag(CARRY, result & 0x40 != 0);
+            self.set_flag(OVERFLOW, ((result >> 6) ^ (result >> 5)) & 1 != 0);
+            return;
+        }
+        // N reflects the old carry and Z the rotated value, both before
+        // the fixup.
+        self.set_zn(result);
+        self.set_flag(OVERFLOW, (and ^ result) & 0x40 != 0);
+        let (lo, hi) = (and & 0x0F, and >> 4);
+        let mut a = result;
+        if lo + (lo & 1) > 5 {
+            a = (a & 0xF0) | (a.wrapping_add(6) & 0x0F);
+        }
+        let carry = hi + (hi & 1) > 5;
+        if carry {
+            a = a.wrapping_add(0x60);
+        }
+        self.set_flag(CARRY, carry);
+        self.a = a;
     }
 
     fn compare(&mut self, register: u8, value: u8) {

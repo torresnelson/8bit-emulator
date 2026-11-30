@@ -47,7 +47,10 @@ impl Mode {
     }
 }
 
-/// Operations, official and the stable unofficial ones nestest exercises.
+/// Operations: the official ones and every unofficial one except `JAM`.
+/// Unofficial mnemonics follow the NESdev wiki ("CPU unofficial
+/// opcodes"); `LAX #imm` (`$AB`, also called `LXA`) is `Lax` with
+/// [`Mode::Immediate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[rustfmt::skip]
 pub enum Op {
@@ -57,6 +60,7 @@ pub enum Op {
     Rts, Sbc, Sec, Sed, Sei, Sta, Stx, Sty, Tax, Tay, Tsx, Txa, Txs, Tya,
     // Unofficial.
     Dcp, Isb, Lax, Rla, Rra, Sax, Slo, Sre,
+    Ahx, Alr, Anc, Arr, Axs, Las, Shx, Shy, Tas, Xaa,
 }
 
 impl Op {
@@ -127,12 +131,24 @@ impl Op {
             Op::Sax => "SAX",
             Op::Slo => "SLO",
             Op::Sre => "SRE",
+            Op::Ahx => "AHX",
+            Op::Alr => "ALR",
+            Op::Anc => "ANC",
+            Op::Arr => "ARR",
+            Op::Axs => "AXS",
+            Op::Las => "LAS",
+            Op::Shx => "SHX",
+            Op::Shy => "SHY",
+            Op::Tas => "TAS",
+            Op::Xaa => "XAA",
         }
     }
 
     /// Read instructions take one extra cycle when an indexed address
-    /// (`abs,X`, `abs,Y`, `(zp),Y`) crosses a page. Stores and
-    /// read-modify-write instructions always take the fixed longer count.
+    /// (`abs,X`, `abs,Y`, `(zp),Y`) crosses a page, spent on a dummy read
+    /// from the address with the unfixed high byte. Stores and
+    /// read-modify-write instructions always perform that dummy read and
+    /// take the fixed longer count.
     pub(crate) const fn page_cross_penalty(self) -> bool {
         matches!(
             self,
@@ -146,6 +162,7 @@ impl Op {
                 | Op::Ora
                 | Op::Sbc
                 | Op::Lax
+                | Op::Las
                 | Op::Nop
         )
     }
@@ -180,10 +197,9 @@ const fn u(op: Op, mode: Mode, cycles: u8) -> Option<Instr> {
     })
 }
 
-/// Decodes an opcode byte. Returns `None` for opcodes this core does not
-/// implement: the `JAM`/`KIL` opcodes and the unstable or rarely used
-/// unofficial ones (`ANC`, `ALR`, `ARR`, `XAA`, `AXS`, `AHX`, `SHX`,
-/// `SHY`, `TAS`, `LAS`, `LAX #imm`).
+/// Decodes an opcode byte. Returns `None` only for the twelve `JAM`/`KIL`
+/// opcodes (`$02 $12 $22 $32 $42 $52 $62 $72 $92 $B2 $D2 $F2`), which
+/// lock up the CPU.
 pub const fn decode(opcode: u8) -> Option<Instr> {
     use Mode::*;
     use Op::*;
@@ -381,6 +397,26 @@ pub const fn decode(opcode: u8) -> Option<Instr> {
 
         // SBC #imm duplicate.
         0xEB => u(Sbc, Immediate, 2),
+
+        // Immediate combos: AND+C=N, AND+LSR, AND+ROR with odd flags,
+        // (A & X) - imm into X.
+        0x0B | 0x2B => u(Anc, Immediate, 2),
+        0x4B => u(Alr, Immediate, 2),
+        0x6B => u(Arr, Immediate, 2),
+        0xCB => u(Axs, Immediate, 2),
+        // LAS: A, X, SP = mem & SP.
+        0xBB => u(Las, AbsoluteY, 4),
+
+        // Unstable on real hardware (see the crate docs for the model
+        // used): XAA and LAX #imm mix in a chip-dependent constant; the
+        // SH* stores AND the value with the base high byte + 1.
+        0x8B => u(Xaa, Immediate, 2),
+        0xAB => u(Lax, Immediate, 2),
+        0x93 => u(Ahx, IndirectY, 6),
+        0x9F => u(Ahx, AbsoluteY, 5),
+        0x9B => u(Tas, AbsoluteY, 5),
+        0x9C => u(Shy, AbsoluteX, 5),
+        0x9E => u(Shx, AbsoluteY, 5),
 
         // Read-modify-write combos: DEC+CMP, INC+SBC, ASL+ORA, ROL+AND,
         // LSR+EOR, ROR+ADC.

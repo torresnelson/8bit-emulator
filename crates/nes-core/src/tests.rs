@@ -130,7 +130,7 @@ fn rejects_unsupported_mapper() {
     );
     assert_eq!(
         alloc::format!("{}", Error::UnsupportedMapper { mapper: 5 }),
-        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM)"
+        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 227 multicart 227)"
     );
 }
 
@@ -1480,4 +1480,143 @@ fn axrom_runs_through_nes_bus() {
     nes.step().unwrap();
     assert_eq!(nes.bus.read(0x9000), 3);
     assert_eq!(nes.bus.read(0xFFFF), 3);
+}
+
+// ---- Mapper 227 (multicart address latch) ----
+
+/// Mapper 227 latch address: 16K bank `bank` (PRG A19-A14) plus the
+/// control bits `S`/`M`/`O`/`L` passed in `flags`.
+fn m227_addr(bank: u16, flags: u16) -> u16 {
+    let inner = (bank & 0x07) << 2;
+    let outer = ((bank >> 3) & 0x03) << 5 | ((bank >> 5) & 0x01) << 8;
+    0x8000 | inner | outer | flags
+}
+
+const M227_S: u16 = 0x001;
+const M227_M: u16 = 0x002;
+const M227_O: u16 = 0x080;
+const M227_L: u16 = 0x200;
+
+#[test]
+fn m227_powers_on_with_bank_0_in_both_halves() {
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0x01)).unwrap();
+    assert_eq!(cart.cpu_read(0x8000), Some(1));
+    assert_eq!(cart.cpu_read(0xC000), Some(1));
+    assert_eq!(cart.cpu_read(0xFFFF), Some(1));
+    // Mirroring comes from the latch (A1 = 0: vertical), not the header.
+    assert_eq!(cart.mirroring(), Mirroring::Vertical);
+    // No battery: no PRG RAM, CHR RAM writable in the UNROM-like mode.
+    cart.cpu_write(0x6000, 0x55);
+    assert_eq!(cart.cpu_read(0x6000), None);
+    cart.chr_write(0x0123, 0x5A);
+    assert_eq!(cart.chr_read(0x0123), 0x5A);
+}
+
+#[test]
+fn m227_latches_address_and_ignores_data() {
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0)).unwrap();
+    // NROM-128, bank 21 (outer 2, inner 5) in both halves.
+    let addr = m227_addr(21, M227_O);
+    assert_eq!(addr, 0x80D4);
+    for value in [0x00, 0xFF] {
+        cart.cpu_write(addr, value);
+        assert_eq!(cart.cpu_read(0x8000), Some(22));
+        assert_eq!(cart.cpu_read(0xC000), Some(22));
+    }
+    // The same latch through a different mirror of the register.
+    cart.cpu_write(addr | 0x7800, 0x00);
+    assert_eq!(cart.cpu_read(0xBFFF), Some(22));
+    // Writes below $8000 leave the latch alone.
+    cart.cpu_write(0x6000, 0x00);
+    assert_eq!(cart.cpu_read(0x8000), Some(22));
+}
+
+#[test]
+fn m227_nrom_256_uses_cpu_a14() {
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0)).unwrap();
+    for bank in [8, 9] {
+        cart.cpu_write(m227_addr(bank, M227_O | M227_S), 0);
+        assert_eq!(cart.cpu_read(0x8000), Some(9));
+        assert_eq!(cart.cpu_read(0xC000), Some(10));
+    }
+}
+
+#[test]
+fn m227_unrom_modes_fix_c000_to_inner_bank_7_or_0() {
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0)).unwrap();
+    // L = 1: switchable bank 25 at $8000, last bank of outer 3 (31).
+    cart.cpu_write(m227_addr(25, M227_L), 0);
+    assert_eq!(cart.cpu_read(0x8000), Some(26));
+    assert_eq!(cart.cpu_read(0xC000), Some(32));
+    // L = 0: first bank of outer 3 (24) at $C000.
+    cart.cpu_write(m227_addr(25, 0), 0);
+    assert_eq!(cart.cpu_read(0x8000), Some(26));
+    assert_eq!(cart.cpu_read(0xC000), Some(25));
+    // S = 1 in UNROM mode only reaches even banks at $8000.
+    cart.cpu_write(m227_addr(27, M227_L | M227_S), 0);
+    assert_eq!(cart.cpu_read(0x8000), Some(27));
+    assert_eq!(cart.cpu_read(0xC000), Some(32));
+}
+
+#[test]
+fn m227_outer_bank_a19_and_wrapping() {
+    // 1M image: A8 selects PRG A19 (banks 32-63).
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 64, 0, 0)).unwrap();
+    cart.cpu_write(m227_addr(37, M227_O), 0);
+    assert_eq!(cart.cpu_read(0x8000), Some(38));
+    // 512K image: the same latch wraps to bank 5.
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0)).unwrap();
+    cart.cpu_write(m227_addr(37, M227_O), 0);
+    assert_eq!(cart.cpu_read(0x8000), Some(6));
+}
+
+#[test]
+fn m227_mirroring_from_a1() {
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0)).unwrap();
+    cart.cpu_write(m227_addr(0, M227_M), 0);
+    assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    cart.cpu_write(m227_addr(0, 0), 0xFF);
+    assert_eq!(cart.mirroring(), Mirroring::Vertical);
+}
+
+#[test]
+fn m227_chr_ram_write_protect_in_nrom_modes() {
+    // Multicart (no battery): protected while O = 1.
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0)).unwrap();
+    cart.chr_write(0x0010, 0x11);
+    cart.cpu_write(m227_addr(3, M227_O), 0);
+    cart.chr_write(0x0010, 0x22);
+    assert_eq!(cart.chr_read(0x0010), 0x11);
+    cart.cpu_write(m227_addr(3, 0), 0);
+    cart.chr_write(0x0010, 0x33);
+    assert_eq!(cart.chr_read(0x0010), 0x33);
+
+    // Battery (Chinese RPG board): CHR RAM always writable, PRG RAM at
+    // $6000; NES 2.0 submapper 1 protects again.
+    let mut cart = Cartridge::from_ines(&mapper_image(227, 32, 0, 0x02)).unwrap();
+    cart.cpu_write(m227_addr(3, M227_O), 0);
+    cart.chr_write(0x0010, 0x44);
+    assert_eq!(cart.chr_read(0x0010), 0x44);
+    cart.cpu_write(0x6000, 0x55);
+    assert_eq!(cart.cpu_read(0x6000), Some(0x55));
+    assert_eq!(cart.cpu_read(0x8000), Some(4));
+
+    let mut data = mapper_image(227, 32, 0, 0x02);
+    set_submapper(&mut data, 1);
+    let mut cart = Cartridge::from_ines(&data).unwrap();
+    cart.cpu_write(m227_addr(3, M227_O), 0);
+    cart.chr_write(0x0010, 0x66);
+    assert_eq!(cart.chr_read(0x0010), 0x00);
+}
+
+#[test]
+fn m227_reset_button_returns_to_menu_bank() {
+    let mut nes = Nes::from_ines(&mapper_image(227, 32, 0, 0)).unwrap();
+    nes.bus.write(m227_addr(21, M227_O | M227_M), 0);
+    assert_eq!(nes.bus.peek(0x8000), 22);
+    assert_eq!(nes.bus.cartridge.mirroring(), Mirroring::Horizontal);
+    nes.reset();
+    assert_eq!(nes.bus.peek(0x8000), 1);
+    assert_eq!(nes.bus.peek(0xC000), 1);
+    assert_eq!(nes.bus.cartridge.mirroring(), Mirroring::Vertical);
 }

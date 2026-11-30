@@ -20,13 +20,7 @@ use gb_core::{GameBoy, Model};
 /// About 30 emulated seconds; the slowest ROMs need a few seconds.
 const MAX_FRAMES: u32 = 60 * 30;
 
-/// `<dmg|cgb>/<rom stem>` of the ROMs that must pass.
-///
-/// Known failures: `dmg/09-wave read while on`, `dmg/10-wave trigger
-/// while on`, `dmg/12-wave write while on` (the APU models wave RAM
-/// access while channel 3 plays the CGB way, not the DMG's narrow
-/// access window and trigger corruption) and `cgb/09-wave read while
-/// on` (cause not investigated yet; likely wave position timing).
+/// `<dmg|cgb>/<rom stem>` of the ROMs that must pass (all of them).
 const EXPECTED_PASS: &[&str] = &[
     "cgb/01-registers",
     "cgb/02-len ctr",
@@ -36,6 +30,7 @@ const EXPECTED_PASS: &[&str] = &[
     "cgb/06-overflow on trigger",
     "cgb/07-len sweep period sync",
     "cgb/08-len ctr during power",
+    "cgb/09-wave read while on",
     "cgb/10-wave trigger while on",
     "cgb/11-regs after power",
     "cgb/12-wave",
@@ -47,7 +42,10 @@ const EXPECTED_PASS: &[&str] = &[
     "dmg/06-overflow on trigger",
     "dmg/07-len sweep period sync",
     "dmg/08-len ctr during power",
+    "dmg/09-wave read while on",
+    "dmg/10-wave trigger while on",
     "dmg/11-regs after power",
+    "dmg/12-wave write while on",
 ];
 
 fn run_rom(path: &Path, model: Model) -> Result<String, String> {

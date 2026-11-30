@@ -27,14 +27,14 @@ const MAX_FRAMES: u32 = 60 * 20;
 /// Acceptance tests (paths relative to `acceptance/`) that must pass.
 ///
 /// Known failures (run with `MOONEYE_ALL=1`): `boot_div*`, `boot_hwio`
-/// and `boot_regs` for other models, `boot_div-dmgABCmgb` and
-/// `boot_hwio-dmgABCmgb` (post-boot DIV phase and I/O values) and
-/// `serial/boot_sclk_align-dmgABCmgb`.
+/// and `boot_regs` for other models, `boot_hwio-dmgABCmgb` (post-boot
+/// I/O values) and `serial/boot_sclk_align-dmgABCmgb`.
 const EXPECTED_PASS: &[&str] = &[
     "add_sp_e_timing",
     "bits/mem_oam",
     "bits/reg_f",
     "bits/unused_hwio-GS",
+    "boot_div-dmgABCmgb",
     "boot_hwio-S",
     "boot_regs-dmgABC",
     "call_cc_timing",

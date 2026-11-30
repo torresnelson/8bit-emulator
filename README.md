@@ -54,10 +54,14 @@ web/                       browser frontend (HTML, CSS, JS, audio worklet)
     examples/screenshot.rs render N frames headlessly to a PPM image
   nes-frontend/            `nes` binary: window, keyboard + gamepads (src/input.rs), pacing (minifb),
                            audio output (cpal, src/audio.rs)
-  snes-apu/                SNES audio unit minus the SPC700: no_std + alloc
+  snes-apu/                SNES audio unit (SnesApu = SPC700 + Apu): no_std + alloc
     src/lib.rs             Apu: ARAM, $F0-$FF registers, timers, ports, IPL ROM
     src/dsp.rs             S-DSP: BRR, Gaussian, ADSR/GAIN, noise, echo + FIR
     src/resample.rs        32 kHz -> host rate linear resampler (f32)
+    src/system.rs          SnesApu: spc700 bus adapter, catch-up scheduling
+    src/spc.rs             .spc v0.30 snapshot parser/writer
+    tests/system.rs        IPL boot/upload, BRR voice, SPC load/save
+    examples/spc_play.rs   render an .spc to a WAV file
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -619,17 +623,31 @@ run as many. Result: 256,000 / 256,000 cases (all 256 opcodes), about
 The S-DSP runs a whole sample at a time (all voices, then echo), with
 the hardware arithmetic of the per-clock pipeline (BRR filters and wrap,
 Gaussian table, rate counter, KON/KOFF every other sample, echo FIR and
-feedback) but not its exact per-clock register timing. SPC music files
-and the `spc700` test suites need the CPU and are wired in with it.
+feedback) but not its exact per-clock register timing.
+
+`SnesApu` (`src/system.rs`) is the complete sound module: the `spc700`
+CPU on top of `Apu`, one APU clock per bus cycle, booting from the IPL
+ROM. The S-CPU side drives it catch-up style: `catch_up(master_cycles)`
+converts elapsed NTSC master clocks to SPC700 clocks exactly
+(5632/118125) and runs the SPC700 to that point; call it before
+`cpu_read_port`/`cpu_write_port`. `load_spc`/`save_spc` handle `.spc`
+v0.30 snapshots (`src/spc.rs`), and an example renders one to WAV:
+
+```sh
+cargo run --release -p snes-apu --example spc_play -- song.spc out.wav [seconds]
+```
 
 Tests: `cargo test -p snes-apu` (BRR blocks, Gaussian table, envelope
 timings, echo addressing and FIR tap order, timers, IPL mapping, ports,
-resampling).
+resampling; `tests/system.rs`: IPL boot and upload protocol end to end,
+a keyed-on BRR voice, catch-up conversion, SPC load/save). Any
+`testdata/spc/*.spc` files (not provided, never committed) are also
+rendered for one second each.
 
 ## Dependencies
 
 `chip8-core`, `mos6502`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
-`mos6502`. Both frontends use
+`mos6502`, `snes-apu` only on `spc700`. Both frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a
 64x32 monochrome display needs. It is much lighter than a `winit` + `pixels`

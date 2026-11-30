@@ -5,8 +5,10 @@
 //!
 //! This crate performs no I/O and is `no_std` (it needs `alloc` for the
 //! ARAM and the sample buffer). The SPC700 core lives in the `spc700`
-//! crate; a thin adapter implements its bus trait on top of
-//! [`Apu::read`], [`Apu::write`] and [`Apu::tick`].
+//! crate; [`SnesApu`] wires it in through a thin adapter that implements
+//! its bus trait on top of [`Apu::read`], [`Apu::write`] and
+//! [`Apu::tick`]. `SnesApu` is the type an SNES system (or an SPC
+//! player) drives; [`spc`] parses `.spc` snapshot files.
 //!
 //! S-SMP memory map (fullsnes "SNES APU Memory and I/O Map", Anomie's
 //! SPC700 notes):
@@ -41,6 +43,8 @@ extern crate alloc;
 
 pub mod dsp;
 mod resample;
+pub mod spc;
+mod system;
 
 #[cfg(test)]
 mod tests;
@@ -51,6 +55,9 @@ use alloc::vec::Vec;
 pub use dsp::Dsp;
 pub use resample::MAX_BUFFERED_FRAMES;
 use resample::Resampler;
+pub use spc::{SpcError, SpcFile};
+pub use spc700;
+pub use system::{MASTER_CLOCK_NTSC, SnesApu};
 
 /// SPC700 clock in Hz (24.576 MHz / 24).
 pub const SPC_CLOCK: u32 = 1_024_000;

@@ -351,6 +351,28 @@ impl Dsp {
         }
     }
 
+    /// Restores all 128 registers from a snapshot (SPC files) without the
+    /// side effects of [`Dsp::write`]: ENDX keeps its value, a set KON
+    /// is latched for the next KON poll, voices restart idle and the
+    /// internal counters restart as after a soft reset (as blargg's
+    /// `snes_spc` does when loading an SPC).
+    pub fn load_registers(&mut self, regs: &[u8; REGISTER_COUNT]) {
+        let fresh = Dsp::new();
+        self.voices = fresh.voices;
+        self.kon = 0;
+        self.koff = 0;
+        self.echo_hist = fresh.echo_hist;
+        self.echo_length = 0;
+        self.regs = *regs;
+        self.new_kon = self.r(reg::KON);
+        self.esa = self.r(reg::ESA);
+        self.noise = 0x4000;
+        self.every_other_sample = true;
+        self.echo_hist_pos = 0;
+        self.echo_offset = 0;
+        self.counter = 0;
+    }
+
     /// All 128 registers.
     pub fn registers(&self) -> &[u8; REGISTER_COUNT] {
         &self.regs

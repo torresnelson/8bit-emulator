@@ -89,6 +89,9 @@ workspace; there is no Python code or pytest here.
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |
 | SNES APU unit tests | `cargo test -p snes-apu` (DSP only: `cargo test -p snes-apu dsp::`) |
+| SNES APU system (SPC700 + APU) | `cargo test -p snes-apu --test system -- --nocapture` (renders `testdata/spc/*.spc` if present) |
+| SPC to WAV | `cargo run --release -p snes-apu --example spc_play -- <file.spc> <out.wav> [seconds]` |
+| SPC700 unit tests | `cargo test -p spc700 --lib` |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
 | Web site build | `bash scripts/build-web.sh` (-> `target/web`) |
 | Web end to end (Node + Chromium) | `bash scripts/web-check.sh <rom.nes> [out-dir]` (outside `scripts/dev`; screenshots in `target/web-check`) |
@@ -181,9 +184,12 @@ case weekly and when `crates/mos6502` changes.
   48 kHz, then five viewport screenshots with the title screen and
   the canvas at about 89% of the height on landscape phones.
 - `snes-apu`: 45 unit tests (31 S-DSP tests in `src/dsp/tests.rs`, 14
-  memory map, timer, port and audio output tests in `src/tests.rs`), all
-  passing in well under a second; no reference suite yet (SPC files and
-  SPC700 suites need the CPU).
+  memory map, timer, port and audio output tests in `src/tests.rs`) plus
+  9 tests in `tests/system.rs` (IPL boot and upload protocol, BRR voice,
+  catch-up conversion, SPC load/save/errors), all passing in well under
+  a second. `spc_files_in_testdata_render` prints `skipping ...` without
+  `testdata/spc/`. The round-trip test leaves a generated
+  `target/tmp/square.spc` for trying `spc_play`.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

@@ -43,8 +43,11 @@ the `nes_` prefix is historical and serves every machine. Exports (all
 `nes_load_system(system) -> i32` (`SYSTEM_NES` 0, `SYSTEM_GB` 1,
 `SYSTEM_GBC` 2, `SYSTEM_SNES` 3; 0 ok, 1 error with the reason in the
 message), `nes_load()` (= NES), `nes_frame_width()`,
-`nes_frame_height()` (the SNES switches between 224 and 239 lines;
-`draw()` re-reads it and resizes the canvas), `nes_frame_rate() -> f64`, `nes_button_mask()` (the
+`nes_frame_height()` (the SNES switches between 224 and 239 lines, 512
+wide in hi-res and 448/478 lines interlaced; `draw()` re-reads it and
+resizes the canvas), `nes_display_width()`, `nes_display_height()` (the
+base size that sets the `--ar-w`/`--ar-h` aspect, so a 512x224 frame
+shows at 256:224 with every pixel kept), `nes_frame_rate() -> f64`, `nes_button_mask()` (the
 `pad` bits the machine reads; 0 before a load), `nes_run_frame() -> i32`
 (0 ok, 1 stopped, 2 no game), `nes_frame_ptr() -> *const u32` (width x
 height RGBA words, little-endian R,G,B,A bytes for `ImageData`),

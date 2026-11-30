@@ -5,7 +5,9 @@
 //! `.gbc` run the Game Boy (DMG or CGB from the cartridge header), `.sfc`
 //! and `.smc` the SNES, anything else the NES. The window follows the
 //! machine's picture size (NES 256x240, Game Boy 160x144, SNES 256x224),
-//! scaled by an integer factor to about [`TARGET_HEIGHT`] pixels, and the
+//! scaled by an integer factor to about [`TARGET_HEIGHT`] pixels; SNES
+//! hi-res and interlaced frames (512 wide, 448 lines) are squeezed into
+//! that window at the base aspect (see [`system::display_size`]), and the
 //! machine runs at its own frame rate (NTSC NES about 60.1 Hz), paced by
 //! wall-clock time independently of the window refresh rate. Both
 //! controllers can be driven by the keyboard (remappable) and by
@@ -82,18 +84,27 @@ fn window_scale(height: usize) -> usize {
     (TARGET_HEIGHT / height.max(1)).max(1)
 }
 
-/// Scales a `width`-pixel-wide frame by `scale` with nearest-neighbor
-/// sampling into `out` (`width * scale` by `frame.len() / width * scale`).
-fn scale_frame(frame: &[u32], width: usize, scale: usize, out: &mut [u32]) {
-    let out_width = width * scale;
-    for (y, row) in frame.chunks_exact(width).enumerate() {
-        let start = y * scale * out_width;
-        let line = &mut out[start..start + out_width];
-        for (x, &rgb) in row.iter().enumerate() {
-            line[x * scale..(x + 1) * scale].fill(rgb);
+/// Scales a `width`-pixel-wide frame with nearest-neighbor sampling into
+/// `out`, `out_width` x `out_height` pixels. Integer ratios replicate
+/// pixels evenly (3x for 256 -> 768); a SNES hi-res or interlaced frame
+/// (512 wide or 448 lines) is squeezed into the same window, keeping the
+/// base aspect.
+fn scale_frame(frame: &[u32], width: usize, out: &mut [u32], out_width: usize) {
+    let height = frame.len() / width;
+    let out_height = out.len() / out_width;
+    let columns: Vec<usize> = (0..out_width).map(|x| x * width / out_width).collect();
+    let mut prev_row = usize::MAX;
+    for y in 0..out_height {
+        let src_row = y * height / out_height;
+        let start = y * out_width;
+        if src_row == prev_row {
+            out.copy_within(start - out_width..start, start);
+            continue;
         }
-        for copy in 1..scale {
-            out.copy_within(start..start + out_width, start + copy * out_width);
+        prev_row = src_row;
+        let row = &frame[src_row * width..(src_row + 1) * width];
+        for (pixel, &x) in out[start..start + out_width].iter_mut().zip(&columns) {
+            *pixel = row[x];
         }
     }
 }
@@ -113,7 +124,9 @@ fn run() -> Result<(), String> {
     let rom = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let mut machine = system::load(kind, &rom).map_err(|e| format!("cannot load {path}: {e}"))?;
 
-    let (width, height) = machine.screen_size();
+    // The window follows the logical size, so it keeps its size when a
+    // SNES game switches to hi-res or interlace mid-play.
+    let (width, height) = machine.display_size();
     let scale = window_scale(height);
     let (window_width, window_height) = (width * scale, height * scale);
     let name = std::path::Path::new(&path)
@@ -178,15 +191,15 @@ fn run() -> Result<(), String> {
             samples.clear();
         }
 
-        // The picture size can change between frames (SNES overscan);
-        // minifb stretches a differently sized buffer to the window.
+        // The picture size can change between frames (SNES overscan,
+        // hi-res, interlace); it is scaled to the fixed window size.
         let (width, height) = machine.screen_size();
         frame.resize(width * height, 0);
-        buffer.resize(width * height * scale * scale, 0);
+        buffer.resize(window_width * window_height, 0);
         machine.frame_rgb(&mut frame);
-        scale_frame(&frame, width, scale, &mut buffer);
+        scale_frame(&frame, width, &mut buffer, window_width);
         window
-            .update_with_buffer(&buffer, width * scale, height * scale)
+            .update_with_buffer(&buffer, window_width, window_height)
             .map_err(|e| format!("cannot update window: {e}"))?;
     }
     Ok(())
@@ -246,7 +259,7 @@ mod tests {
             frame[0] = 0xFFFFFF;
             frame[width * height - 1] = 0xB53120;
             let mut out = vec![0u32; out_w * out_h];
-            scale_frame(&frame, width, scale, &mut out);
+            scale_frame(&frame, width, &mut out, out_w);
             for y in 0..scale {
                 for x in 0..scale {
                     assert_eq!(out[y * out_w + x], 0xFFFFFF);
@@ -257,5 +270,24 @@ mod tests {
             assert_eq!(out[scale], 0x0F0F0F);
             assert_eq!(out[scale * out_w], 0x0F0F0F);
         }
+    }
+
+    #[test]
+    fn hires_frames_fill_the_base_window() {
+        // A 512x448 SNES frame in the 768x672 window of a 256x224 game:
+        // every source column and line lands in the window, none is
+        // dropped, and the corners stay in the corners.
+        let (width, height) = (512, 448);
+        let (out_w, out_h) = (768, 672);
+        let frame: Vec<u32> = (0..width * height).map(|i| i as u32).collect();
+        let mut out = vec![u32::MAX; out_w * out_h];
+        scale_frame(&frame, width, &mut out, out_w);
+        assert_eq!(out[0], 0);
+        assert_eq!(out[out_w * out_h - 1], (width * height - 1) as u32);
+        let mut seen = vec![false; width * height];
+        for &p in &out {
+            seen[p as usize] = true;
+        }
+        assert!(seen.iter().all(|&s| s), "every source pixel is shown");
     }
 }

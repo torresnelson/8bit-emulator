@@ -2,7 +2,8 @@
 
 Multi-system retro console emulator (NES, Game Boy, Game Boy Color,
 SNES) in Rust (cargo workspace under `crates/`).
-GitHub: `torresnelson/retrobox` (private), default branch `master`.
+GitHub: `torresnelson/retrobox` (public, for Pages), default branch
+`master`.
 
 ## Commands
 

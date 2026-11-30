@@ -15,6 +15,12 @@
 //! evaluation for the next scanline happens at once on dot 257 (instead of
 //! over dots 65-256) and their patterns are fetched there too.
 //!
+//! Every address the PPU drives (rendering fetches, `PPUADDR` and
+//! `PPUDATA` accesses) is reported to the cartridge through
+//! [`Cartridge::notify_ppu_a12`] with a running dot counter, so mappers
+//! that watch A12 (MMC3) need no PPU changes. The sprite fetches of dots
+//! 257-320 are reported together at dot 257.
+//!
 //! Output is a 256x240 buffer of palette indices (`$00-$3F`); convert with
 //! [`NES_PALETTE`].
 
@@ -126,6 +132,8 @@ pub struct Ppu {
     odd_frame: bool,
     /// Frames completed (incremented when vblank starts).
     frame: u64,
+    /// Dots since power-on, passed to [`Cartridge::notify_ppu_a12`].
+    cycle: u64,
     nmi_pending: bool,
 
     // Background pipeline.
@@ -173,6 +181,7 @@ impl Ppu {
             dot: 0,
             odd_frame: false,
             frame: 0,
+            cycle: 0,
             nmi_pending: false,
             nt_latch: 0,
             at_latch: 0,
@@ -279,7 +288,7 @@ impl Ppu {
     // ---- CPU-facing registers ----
 
     /// Reads register `$2000 + (reg & 7)` with its side effects.
-    pub fn read_register(&mut self, reg: u16, cart: &Cartridge) -> u8 {
+    pub fn read_register(&mut self, reg: u16, cart: &mut Cartridge) -> u8 {
         let value = match reg & 7 {
             // PPUSTATUS: flags in bits 5-7, stale bus in bits 0-4. Reading
             // clears vblank and the write toggle.
@@ -296,11 +305,11 @@ impl Ppu {
             7 => {
                 let addr = self.v & 0x3FFF;
                 let value = if addr >= 0x3F00 {
-                    self.read_buffer = self.vram_read(addr - 0x1000, cart);
+                    self.read_buffer = self.fetch(addr - 0x1000, cart);
                     (self.vram_read(addr, cart) & 0x3F) | (self.io_latch & 0xC0)
                 } else {
                     let buffered = self.read_buffer;
-                    self.read_buffer = self.vram_read(addr, cart);
+                    self.read_buffer = self.fetch(addr, cart);
                     buffered
                 };
                 self.increment_v();
@@ -377,6 +386,9 @@ impl Ppu {
                 } else {
                     self.t = (self.t & 0xFF00) | u16::from(value);
                     self.v = self.t;
+                    // Outside rendering `v` drives the PPU address bus;
+                    // games toggle A12 this way to clock the MMC3 counter.
+                    cart.notify_ppu_a12(self.v & 0x3FFF, self.cycle);
                 }
                 self.w = !self.w;
             }
@@ -414,6 +426,8 @@ impl Ppu {
             // $2000=$2400 (A), $2800=$2C00 (B).
             Mirroring::Horizontal => ((addr >> 1) & 0x0400) | (addr & 0x03FF),
             Mirroring::FourScreen => addr,
+            Mirroring::SingleScreenLower => addr & 0x03FF,
+            Mirroring::SingleScreenUpper => 0x0400 | (addr & 0x03FF),
         }
     }
 
@@ -437,9 +451,18 @@ impl Ppu {
         }
     }
 
-    /// Writes the PPU address space (`$0000-$3FFF`).
+    /// A read the PPU drives on its bus: tells the mapper the address
+    /// (A12 watchers such as MMC3), then reads it.
+    fn fetch(&mut self, addr: u16, cart: &mut Cartridge) -> u8 {
+        cart.notify_ppu_a12(addr & 0x3FFF, self.cycle);
+        self.vram_read(addr, cart)
+    }
+
+    /// Writes the PPU address space (`$0000-$3FFF`) and tells the mapper
+    /// the address.
     pub fn vram_write(&mut self, addr: u16, value: u8, cart: &mut Cartridge) {
         let addr = addr & 0x3FFF;
+        cart.notify_ppu_a12(addr, self.cycle);
         match addr {
             0x0000..=0x1FFF => cart.chr_write(addr, value),
             0x2000..=0x3EFF => {
@@ -452,7 +475,7 @@ impl Ppu {
     // ---- Timing and rendering ----
 
     /// Advances one PPU dot.
-    pub fn tick(&mut self, cart: &Cartridge) {
+    pub fn tick(&mut self, cart: &mut Cartridge) {
         let visible = self.scanline < 240;
         let pre_render = self.scanline == PRE_RENDER_SCANLINE;
         let dot = self.dot;
@@ -485,6 +508,7 @@ impl Ppu {
                 } else {
                     self.sprite_count = 0;
                 }
+                self.fetch_empty_sprite_slots(cart);
             }
         } else if dot == 257 {
             self.sprite_count = 0;
@@ -494,6 +518,7 @@ impl Ppu {
     }
 
     fn advance(&mut self) {
+        self.cycle += 1;
         self.dot += 1;
         // Odd frames with rendering on jump from (261, 339) to (0, 0).
         if self.scanline == PRE_RENDER_SCANLINE
@@ -515,22 +540,22 @@ impl Ppu {
 
     /// Background tile fetches, shifter updates and `v` increments for one
     /// dot of a visible or pre-render scanline (rendering enabled).
-    fn background_fetch(&mut self, dot: u16, pre_render: bool, cart: &Cartridge) {
+    fn background_fetch(&mut self, dot: u16, pre_render: bool, cart: &mut Cartridge) {
         if (2..=257).contains(&dot) || (321..=337).contains(&dot) {
             self.shift_background();
             match (dot - 1) % 8 {
                 0 => {
                     self.load_background_shifters();
-                    self.nt_latch = self.vram_read(0x2000 | (self.v & 0x0FFF), cart);
+                    self.nt_latch = self.fetch(0x2000 | (self.v & 0x0FFF), cart);
                 }
                 2 => {
                     let v = self.v;
                     let addr = 0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07);
                     let shift = ((v >> 4) & 0x04) | (v & 0x02);
-                    self.at_latch = (self.vram_read(addr, cart) >> shift) & 0x03;
+                    self.at_latch = (self.fetch(addr, cart) >> shift) & 0x03;
                 }
-                4 => self.pattern_lo_latch = self.vram_read(self.bg_pattern_addr(), cart),
-                6 => self.pattern_hi_latch = self.vram_read(self.bg_pattern_addr() + 8, cart),
+                4 => self.pattern_lo_latch = self.fetch(self.bg_pattern_addr(), cart),
+                6 => self.pattern_hi_latch = self.fetch(self.bg_pattern_addr() + 8, cart),
                 7 => self.increment_coarse_x(),
                 _ => {}
             }
@@ -614,7 +639,7 @@ impl Ppu {
     /// Selects the first 8 sprites in range of the next scanline and
     /// fetches their pattern rows. Sets the overflow flag when more than 8
     /// are in range (the hardware's buggy diagonal scan is not modeled).
-    fn evaluate_sprites(&mut self, cart: &Cartridge) {
+    fn evaluate_sprites(&mut self, cart: &mut Cartridge) {
         let height = self.sprite_height();
         self.sprite_count = 0;
         for n in 0..64 {
@@ -647,7 +672,7 @@ impl Ppu {
                 };
                 table + u16::from(tile) * 16 + row
             };
-            let (mut lo, mut hi) = (self.vram_read(addr, cart), self.vram_read(addr + 8, cart));
+            let (mut lo, mut hi) = (self.fetch(addr, cart), self.fetch(addr + 8, cart));
             if attr & 0x40 != 0 {
                 lo = lo.reverse_bits();
                 hi = hi.reverse_bits();
@@ -660,6 +685,24 @@ impl Ppu {
                 is_sprite_zero: n == 0,
             };
             self.sprite_count += 1;
+        }
+    }
+
+    /// The hardware fetches tile `$FF` for each unused sprite slot (also
+    /// on the pre-render line), so A12 follows the sprite pattern table
+    /// every rendered scanline. Only the mapper sees these fetches.
+    fn fetch_empty_sprite_slots(&mut self, cart: &mut Cartridge) {
+        let addr = if self.sprite_height() == 16 {
+            // Tile $FF: odd => table $1000, tile pair $FE/$FF.
+            0x1FE0
+        } else if self.ctrl & ctrl::SPRITE_TABLE != 0 {
+            0x1FF0
+        } else {
+            0x0FF0
+        };
+        for _ in self.sprite_count..8 {
+            cart.notify_ppu_a12(addr, self.cycle);
+            cart.notify_ppu_a12(addr + 8, self.cycle);
         }
     }
 

@@ -1,11 +1,12 @@
-//! iNES / NES 2.0 parsing and the NROM (mapper 0) cartridge.
+//! iNES / NES 2.0 parsing and the cartridge (memory plus mapper).
 //!
-//! Reference: NESdev wiki, "INES", "NES 2.0" and "NROM".
+//! Reference: NESdev wiki, "INES" and "NES 2.0".
 
+use alloc::boxed::Box;
 use alloc::vec;
-use alloc::vec::Vec;
 
 use crate::Error;
+use crate::mapper::{self, CartMemory, Mapper};
 
 /// Size of the iNES header.
 pub const HEADER_SIZE: usize = 16;
@@ -29,12 +30,17 @@ pub enum Format {
     Nes2,
 }
 
-/// Nametable mirroring wired by the cartridge.
+/// Nametable mirroring, wired by the cartridge or set by its mapper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mirroring {
     Horizontal,
     Vertical,
+    /// Four nametables (the cartridge adds 2K of VRAM).
     FourScreen,
+    /// All four nametables show the first 1K of CIRAM (MMC1, AxROM).
+    SingleScreenLower,
+    /// All four nametables show the second 1K of CIRAM.
+    SingleScreenUpper,
 }
 
 /// Parsed iNES / NES 2.0 header.
@@ -122,22 +128,17 @@ impl Header {
     }
 }
 
-/// Cartridge contents. Only mapper 0 (NROM) is supported for now.
+/// A cartridge: parsed header, ROM/RAM contents and the board's mapper.
 ///
-/// NROM boards have no registers. Besides the ROMs this models 8K of PRG
-/// RAM at `$6000-$7FFF` (only Family Basic has it on real NROM boards,
-/// but emulators commonly provide it) and 8K of CHR RAM when the header
-/// declares no CHR ROM.
+/// Supported boards are listed in [`mapper::SUPPORTED_MAPPERS`]. Every
+/// cartridge gets 8K of PRG RAM in [`CartMemory::prg_ram`] and 8K of CHR
+/// RAM when the header declares no CHR ROM; the mapper decides what is
+/// visible where.
 #[derive(Debug, Clone)]
 pub struct Cartridge {
     pub header: Header,
-    pub prg_rom: Vec<u8>,
-    /// CHR ROM as stored in the file; empty for CHR RAM boards.
-    pub chr_rom: Vec<u8>,
-    /// CHR RAM (8K) when `chr_rom` is empty, otherwise empty.
-    pub chr_ram: Vec<u8>,
-    /// PRG RAM at `$6000-$7FFF`.
-    pub prg_ram: Vec<u8>,
+    pub mem: CartMemory,
+    mapper: Box<dyn Mapper>,
 }
 
 impl Cartridge {
@@ -151,77 +152,72 @@ impl Cartridge {
                 actual: data.len(),
             });
         }
-        if header.mapper != 0 {
-            return Err(Error::UnsupportedMapper {
-                mapper: header.mapper,
-            });
-        }
-        // NROM-128 (16K, mirrored) or NROM-256 (32K).
-        if header.prg_rom_size != PRG_UNIT && header.prg_rom_size != 2 * PRG_UNIT {
-            return Err(Error::UnsupportedPrgSize {
-                size: header.prg_rom_size,
-            });
-        }
         let prg_start = HEADER_SIZE + if header.trainer { TRAINER_SIZE } else { 0 };
         let chr_start = prg_start + header.prg_rom_size;
-        let chr_ram = if header.chr_rom_size == 0 {
-            vec![0; CHR_RAM_SIZE]
-        } else {
-            Vec::new()
+        let chr_is_ram = header.chr_rom_size == 0;
+        let mem = CartMemory {
+            prg_rom: data[prg_start..chr_start].to_vec(),
+            chr: if chr_is_ram {
+                vec![0; CHR_RAM_SIZE]
+            } else {
+                data[chr_start..chr_start + header.chr_rom_size].to_vec()
+            },
+            chr_is_ram,
+            prg_ram: vec![0; PRG_RAM_SIZE],
+            mirroring: header.mirroring,
         };
+        let mapper = mapper::create(&header, &mem)?;
         Ok(Cartridge {
             header,
-            prg_rom: data[prg_start..chr_start].to_vec(),
-            chr_rom: data[chr_start..chr_start + header.chr_rom_size].to_vec(),
-            chr_ram,
-            prg_ram: vec![0; PRG_RAM_SIZE],
+            mem,
+            mapper,
         })
     }
 
-    /// Nametable mirroring wired by the board.
+    /// Assembles a cartridge from parts, bypassing [`mapper::create`]
+    /// (custom boards, tests).
+    pub fn with_mapper(header: Header, mem: CartMemory, mapper: Box<dyn Mapper>) -> Cartridge {
+        Cartridge {
+            header,
+            mem,
+            mapper,
+        }
+    }
+
+    /// Current nametable mirroring (the mapper may change it).
     pub fn mirroring(&self) -> Mirroring {
-        self.header.mirroring
+        self.mapper.mirroring(&self.mem)
     }
 
-    /// CPU read: PRG RAM in `$6000-$7FFF`, PRG ROM in `$8000-$FFFF` (a 16K
-    /// NROM-128 image is mirrored at `$C000`). Other addresses return
-    /// `None` (open bus).
+    /// CPU read in `$4020-$FFFF` without side effects. `None` means open
+    /// bus.
     pub fn cpu_read(&self, addr: u16) -> Option<u8> {
-        match addr {
-            0x6000..=0x7FFF => Some(self.prg_ram[usize::from(addr - 0x6000) % PRG_RAM_SIZE]),
-            0x8000..=0xFFFF if !self.prg_rom.is_empty() => {
-                let offset = usize::from(addr - 0x8000) % self.prg_rom.len();
-                Some(self.prg_rom[offset])
-            }
-            _ => None,
-        }
+        self.mapper.cpu_read(&self.mem, addr)
     }
 
-    /// CPU write: only PRG RAM is writable; NROM ignores writes to ROM.
+    /// CPU write in `$4020-$FFFF` (PRG RAM, mapper registers).
     pub fn cpu_write(&mut self, addr: u16, value: u8) {
-        if let 0x6000..=0x7FFF = addr {
-            self.prg_ram[usize::from(addr - 0x6000) % PRG_RAM_SIZE] = value;
-        }
+        self.mapper.cpu_write(&mut self.mem, addr, value);
     }
 
     /// PPU read in the pattern tables, `$0000-$1FFF`.
     pub fn chr_read(&self, addr: u16) -> u8 {
-        let chr = if self.chr_rom.is_empty() {
-            &self.chr_ram
-        } else {
-            &self.chr_rom
-        };
-        if chr.is_empty() {
-            return 0;
-        }
-        chr[usize::from(addr & 0x1FFF) % chr.len()]
+        self.mapper.chr_read(&self.mem, addr & 0x1FFF)
     }
 
     /// PPU write in the pattern tables. Only CHR RAM is writable.
     pub fn chr_write(&mut self, addr: u16, value: u8) {
-        if self.chr_rom.is_empty() && !self.chr_ram.is_empty() {
-            let len = self.chr_ram.len();
-            self.chr_ram[usize::from(addr & 0x1FFF) % len] = value;
-        }
+        self.mapper.chr_write(&mut self.mem, addr & 0x1FFF, value);
+    }
+
+    /// Level of the mapper's IRQ output.
+    pub fn irq_pending(&self) -> bool {
+        self.mapper.irq_pending()
+    }
+
+    /// Tells the mapper about a PPU bus address (see
+    /// [`Mapper::notify_ppu_a12`]).
+    pub fn notify_ppu_a12(&mut self, addr: u16, ppu_cycle: u64) {
+        self.mapper.notify_ppu_a12(addr, ppu_cycle);
     }
 }

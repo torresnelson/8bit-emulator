@@ -25,25 +25,38 @@
 //! # Interrupts
 //!
 //! `IE` (`$FFFF`) and `IF` (`$FF0F`) belong to the system, not the CPU.
-//! The CPU asks for [`Bus::pending_interrupts`] (`IE & IF & $1F`) at
-//! instruction boundaries, while halted and inside the `HALT` instruction,
-//! and calls [`Bus::acknowledge_interrupt`] with the single bit it
-//! dispatches so the system clears it in `IF`. These queries are not
-//! memory cycles and do not call `tick`.
+//! The CPU asks for [`Bus::pending_interrupts`] (`IE & IF & $1F`) and
+//! calls [`Bus::acknowledge_interrupt`] with the single bit it dispatches
+//! so the system clears it in `IF`. These queries are not memory cycles
+//! and do not call `tick`.
+//!
+//! Interrupts are sampled at the end of the opcode fetch M-cycle, the
+//! moment the opcode would be read: [`Cpu::step`] ticks the fetch cycle,
+//! then either reads the opcode or turns the cycle into the first of the
+//! 5 dispatch cycles. So an interrupt raised during the fetch cycle is
+//! taken before that instruction. While halted the CPU samples
+//! [`Bus::halt_pending_interrupts`] instead (a DMG samples in the middle
+//! of each M-cycle); the timing follows SameBoy and Mooneye's
+//! `di_timing`, `halt_ime*_timing*` and `ppu/intr_*` tests.
 //!
 //! Behavior implemented:
 //!
 //! - `EI` enables `IME` after the following instruction (`EI; DI` keeps
 //!   interrupts off); `RETI` enables it at once; `DI` cancels a pending
 //!   `EI`.
-//! - Dispatch takes 5 M-cycles: two internal cycles, the push of `PC`
-//!   (high byte first) and one cycle to load the vector. Priority is the
+//! - Dispatch takes 5 M-cycles: the aborted opcode fetch, two internal
+//!   cycles and the push of `PC` (high byte first). Priority is the
 //!   lowest bit: VBlank `$40`, LCD STAT `$48`, Timer `$50`, Serial `$58`,
 //!   Joypad `$60`. The vector is chosen after the high byte is pushed, so
 //!   a push that overwrites `IE` can cancel the dispatch (`PC = $0000`), as
 //!   Mooneye's `ie_push` test expects.
-//! - `HALT` stops fetching until `IE & IF` is non-zero. Waking with `IME`
-//!   set costs one extra M-cycle before the dispatch. With `IME` clear and
+//! - `HALT` stops fetching until `IE & IF` is non-zero. Each halted
+//!   [`Cpu::step`] is one M-cycle; the one that sees the interrupt
+//!   continues with the dispatch (`IME` set, 4 more cycles) or the next
+//!   instruction (`IME` clear, its fetch read ends the cycle). The first
+//!   halted cycle samples at its end (the end of `HALT`), the second does
+//!   not sample, later ones use [`Bus::halt_pending_interrupts`]. With
+//!   `IME` clear and
 //!   an interrupt already pending, `HALT` does not halt and the next opcode
 //!   byte is read twice (the HALT bug). After `EI; HALT` with an interrupt
 //!   pending, the interrupt returns to the `HALT` itself.
@@ -96,8 +109,8 @@ pub mod interrupts {
     pub const ALL: u8 = 0x1F;
 }
 
-/// M-cycles taken by an interrupt dispatch (one more when it wakes the
-/// CPU from `HALT`).
+/// M-cycles taken by an interrupt dispatch, including the aborted opcode
+/// fetch (or the halted cycle that woke the CPU).
 pub const INTERRUPT_MCYCLES: u32 = 5;
 
 /// Memory, devices and interrupt lines as seen by the CPU.
@@ -119,6 +132,14 @@ pub trait Bus {
 
     /// Requested and enabled interrupts: `IE & IF & $1F`.
     fn pending_interrupts(&mut self) -> u8;
+
+    /// `IE & IF & $1F` as a halted CPU samples it during the M-cycle that
+    /// was just ticked. A DMG samples in the middle of the cycle, a CGB at
+    /// its start. Defaults to [`Bus::pending_interrupts`] (the end of the
+    /// cycle).
+    fn halt_pending_interrupts(&mut self) -> u8 {
+        self.pending_interrupts()
+    }
 
     /// Clears the given single bit in `IF`: the CPU is dispatching it.
     fn acknowledge_interrupt(&mut self, mask: u8);
@@ -177,6 +198,9 @@ pub struct Cpu {
     pub halted: bool,
     /// HALT bug armed: the next opcode fetch does not increment `PC`.
     pub halt_bug: bool,
+    /// Halted M-cycles since `HALT`, saturating at 2 (picks how the
+    /// halted CPU samples interrupts).
+    pub halt_cycles: u8,
     /// In `STOP` mode. The system clears it to resume (for example on a
     /// joypad press); while set, [`Cpu::step`] idles one M-cycle.
     pub stopped: bool,
@@ -209,6 +233,7 @@ impl Cpu {
             ei_pending: false,
             halted: false,
             halt_bug: false,
+            halt_cycles: 0,
             stopped: false,
             mcycles: 0,
         }
@@ -322,16 +347,22 @@ impl Cpu {
             self.idle(bus);
             return Ok(1);
         }
+        // The opcode fetch cycle (or one halted cycle). Interrupts are
+        // sampled where its read would happen.
+        self.idle(bus);
         if self.halted {
-            if bus.pending_interrupts() & interrupts::ALL == 0 {
-                self.idle(bus);
+            let pending = match self.halt_cycles {
+                // The end of `HALT` itself.
+                0 => bus.pending_interrupts(),
+                // Nothing new to see until the next cycle's sample.
+                1 => 0,
+                _ => bus.halt_pending_interrupts(),
+            };
+            self.halt_cycles = self.halt_cycles.saturating_add(1).min(2);
+            if pending & interrupts::ALL == 0 {
                 return Ok(1);
             }
             self.halted = false;
-            if self.ime {
-                // Leaving HALT takes one cycle before the dispatch.
-                self.idle(bus);
-            }
         }
         if self.ime && bus.pending_interrupts() & interrupts::ALL != 0 {
             self.dispatch(bus);
@@ -343,7 +374,7 @@ impl Cpu {
             self.ime = true;
         }
         let opcode_addr = self.pc;
-        let opcode = self.fetch_opcode(bus);
+        let opcode = self.read_opcode(bus);
         if let Err(e) = self.execute(bus, opcode, ei_applied) {
             self.pc = opcode_addr;
             return Err(e);
@@ -356,10 +387,11 @@ impl Cpu {
         (self.mcycles - start) as u32
     }
 
-    /// Interrupt dispatch: 2 internal cycles, push PC (high byte first),
-    /// then one cycle to jump to the vector. The vector is picked after the
-    /// high byte is pushed: if that write cleared the request (a push into
-    /// `IE`), no interrupt is acknowledged and PC becomes `$0000`.
+    /// Interrupt dispatch after the aborted opcode fetch cycle: 2 internal
+    /// cycles, then push PC (high byte first); the next step fetches from
+    /// the vector. The vector is picked after the high byte is pushed: if
+    /// that write cleared the request (a push into `IE`), no interrupt is
+    /// acknowledged and PC becomes `$0000`.
     fn dispatch(&mut self, bus: &mut impl Bus) {
         self.ime = false;
         self.idle(bus);
@@ -378,7 +410,6 @@ impl Cpu {
             bus.acknowledge_interrupt(1 << index);
             0x0040 + 8 * index as u16
         };
-        self.idle(bus);
     }
 
     // Cycle helpers: each is exactly one M-cycle.
@@ -400,8 +431,10 @@ impl Cpu {
         bus.write(addr, value);
     }
 
-    fn fetch_opcode(&mut self, bus: &mut impl Bus) -> u8 {
-        let op = self.read_cycle(bus, self.pc);
+    /// Reads the opcode at the end of the fetch cycle [`Cpu::step`]
+    /// already ticked.
+    fn read_opcode(&mut self, bus: &mut impl Bus) -> u8 {
+        let op = bus.read(self.pc);
         if self.halt_bug {
             self.halt_bug = false;
         } else {

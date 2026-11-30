@@ -36,10 +36,10 @@
 //! The STAT interrupt is the rising edge of the OR of the enabled
 //! sources (the LY = LYC line and the current mode's source), so a
 //! source that turns on while another holds the line high is
-//! "blocked". STAT and VBlank interrupts reach IF 2 dots after the
-//! event: an interim offset that lines them up with where the `sm83`
-//! core samples interrupts (after the last M-cycle of an instruction)
-//! for the Mooneye tests that already pass.
+//! "blocked". Interrupts are requested at the event's dot; the `sm83`
+//! core samples them at the end of each opcode fetch cycle (mid-cycle
+//! while halted on DMG), which lines up with Mooneye's `ppu/intr_*`
+//! tests.
 //!
 //! CPU access: [`Ppu::cpu_read_vram`] and friends return `$FF` (reads)
 //! or drop the write while the PPU owns VRAM or OAM, and CGB palette
@@ -103,8 +103,6 @@ const LCD_ON_RENDER_DOT: u32 = 84;
 const MODE2_ARM_DOT: u32 = DOTS_PER_LINE - 2;
 /// [`MODE2_ARM_DOT`] for the LCD-on line 0.
 const LCD_ON_MODE2_ARM_DOT: u32 = LCD_ON_LINE_DOTS - 2;
-/// Dots between a PPU interrupt event and its IF bit.
-const IRQ_DELAY_DOTS: u8 = 2;
 
 /// Classic green DMG shades, lightest first.
 pub const DMG_GREEN: [u32; 4] = [0xE0F8D0, 0x88C070, 0x346856, 0x081820];
@@ -227,10 +225,6 @@ pub struct Ppu {
     dmg_shades: [u32; 4],
     /// Interrupt bits requested since the last [`Ppu::take_interrupts`].
     interrupts: u8,
-    /// Interrupt bits on their way to [`Ppu::interrupts`].
-    delayed_irq: u8,
-    /// Dots until `delayed_irq` is delivered.
-    delayed_irq_dots: u8,
     /// Mode 0 started since the last [`Ppu::take_hblank`].
     hblank: bool,
 }
@@ -284,8 +278,6 @@ impl Ppu {
             frame_count: 0,
             dmg_shades: DMG_GREEN,
             interrupts: 0,
-            delayed_irq: 0,
-            delayed_irq_dots: 0,
             hblank: false,
         }
     }
@@ -521,8 +513,6 @@ impl Ppu {
             self.mode = Mode::HBlank;
             self.blocked = Blocked::default();
             self.off_dots = 0;
-            self.interrupts |= core::mem::take(&mut self.delayed_irq);
-            self.delayed_irq_dots = 0;
             let blank = self.blank_color();
             self.frame.fill(blank);
         } else if !was_on && self.lcd_on() {
@@ -563,12 +553,6 @@ impl Ppu {
                 self.frame_count += 1;
             }
             return;
-        }
-        if self.delayed_irq_dots > 0 {
-            self.delayed_irq_dots -= 1;
-            if self.delayed_irq_dots == 0 {
-                self.interrupts |= core::mem::take(&mut self.delayed_irq);
-            }
         }
         self.dot += 1;
         let line_dots = if self.lcd_on_line {
@@ -751,16 +735,8 @@ impl Ppu {
         }
     }
 
-    /// Requests `bits` after [`IRQ_DELAY_DOTS`].
     fn raise(&mut self, bits: u8) {
-        if IRQ_DELAY_DOTS == 0 {
-            self.interrupts |= bits;
-            return;
-        }
-        self.delayed_irq |= bits;
-        if self.delayed_irq_dots == 0 {
-            self.delayed_irq_dots = IRQ_DELAY_DOTS;
-        }
+        self.interrupts |= bits;
     }
 
     /// Recomputes the LY = LYC flag and the STAT interrupt line, and

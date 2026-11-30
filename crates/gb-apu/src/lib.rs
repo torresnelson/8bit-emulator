@@ -22,6 +22,17 @@
 //! every 8192 T-cycles, so the crate also works stand-alone; the first
 //! `div_event` (or [`Apu::set_internal_sequencer`]) switches that off.
 //!
+//! # Wave RAM
+//!
+//! While channel 3 plays, CPU accesses to `$FF30-$FF3F` hit the byte the
+//! channel is reading. A CGB allows that at any time; a DMG only on the
+//! T-cycle right after the channel read wave RAM (other reads give `$FF`,
+//! other writes are lost), and retriggering a DMG's channel 3 just
+//! before a read corrupts the first bytes of wave RAM. A trigger
+//! delays the first read by 6 T-cycles. (gbdev wiki "Gameboy sound
+//! hardware", SameBoy `Core/apu.c`, Blargg's `09`, `10` and `12`
+//! sound tests.)
+//!
 //! # Audio
 //!
 //! Each channel's digital output (0 to 15) goes through its DAC
@@ -58,7 +69,8 @@ pub const HIGH_PASS_HZ: f64 = 28.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Model {
     /// Original Game Boy: length counters survive power-off and their
-    /// NRx1 bits stay writable while powered off; no PCM registers.
+    /// NRx1 bits stay writable while powered off; no PCM registers;
+    /// narrow wave RAM access window and retrigger corruption.
     #[default]
     Dmg,
     /// Game Boy Color: power-off clears the length counters; PCM12 and
@@ -227,6 +239,9 @@ struct Wave {
     /// Sample index 0..32 into wave RAM (high nibble first).
     position: u8,
     sample_buffer: u8,
+    /// Wave RAM was read on the last T-cycle ticked (the DMG's CPU
+    /// access window while the channel plays).
+    just_read: bool,
     length: Length,
     ram: [u8; 16],
 }
@@ -237,10 +252,12 @@ impl Wave {
     }
 
     fn tick(&mut self) {
+        self.just_read = false;
         if self.timer > 1 {
             self.timer -= 1;
         } else {
             self.timer = self.period();
+            self.just_read = true;
             self.position = (self.position + 1) & 31;
             let byte = self.ram[usize::from(self.position / 2)];
             self.sample_buffer = if self.position & 1 == 0 {
@@ -251,9 +268,24 @@ impl Wave {
         }
     }
 
-    fn trigger(&mut self, skip: bool) {
+    /// Restarts the channel. The first sample is read 6 T-cycles later
+    /// than a full period, and the sample buffer keeps its old value
+    /// until then. On DMG, retriggering just before a read (`timer` 2:
+    /// the read lands on the next 2 MHz tick) corrupts the first bytes
+    /// of wave RAM with the byte being read: byte 0 alone when it is in
+    /// bytes 0-3, else bytes 0-3 get the aligned block it is in.
+    fn trigger(&mut self, skip: bool, dmg: bool) {
+        if dmg && self.enabled && self.timer == 2 {
+            let next = usize::from((self.position + 1) & 31) / 2;
+            if next < 4 {
+                self.ram[0] = self.ram[next];
+            } else {
+                let block = next & !3;
+                self.ram.copy_within(block..block + 4, 0);
+            }
+        }
         self.enabled = self.dac;
-        self.timer = self.period();
+        self.timer = self.period() + 6;
         self.position = 0;
         self.length.trigger(256, skip);
     }
@@ -573,7 +605,10 @@ impl Apu {
                 let i = usize::from(addr - 0xFF10);
                 self.regs[i] | READ_MASKS[i]
             }
-            0xFF30..=0xFF3F => self.ch3.ram[self.wave_index(addr)],
+            0xFF30..=0xFF3F => match self.wave_index(addr) {
+                Some(i) => self.ch3.ram[i],
+                None => 0xFF,
+            },
             0xFF76 if self.model == Model::Cgb => self.pcm12(),
             0xFF77 if self.model == Model::Cgb => self.pcm34(),
             _ => 0xFF,
@@ -587,8 +622,9 @@ impl Apu {
         match addr {
             0xFF26 => self.write_nr52(value),
             0xFF30..=0xFF3F => {
-                let i = self.wave_index(addr);
-                self.ch3.ram[i] = value;
+                if let Some(i) = self.wave_index(addr) {
+                    self.ch3.ram[i] = value;
+                }
             }
             0xFF10..=0xFF25 if !self.powered => {
                 if self.model == Model::Dmg {
@@ -645,13 +681,17 @@ impl Apu {
 
     // ---- Internals ----
 
-    /// Wave RAM index for an access: while channel 3 plays, accesses hit
-    /// the byte it is currently reading (CGB behavior).
-    fn wave_index(&self, addr: u16) -> usize {
-        if self.ch3.enabled {
-            usize::from(self.ch3.position / 2)
+    /// Wave RAM index for a CPU access. While channel 3 plays, accesses
+    /// hit the byte it is currently reading; on DMG only right after the
+    /// channel read it (the same 2 MHz tick), otherwise reads give `$FF`
+    /// and writes are lost (`None`).
+    fn wave_index(&self, addr: u16) -> Option<usize> {
+        if !self.ch3.enabled {
+            Some(usize::from(addr & 0x0F))
+        } else if self.model == Model::Cgb || self.ch3.just_read {
+            Some(usize::from(self.ch3.position / 2))
         } else {
-            usize::from(addr & 0x0F)
+            None
         }
     }
 
@@ -810,7 +850,7 @@ impl Apu {
                 self.ch3.freq = (self.ch3.freq & 0xFF) | (u16::from(value & 7) << 8);
                 let expired = self.ch3.length.write_enable(length_enable, skip);
                 if trigger {
-                    self.ch3.trigger(skip);
+                    self.ch3.trigger(skip, self.model == Model::Dmg);
                 } else if expired {
                     self.ch3.enabled = false;
                 }

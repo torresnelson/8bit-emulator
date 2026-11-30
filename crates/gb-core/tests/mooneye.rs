@@ -27,12 +27,9 @@ const MAX_FRAMES: u32 = 60 * 20;
 /// Acceptance tests (paths relative to `acceptance/`) that must pass.
 ///
 /// Known failures (run with `MOONEYE_ALL=1`): `boot_div*`, `boot_hwio`
-/// and `boot_regs` for other models, `di_timing-GS`,
-/// `halt_ime0_nointr_timing`, `halt_ime1_timing2-GS`, the `ppu/intr_*`,
-/// `ppu/hblank_ly_scx_timing-GS` and `ppu/stat_lyc_onoff` tests (the
-/// CPU samples interrupts one M-cycle away from hardware relative to
-/// PPU events), `serial/boot_sclk_align` and `timer/rapid_toggle` (one
-/// loop iteration late).
+/// and `boot_regs` for other models, `boot_div-dmgABCmgb` and
+/// `boot_hwio-dmgABCmgb` (post-boot DIV phase and I/O values) and
+/// `serial/boot_sclk_align-dmgABCmgb`.
 const EXPECTED_PASS: &[&str] = &[
     "add_sp_e_timing",
     "bits/mem_oam",
@@ -44,11 +41,14 @@ const EXPECTED_PASS: &[&str] = &[
     "call_cc_timing2",
     "call_timing",
     "call_timing2",
+    "di_timing-GS",
     "div_timing",
     "ei_sequence",
     "ei_timing",
     "halt_ime0_ei",
+    "halt_ime0_nointr_timing",
     "halt_ime1_timing",
+    "halt_ime1_timing2-GS",
     "if_ie_registers",
     "instr/daa",
     "interrupts/ie_push",
@@ -63,9 +63,17 @@ const EXPECTED_PASS: &[&str] = &[
     "oam_dma_start",
     "oam_dma_timing",
     "pop_timing",
+    "ppu/hblank_ly_scx_timing-GS",
+    "ppu/intr_1_2_timing-GS",
+    "ppu/intr_2_0_timing",
+    "ppu/intr_2_mode0_timing",
+    "ppu/intr_2_mode0_timing_sprites",
+    "ppu/intr_2_mode3_timing",
+    "ppu/intr_2_oam_ok_timing",
     "ppu/lcdon_timing-GS",
     "ppu/lcdon_write_timing-GS",
     "ppu/stat_irq_blocking",
+    "ppu/stat_lyc_onoff",
     "ppu/vblank_stat_intr-GS",
     "push_timing",
     "rapid_di_ei",
@@ -75,6 +83,7 @@ const EXPECTED_PASS: &[&str] = &[
     "reti_timing",
     "rst_timing",
     "timer/div_write",
+    "timer/rapid_toggle",
     "timer/tim00",
     "timer/tim00_div_trigger",
     "timer/tim01",

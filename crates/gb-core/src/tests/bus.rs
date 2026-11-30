@@ -251,6 +251,39 @@ fn ly_advances_once_per_114_mcycles_at_normal_speed() {
     assert_eq!(bus.read(0xFF44), 2);
 }
 
+#[test]
+fn halt_sampling_sees_the_middle_of_the_m_cycle_on_dmg() {
+    let mut bus = dmg_bus();
+    bus.set_interrupt_enable(interrupt::STAT);
+    bus.write(0xFF41, stat::MODE0_INT);
+    bus.write(0xFF40, 0x00);
+    bus.write(0xFF40, 0x91);
+    // LCD-on line 0: the mode 0 interrupt fires at dot 252, in the
+    // second half of M-cycle 63 (dots 249-252).
+    bus.tick(62);
+    bus.set_interrupt_flag(0);
+    bus.tick(1);
+    assert_eq!(bus.pending_interrupts(), interrupt::STAT);
+    assert_eq!(bus.halt_pending_interrupts(), 0);
+    bus.tick(1);
+    assert_eq!(bus.halt_pending_interrupts(), interrupt::STAT);
+}
+
+#[test]
+fn halt_sampling_sees_the_start_of_the_m_cycle_on_cgb() {
+    let mut bus = cgb_bus();
+    bus.set_interrupt_enable(interrupt::STAT);
+    bus.write(0xFF41, stat::MODE0_INT);
+    bus.write(0xFF40, 0x00);
+    bus.write(0xFF40, 0x91);
+    bus.tick(62);
+    bus.set_interrupt_flag(0);
+    bus.tick(1);
+    assert_eq!(bus.halt_pending_interrupts(), 0);
+    bus.tick(1);
+    assert_eq!(bus.halt_pending_interrupts(), interrupt::STAT);
+}
+
 // ---- OAM DMA ----
 
 #[test]

@@ -39,6 +39,7 @@ crates/
     tests/nestest.rs       nestest golden-log runner
     tests/render.rs        headless nestest menu rendering (frame hashes)
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
+    tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     examples/nestest.rs    run any .nes in nestest automation mode
     examples/screenshot.rs render N frames headlessly to a PPM image
   nes-frontend/            `nes` binary: window, keyboard, pacing (minifb),
@@ -247,17 +248,32 @@ Supported cartridges (`nes_core::mapper::SUPPORTED_MAPPERS`):
 | 1 | MMC1 | 16K/32K switchable, fixed first or last bank, 8K PRG RAM (enable bit), SUROM 512K | 4K or 8K banks, ROM or RAM | serial register; writes in the same instruction ignored |
 | 2 | UxROM | 16K switchable at `$8000`, last bank fixed at `$C000` | 8K RAM (or ROM) | AND bus conflicts |
 | 3 | CNROM | 16K or 32K fixed | 8K banks switched by `$8000-$FFFF` writes | AND bus conflicts |
+| 4 | MMC3 (TxROM) | four 8K windows: two switchable, second-last bank at `$8000` or `$C000`, last fixed; 8K PRG RAM (enable / write-protect) | 2x 2K + 4x 1K banks, halves swappable, ROM or RAM | scanline IRQ from filtered PPU A12 rises; Sharp IRQ behavior, NEC MMC3A for NES 2.0 submapper 4 |
 | 7 | AxROM | 32K switchable at `$8000` | 8K RAM | single-screen select; bus conflicts only for NES 2.0 submapper 2 |
 
 Mirroring is horizontal, vertical or four-screen as set in the header.
 Bus conflicts (the written value ANDed with the ROM byte at the address)
 apply unless a NES 2.0 header sets submapper 1 (no conflicts). Any other
 mapper is rejected with a message such as `mapper 5 is not supported
-(supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 7 AxROM)`. Boards live in
+(supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM)`. Boards live in
 `crates/nes-core/src/mapper/`, one file each, behind the `Mapper` trait
 (CPU `$4020-$FFFF`, CHR, mirroring, IRQ line, PPU A12 notifications); a
 new board adds its file plus one arm in `mapper::create`. No game ROMs are
 included or linked here.
+
+MMC3 test ROMs: blargg's `mmc3_test_2` (from christopherpow/nes-test-roms)
+feed `crates/nes-core/tests/mmc3_test.rs`, which skips when they are
+missing. Tests 1, 2, 3, 5 and 6 (as NES 2.0 submapper 4) pass;
+`4-scanline_timing` needs CPU-cycle-exact PPU sync and is a known failure.
+
+```sh
+mkdir -p testdata/mmc3_test_2
+for f in 1-clocking 2-details 3-A12_clocking 4-scanline_timing 5-MMC3 6-MMC3_alt; do
+  curl -fsSL -o "testdata/mmc3_test_2/$f.nes" \
+    "https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/mmc3_test_2/rom_singles/$f.nes"
+done
+cargo test -p nes-core --test mmc3_test -- --nocapture
+```
 
 Headless rendering, handy for debugging and for recording test hashes:
 

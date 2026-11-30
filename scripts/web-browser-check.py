@@ -10,8 +10,13 @@ file input, presses Start on the keyboard, saves a screenshot to
 <out-dir>/<viewport>.png and checks that the on-screen A button registers
 a pointer press. Layout checks: every control is fully inside the viewport
 and does not overlap the canvas, and on landscape phones the canvas is at
-least MIN_LANDSCAPE_RATIO of the viewport height. Prints the canvas height
-ratio per viewport. Then repeats the desktop run in dark mode, once with a
+least MIN_LANDSCAPE_RATIO of the viewport height. The NES hides the X/Y
+and L/R buttons and shows a 256:240 picture. Prints the canvas height
+ratio per viewport. PREVIEWS then force other machines' layouts on the
+running page (picture aspect and the X/Y, L/R buttons, as main.js would
+set them) and repeat the layout checks with a screenshot each; a .sfc and
+a .gb file must show a "not supported yet" message. Then repeats the
+desktop run in dark mode, once with a
 dark color scheme preference and once with Chrome's auto dark theme forced
 on (DARK_MODES), and checks that the shell is still painted in the light
 plastic color (the page opts out with `color-scheme: only light`).
@@ -63,6 +68,33 @@ CONTROLS: dict[str, str] = {
     'LOAD ROM': '.cart-slot',
     'fullscreen': '#fullscreen',
 }
+# Controls only some machines have (shown by .has-xy / .has-lr).
+EXTRA_CONTROLS: dict[str, str] = {
+    'X': '.btn.x',
+    'Y': '.btn.y',
+    'L': '.btn.shoulder.l',
+    'R': '.btn.shoulder.r',
+}
+
+
+class Preview(NamedTuple):
+    viewport: str
+    # Picture size in pixels (sets the canvas aspect).
+    width: int
+    height: int
+    # Console classes main.js sets from the machine's buttons.
+    classes: tuple[str, ...]
+
+
+PREVIEWS: dict[str, Preview] = {
+    'snes-phone': Preview('phone', 256, 224, ('has-xy', 'has-lr')),
+    'snes-portrait': Preview('portrait', 256, 224, ('has-xy', 'has-lr')),
+    'snes-desktop': Preview('desktop', 256, 224, ('has-xy', 'has-lr')),
+    'gb-phone': Preview('phone', 160, 144, ()),
+}
+# Files for machines without a core yet: (name, expected message part).
+UNSUPPORTED = [('test.sfc', 'SNES games are not supported yet'),
+               ('test.gb', 'Game Boy games are not supported yet')]
 
 
 class DarkMode(NamedTuple):
@@ -135,8 +167,14 @@ def overlaps(a: FloatRect, b: FloatRect) -> bool:
             and a['y'] < b['y'] + b['height'] and b['y'] < a['y'] + a['height'])
 
 
-def check_layout(page: Page, view: Viewport) -> tuple[float, list[str]]:
-    '''Returns the canvas height ratio and the layout problems.'''
+def check_layout(page: Page, view: Viewport, picture: tuple[int, int],
+                 extras: dict[str, str]) -> tuple[float, list[str]]:
+    '''Returns the canvas height ratio and the layout problems.
+
+    `picture` is the machine's width and height, which the canvas aspect
+    must match; `extras` are the EXTRA_CONTROLS that must be shown (the
+    others must be hidden).
+    '''
     problems: list[str] = []
     canvas = page.locator('#screen').bounding_box()
     if canvas is None:
@@ -146,7 +184,10 @@ def check_layout(page: Page, view: Viewport) -> tuple[float, list[str]]:
         problems.append(f'canvas is {ratio:.0%} of the viewport height, want >= {view.min_ratio:.0%}')
     if not inside(canvas, view.width, view.height):
         problems.append(f'canvas {canvas} is not inside the viewport')
-    for name, selector in CONTROLS.items():
+    aspect, want = canvas['width'] / canvas['height'], picture[0] / picture[1]
+    if abs(aspect / want - 1) > 0.01:
+        problems.append(f'canvas aspect {aspect:.3f}, want {want:.3f} ({picture[0]}x{picture[1]})')
+    for name, selector in {**CONTROLS, **extras}.items():
         box = page.locator(selector).bounding_box()
         if box is None:
             problems.append(f'{name} is not visible')
@@ -154,6 +195,16 @@ def check_layout(page: Page, view: Viewport) -> tuple[float, list[str]]:
             problems.append(f'{name} {box} is not inside the viewport')
         elif overlaps(box, canvas):
             problems.append(f'{name} {box} overlaps the canvas')
+    for name, selector in EXTRA_CONTROLS.items():
+        if name not in extras and page.locator(selector).is_visible():
+            problems.append(f'{name} is visible but the machine has no {name}')
+    # Shoulders sit above the d-pad and the face buttons, not on them.
+    for shoulder, below in (('L', '#dpad'), ('R', '.ab')):
+        if shoulder in extras:
+            a = page.locator(EXTRA_CONTROLS[shoulder]).bounding_box()
+            b = page.locator(below).bounding_box()
+            if a and b and overlaps(a, b):
+                problems.append(f'{shoulder} {a} overlaps {below} {b}')
     return ratio, problems
 
 
@@ -260,10 +311,13 @@ def check_manifest(page: Page, url: str) -> list[str]:
     return problems
 
 
-def check_viewport(page: Page, view: Viewport, url: str, rom: Path, shot: Path) -> list[str]:
-    problems: list[str] = []
+def watch_errors(page: Page, problems: list[str]) -> None:
     page.on('pageerror', lambda e: problems.append(f'page error: {e}'))
     page.on('console', lambda m: problems.append(f'console: {m.text}') if m.type == 'error' else None)
+
+
+def start_game(page: Page, url: str, rom: Path) -> None:
+    '''Loads the ROM through LOAD ROM and presses Start on the keyboard.'''
     page.goto(url)
     page.set_input_files('#rom-input', str(rom))
     page.wait_for_selector('.screen.running', timeout=10_000)
@@ -272,15 +326,70 @@ def check_viewport(page: Page, view: Viewport, url: str, rom: Path, shot: Path) 
     page.wait_for_timeout(200)
     page.keyboard.up('Enter')
     page.wait_for_timeout(2500)
+
+
+def check_press(page: Page, selector: str, name: str) -> list[str]:
+    '''The on-screen button registers a pointer press.'''
+    button = page.locator(selector)
+    button.dispatch_event('pointerdown', {'pointerId': 7})
+    pressed = 'pressed' in (button.get_attribute('class') or '')
+    button.dispatch_event('pointerup', {'pointerId': 7})
+    return [] if pressed else [f'on-screen {name} did not register a press']
+
+
+def check_viewport(page: Page, view: Viewport, url: str, rom: Path, shot: Path) -> list[str]:
+    problems: list[str] = []
+    watch_errors(page, problems)
+    start_game(page, url, rom)
     page.screenshot(path=str(shot))
-    ratio, layout = check_layout(page, view)
+    ratio, layout = check_layout(page, view, (256, 240), {})
     problems += layout
     print(f'  canvas height {ratio:.1%} of the viewport')
-    a = page.locator('.btn.a')
-    a.dispatch_event('pointerdown', {'pointerId': 7})
-    if 'pressed' not in (a.get_attribute('class') or ''):
-        problems.append('on-screen A did not register a press')
-    a.dispatch_event('pointerup', {'pointerId': 7})
+    problems += check_press(page, '.btn.a', 'A')
+    return problems
+
+
+def check_preview(page: Page, preview: Preview, url: str, rom: Path, shot: Path) -> list[str]:
+    '''Forces another machine's layout on the running page and checks it.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    start_game(page, url, rom)
+    page.evaluate('''([w, h, classes]) => {
+      document.documentElement.style.setProperty('--ar-w', w);
+      document.documentElement.style.setProperty('--ar-h', h);
+      document.getElementById('console').classList.add(...classes);
+    }''', [preview.width, preview.height, list(preview.classes)])
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(shot))
+    extras = {n: s for n, s in EXTRA_CONTROLS.items()
+              if ('has-xy' in preview.classes and n in 'XY')
+              or ('has-lr' in preview.classes and n in 'LR')}
+    ratio, layout = check_layout(page, VIEWPORTS[preview.viewport],
+                                 (preview.width, preview.height), extras)
+    problems += layout
+    print(f'  canvas height {ratio:.1%} of the viewport')
+    for name, selector in extras.items():
+        problems += check_press(page, selector, name)
+    return problems
+
+
+def check_unsupported(page: Page, url: str) -> list[str]:
+    '''ROMs of machines without a core show a clear message.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    page.goto(url)
+    for name, expected in UNSUPPORTED:
+        page.set_input_files('#rom-input', {
+            'name': name, 'mimeType': 'application/octet-stream', 'buffer': bytes(1024)})
+        try:
+            page.wait_for_function(
+                'text => document.getElementById("message").textContent.includes(text)',
+                arg=expected, timeout=10_000)
+        except Exception:  # noqa: BLE001
+            text = page.locator('#message').text_content()
+            problems.append(f'{name}: message {text!r}, want {expected!r}')
+            continue
+        print(f'  {name}: {page.locator("#message").text_content()!r}')
     return problems
 
 
@@ -314,6 +423,22 @@ def main(argv: list[str]) -> int:
                     problems += [f'{name}: {p}' for p in found]
                     print(f'  title {page.title()!r}')
                     page.close()
+                for name, preview in PREVIEWS.items():
+                    view = VIEWPORTS[preview.viewport]
+                    page = browser.new_page(
+                        viewport={'width': view.width, 'height': view.height},
+                        is_mobile=view.mobile,
+                        has_touch=view.mobile,
+                    )
+                    print(f'{name}: {view.width}x{view.height} as {preview.width}x{preview.height}'
+                          f' {" ".join(preview.classes)}, screenshot {out / name}.png')
+                    found = check_preview(page, preview, url, rom_copy, out / f'{name}.png')
+                    problems += [f'{name}: {m}' for m in found]
+                    page.close()
+                page = browser.new_page()
+                print('unsupported systems:')
+                problems += [f'unsupported: {m}' for m in check_unsupported(page, url)]
+                page.close()
                 browser.close()
                 for name, mode in DARK_MODES.items():
                     found = check_dark_mode(p, name, mode, url, rom_copy, out / f'{name}.png')

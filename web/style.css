@@ -1,6 +1,8 @@
 /* Handheld shell that fills the viewport. The screen is sized first (as
-   tall as the viewport allows, at the NES 256:240 aspect) and the
-   controls take the space beside it (landscape) or below it (portrait).
+   tall as the viewport allows, at the machine aspect --ar-w:--ar-h, which
+   main.js sets from the core: NES 256:240, Game Boy 160:144, SNES
+   256:224) and the controls take the space beside it (landscape) or
+   below it (portrait).
    Decorative sizes are multiples of --u; control sizes use container
    query units of the column they sit in, so they grow with that space.
    The look follows the classic late-80s grey handheld turned sideways,
@@ -15,6 +17,9 @@
   --sab: env(safe-area-inset-bottom, 0px);
   --sal: env(safe-area-inset-left, 0px);
   --hint-h: 0px;
+  /* Picture aspect, width:height in pixels (main.js sets the machine's). */
+  --ar-w: 256;
+  --ar-h: 240;
   --pad: calc(var(--u) * 1.5);
   /* Bezel frame: thin on the right, wider on the left for the LED. */
   --frame: max(calc(var(--u) * 1.6), 5px);
@@ -29,9 +34,9 @@
   --inner-w: calc(var(--shell-w) - 2 * var(--pad) - var(--sal) - var(--sar));
   /* Landscape: full height, unless the side columns would get too thin. */
   --canvas-w: min(
-    calc((var(--inner-h) - var(--strip-top) - var(--strip-bot)) * 16 / 15),
+    calc((var(--inner-h) - var(--strip-top) - var(--strip-bot)) * var(--ar-w) / var(--ar-h)),
     calc(var(--inner-w) - var(--frame) - var(--frame-l) - 2 * var(--side-min)));
-  --canvas-h: calc(var(--canvas-w) * 15 / 16);
+  --canvas-h: calc(var(--canvas-w) * var(--ar-h) / var(--ar-w));
   /* Palette: the off-white plastic of the first web version (soft
      gradient, light inset highlight) with the classic handheld's
      slate bezel, magenta buttons and navy print. */
@@ -79,7 +84,7 @@
     --frame-l: var(--frame);
     --canvas-w: min(
       calc(var(--inner-w) - 2 * var(--frame)),
-      calc((var(--inner-h) * 0.55 - var(--strip-top) - var(--strip-bot)) * 16 / 15));
+      calc((var(--inner-h) * 0.55 - var(--strip-top) - var(--strip-bot)) * var(--ar-w) / var(--ar-h)));
   }
 }
 
@@ -395,12 +400,15 @@ body {
   font-size: clamp(8px, calc(var(--u) * 2.2), 18px);
 }
 
-/* Sides: d-pad and A/B fill their column (container query units). */
+/* Sides: d-pad and A/B fill their column (container query units); the
+   L and R shoulders, when the machine has them, sit above. */
 .left, .right {
   container-type: size;
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 2.5);
   align-items: center;
   justify-content: center;
 }
@@ -562,6 +570,77 @@ body {
 /* The label moves back up so only the button sinks. */
 .btn.round.pressed span, .btn.round:active span {
   margin-bottom: calc(var(--u) * 0.5);
+}
+
+/* X, Y, L and R exist only on some machines (SNES); main.js sets
+   .has-xy and .has-lr on the console from the core's button mask. */
+.btn.round.x, .btn.round.y, .btn.shoulder { display: none; }
+.has-xy .btn.round.x, .has-xy .btn.round.y { display: block; }
+.has-lr .btn.shoulder { display: flex; }
+
+/* Four face buttons: a diamond (X top, Y left, A right, B bottom) in a
+   round well, labels printed on the caps. */
+.has-xy .ab {
+  --ab-size: min(22cqw, 20cqh, 72px);
+  display: grid;
+  grid-template-columns: repeat(3, var(--ab-size));
+  grid-template-rows: repeat(3, var(--ab-size));
+  grid-template-areas:
+    ".  x ."
+    "y  . a"
+    ".  b .";
+  gap: 0;
+  transform: none;
+  border-radius: 50%;
+  padding: calc(var(--ab-size) * 0.2);
+}
+.has-xy .btn.round.x { grid-area: x; }
+.has-xy .btn.round.y { grid-area: y; }
+.has-xy .btn.round.a { grid-area: a; }
+.has-xy .btn.round.b { grid-area: b; }
+.has-xy .btn.round span {
+  bottom: auto;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: rgb(255 255 255 / 0.85);
+  text-shadow: 0 -1px 0 rgb(0 0 0 / 0.3);
+}
+.has-xy .btn.round.pressed span, .has-xy .btn.round:active span { margin-bottom: 0; }
+
+/* L and R: wide rubber shoulder bars, grey like Select and Start. */
+.has-lr .dpad {
+  width: min(76cqw, 54cqh, 220px);
+  height: min(76cqw, 54cqh, 220px);
+}
+.btn.shoulder {
+  flex: none;
+  width: min(62cqw, 150px);
+  height: calc(var(--ctl-h) * 0.8);
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(var(--ctl-h) * 0.5) calc(var(--ctl-h) * 0.5) calc(var(--ctl-h) * 0.2) calc(var(--ctl-h) * 0.2);
+  background: linear-gradient(var(--pill-hi), var(--pill) 45%, var(--pill-dark));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.25),
+    0 calc(var(--u) * 0.4) 0 #4d4b52,
+    0 0 0 calc(var(--u) * 0.5) var(--plastic-dark);
+  transition: transform 50ms, box-shadow 50ms;
+}
+.btn.shoulder span {
+  color: #ecebe6;
+  font-weight: bold;
+  font-style: italic;
+  font-size: clamp(10px, calc(var(--u) * 2), 15px);
+  text-shadow: 0 -1px 0 rgb(0 0 0 / 0.3);
+  pointer-events: none;
+}
+.btn.shoulder.pressed, .btn.shoulder:active {
+  transform: translateY(calc(var(--u) * 0.3));
+  background: linear-gradient(var(--pill-dark), var(--pill));
+  box-shadow:
+    inset 0 calc(var(--u) * 0.2) calc(var(--u) * 0.3) rgb(0 0 0 / 0.35),
+    0 calc(var(--u) * 0.1) 0 #4d4b52,
+    0 0 0 calc(var(--u) * 0.5) var(--plastic-dark);
 }
 
 /* Bottom: Select and Start beside the screen. The button is a thumb

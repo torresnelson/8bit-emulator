@@ -21,15 +21,18 @@
 </head>
 <body>
   <!-- Grid cells (see style.css): LOAD ROM and FULLSCREEN on top, d-pad
-       left, screen middle, B/A right, SELECT and START at the bottom. -->
+       left, screen middle, B/A right, SELECT and START at the bottom.
+       X/Y and the L/R shoulders show only for machines that have them
+       (.has-xy and .has-lr on the console, set by main.js). -->
   <main class="console" id="console">
-    <label class="cart-slot" title="Load a .nes ROM from this device">
-      <input type="file" id="rom-input" accept=".nes,application/octet-stream">
+    <label class="cart-slot" title="Load a ROM (.nes, .gb, .gbc, .sfc, .smc) from this device">
+      <input type="file" id="rom-input" accept=".nes,.gb,.gbc,.sfc,.smc,application/octet-stream">
       <span class="cart-label">LOAD ROM</span>
     </label>
     <button class="fs-btn" id="fullscreen" type="button" title="Toggle fullscreen" hidden><span>FULLSCREEN</span></button>
 
     <section class="left">
+      <button class="btn shoulder l" data-button="L" aria-label="L"><span>L</span></button>
       <div class="dpad" id="dpad" role="group" aria-label="Directional pad">
         <span class="dpad-arm up"></span>
         <span class="dpad-arm down"></span>
@@ -53,7 +56,10 @@
     </section>
 
     <section class="right">
+      <button class="btn shoulder r" data-button="R" aria-label="R"><span>R</span></button>
       <div class="ab">
+        <button class="btn round x" data-button="X" aria-label="X"><span>X</span></button>
+        <button class="btn round y" data-button="Y" aria-label="Y"><span>Y</span></button>
         <button class="btn round b" data-button="B" aria-label="B"><span>B</span></button>
         <button class="btn round a" data-button="A" aria-label="A"><span>A</span></button>
       </div>
@@ -63,7 +69,7 @@
     <button class="btn pill start" data-button="START" aria-label="Start"><span>START</span></button>
     <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   </main>
-  <p class="hint">Keys: arrows, X = A, Z = B, Enter = Start, Shift = Select. Gamepads work too. Drop a .nes file anywhere.</p>
+  <p class="hint">Keys: arrows, X = A, Z = B, Enter = Start, Shift = Select; V = Y, F = X, Q = L, E = R where the system has them. Gamepads work too. Drop a ROM anywhere.</p>
   <script type="module" src="main.js"></script>
 </body>
 </html>

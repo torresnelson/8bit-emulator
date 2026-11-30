@@ -107,6 +107,18 @@ fn run_rom(rom: &[u8]) -> Result<(String, u64), String> {
     Ok((text, cpu.mcycles))
 }
 
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
+}
+
 #[test]
 fn blargg_cpu_instrs() {
     let dir = env::var_os("CPU_INSTRS_DIR")
@@ -122,11 +134,11 @@ fn blargg_cpu_instrs() {
         Err(_) => Vec::new(),
     };
     if roms.is_empty() {
-        eprintln!(
+        skip(&format!(
             "skipping cpu_instrs: no ROMs in {} \
              (run scripts/fetch-sm83-testdata.sh cpu_instrs)",
             dir.display()
-        );
+        ));
         return;
     }
     roms.sort();

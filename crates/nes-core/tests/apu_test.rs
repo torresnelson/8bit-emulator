@@ -86,14 +86,26 @@ fn run(rom: &[u8]) -> Outcome {
     Outcome::Timeout
 }
 
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
+}
+
 #[test]
 fn blargg_apu_test() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/apu_test");
     if !dir.is_dir() {
-        eprintln!(
-            "skipping apu_test: {} not found (run scripts/fetch-apu-testdata.sh)",
+        skip(&format!(
+            "skipping apu_test: {} not found (run scripts/fetch-nes-testdata.sh apu_test)",
             dir.display()
-        );
+        ));
         return;
     }
     let mut unexpected = Vec::new();

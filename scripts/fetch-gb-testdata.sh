@@ -20,7 +20,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-blargg_url=https://raw.githubusercontent.com/retrio/gb-test-roms/master
+# Pinned upstream commits, so CI caches (keyed on this file) stay stable.
+blargg_url=https://raw.githubusercontent.com/retrio/gb-test-roms/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15
+dmg_acid2_rev=8a98ce731f96dde032ffb22ec36dc985d78fdb18
+cgb_acid2_rev=04c6ca40cf75b6a93513fe596de4ab797efaff97
 mts=mts-20240926-1737-443f6e1
 mts_url=https://gekkio.fi/files/mooneye-test-suite/$mts/$mts.tar.gz
 
@@ -60,11 +63,11 @@ fetch_acid2() {
   local dir=testdata/acid2
   get https://github.com/mattcurrie/dmg-acid2/releases/download/v1.0/dmg-acid2.gb \
     "$dir/dmg-acid2.gb"
-  get https://raw.githubusercontent.com/mattcurrie/dmg-acid2/master/img/reference-dmg.png \
+  get https://raw.githubusercontent.com/mattcurrie/dmg-acid2/$dmg_acid2_rev/img/reference-dmg.png \
     "$dir/dmg-acid2-reference.png"
   get https://github.com/mattcurrie/cgb-acid2/releases/download/v1.1/cgb-acid2.gbc \
     "$dir/cgb-acid2.gbc"
-  get https://raw.githubusercontent.com/mattcurrie/cgb-acid2/master/img/reference.png \
+  get https://raw.githubusercontent.com/mattcurrie/cgb-acid2/$cgb_acid2_rev/img/reference.png \
     "$dir/cgb-acid2-reference.png"
   echo "acid2: $(find "$dir" -type f | wc -l) files in $dir"
 }

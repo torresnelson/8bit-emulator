@@ -200,6 +200,12 @@ impl Cartridge {
         self.mapper.cpu_write(&mut self.mem, addr, value);
     }
 
+    /// Tells the mapper an instruction starts at `cpu_cycle` (see
+    /// [`Mapper::begin_instruction`]).
+    pub fn begin_instruction(&mut self, cpu_cycle: u64) {
+        self.mapper.begin_instruction(cpu_cycle);
+    }
+
     /// PPU read in the pattern tables, `$0000-$1FFF`.
     pub fn chr_read(&self, addr: u16) -> u8 {
         self.mapper.chr_read(&self.mem, addr & 0x1FFF)

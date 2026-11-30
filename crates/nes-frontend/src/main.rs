@@ -3,8 +3,8 @@
 //! Shows the 256x240 picture scaled 3x and runs the console at the NTSC
 //! frame rate (about 60.1 Hz), paced by wall-clock time independently of
 //! the window refresh rate. Controller 1 is mapped to the keyboard; there
-//! is no audio. Only mapper 0 (NROM) cartridges are supported; others are
-//! rejected with an error message.
+//! is no audio. Only the mappers listed by `nes_core::SUPPORTED_MAPPERS`
+//! are supported; other cartridges are rejected with an error message.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};

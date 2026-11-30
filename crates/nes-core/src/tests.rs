@@ -123,14 +123,14 @@ fn rejects_truncated_rom() {
 
 #[test]
 fn rejects_unsupported_mapper() {
-    let data = ines(2, 1, 0x10, 0x00); // MMC1
+    let data = ines(2, 1, 0x50, 0x00); // MMC5
     assert_eq!(
         Cartridge::from_ines(&data).unwrap_err(),
-        Error::UnsupportedMapper { mapper: 1 }
+        Error::UnsupportedMapper { mapper: 5 }
     );
     assert_eq!(
-        alloc::format!("{}", Error::UnsupportedMapper { mapper: 1 }),
-        "mapper 1 is not supported (supported: 0 NROM, 2 UxROM, 3 CNROM)"
+        alloc::format!("{}", Error::UnsupportedMapper { mapper: 5 }),
+        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM)"
     );
 }
 

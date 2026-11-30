@@ -16,24 +16,32 @@ use crate::cartridge::{Header, Mirroring};
 
 mod axrom;
 mod cnrom;
+mod mmc1;
 mod nrom;
 mod uxrom;
 
 pub use axrom::Axrom;
 pub use cnrom::Cnrom;
+pub use mmc1::Mmc1;
 pub use nrom::Nrom;
 pub use uxrom::Uxrom;
 
 /// Mapper numbers this core implements, with board names, for error
 /// messages and frontends.
-pub const SUPPORTED_MAPPERS: &[(u16, &str)] =
-    &[(0, "NROM"), (2, "UxROM"), (3, "CNROM"), (7, "AxROM")];
+pub const SUPPORTED_MAPPERS: &[(u16, &str)] = &[
+    (0, "NROM"),
+    (1, "MMC1"),
+    (2, "UxROM"),
+    (3, "CNROM"),
+    (7, "AxROM"),
+];
 
 /// Builds the board for `header.mapper` after checking that the ROM sizes
 /// in `mem` suit it. This is the single registration point for mappers.
 pub fn create(header: &Header, mem: &CartMemory) -> Result<Box<dyn Mapper>, Error> {
     Ok(match header.mapper {
         0 => Box::new(Nrom::new(header, mem)?),
+        1 => Box::new(Mmc1::new(header, mem)?),
         2 => Box::new(Uxrom::new(header, mem)?),
         3 => Box::new(Cnrom::new(header, mem)?),
         7 => Box::new(Axrom::new(header, mem)?),
@@ -69,6 +77,16 @@ pub trait Mapper: fmt::Debug + MapperClone {
     /// Current nametable mirroring. Default: as wired in the header.
     fn mirroring(&self, mem: &CartMemory) -> Mirroring {
         mem.mirroring
+    }
+
+    /// Called by [`Nes::step`] before each CPU instruction with the CPU
+    /// cycle count at its start, so a board can tell the writes of one
+    /// instruction from another (MMC1 drops the second write of a
+    /// read-modify-write).
+    ///
+    /// [`Nes::step`]: crate::Nes::step
+    fn begin_instruction(&mut self, cpu_cycle: u64) {
+        let _ = cpu_cycle;
     }
 
     /// Level of the board's IRQ output (`true` = asserted). [`Nes::step`]

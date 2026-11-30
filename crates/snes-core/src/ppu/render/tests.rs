@@ -346,24 +346,146 @@ fn mode7_identity_matrix() {
     assert_eq!(ppu.frame_buffer()[3], 0);
 }
 
-#[test]
-fn hires_mode5_averages_pixel_pairs() {
+/// Mode 5, BG1 on main and sub screen, tiles at word $1000; map entry
+/// 0 = tile 1 (16 hi-res pixels: tiles 1 and 2); color 1 red, 2 green.
+fn mode5_ppu() -> Ppu {
     let mut ppu = Ppu::new();
     ppu.write(0x00, 0x0F);
     ppu.write(0x05, 0x05);
     ppu.write(0x0B, 0x01);
     write16(&mut ppu, 0x0E, 0x03FF);
-    // Mode 5 tiles are 16 pixels wide (tiles 1 and 2): tile 1 row 0
-    // pixels 0 and 1 are color 1 (red).
     ppu.vram[0] = 0x0001;
-    ppu.vram[0x1010] = 0x00C0;
     set_cgram(&mut ppu, 1, 0x001F);
+    set_cgram(&mut ppu, 2, 0x03E0);
     ppu.write(0x2C, 0x01);
+    ppu.write(0x2D, 0x01);
+    ppu
+}
+
+#[test]
+fn hires_mode5_outputs_512_pixels_sub_even_main_odd() {
+    let mut ppu = mode5_ppu();
+    // Tile 1 row 0: hi-res pixel 0 color 1, pixel 1 color 2.
+    ppu.vram[0x1010] = 0x4080;
     ppu.render_line(1);
-    // Hi-res pixels 0 and 1 => output 0 red; 2 and 3 => black.
-    assert_eq!(&ppu.frame_buffer()[..2], &[0xFF0000, 0]);
-    // Only hi-res pixel 1 red: red 31 and black average to 15.
-    ppu.vram[0x1010] = 0x0040;
+    assert_eq!(ppu.width(), 512);
+    assert_eq!(&ppu.frame_buffer()[..4], &[0xFF0000, 0x00FF00, 0, 0]);
+    // BG1 only on the main screen: even pixels show the backdrop.
+    ppu.write(0x2D, 0x00);
     ppu.render_line(1);
-    assert_eq!(ppu.frame_buffer()[0], c5(15) << 16);
+    assert_eq!(&ppu.frame_buffer()[..2], &[0, 0x00FF00]);
+}
+
+#[test]
+fn pseudo_hires_shows_sub_then_main_screen() {
+    let mut ppu = mode1_ppu();
+    ppu.write(0x33, 0x08);
+    // BG1 on the main screen only; the sub screen shows backdrop 0.
+    set_cgram(&mut ppu, 0, 0x7C00);
+    ppu.render_line(1);
+    assert_eq!(ppu.width(), 512);
+    assert_eq!(
+        &ppu.frame_buffer()[..4],
+        &[0x0000FF, 0xFF0000, 0x0000FF, 0x00FF00]
+    );
+}
+
+#[test]
+fn hires_line_widens_earlier_lines_of_the_frame() {
+    let mut ppu = mode1_ppu();
+    ppu.render_line(1);
+    assert_eq!(ppu.width(), 256);
+    assert_eq!(&ppu.frame_buffer()[..3], &[0xFF0000, 0x00FF00, 0x0000FF]);
+    ppu.write(0x33, 0x08);
+    ppu.render_line(2);
+    ppu.write(0x33, 0x00);
+    ppu.render_line(3);
+    assert_eq!(ppu.width(), 512);
+    let fb = ppu.frame_buffer();
+    assert_eq!(fb.len(), 512 * 224);
+    assert_eq!(&fb[..4], &[0xFF0000, 0xFF0000, 0x00FF00, 0x00FF00]);
+    // Line 3 (row 2) was drawn at 256 and doubled.
+    assert_eq!(fb[2 * 512 + 4], fb[2 * 512 + 5]);
+    // A new frame without hi-res lines is 256 wide again.
+    ppu.frame_start();
+    assert_eq!(ppu.width(), 256);
+}
+
+#[test]
+fn interlace_weaves_fields_into_448_lines() {
+    let mut ppu = mode1_ppu();
+    ppu.write(0x33, 0x01);
+    ppu.frame_start();
+    assert_eq!((ppu.width(), ppu.height()), (256, 448));
+    // First interlaced frame: the line fills both field rows.
+    ppu.render_line(1);
+    let fb = ppu.frame_buffer();
+    assert_eq!(fb[0], 0xFF0000);
+    assert_eq!(fb[256], 0xFF0000);
+    // Next frame: only this field's row changes.
+    set_cgram(&mut ppu, 33, 0x7C00);
+    ppu.frame_start();
+    ppu.render_line(1);
+    let row = usize::from(ppu.field);
+    let fb = ppu.frame_buffer();
+    assert_eq!(fb[row * 256], 0x0000FF);
+    assert_eq!(fb[(1 - row) * 256], 0xFF0000);
+    // Interlace off: back to 224 lines.
+    ppu.write(0x33, 0x00);
+    ppu.frame_start();
+    assert_eq!(ppu.height(), 224);
+}
+
+#[test]
+fn interlaced_mode5_fetches_line_2v_plus_field() {
+    let mut ppu = mode5_ppu();
+    ppu.write(0x33, 0x01);
+    // Map row 0: tile 1. Row 0 of tile 1 is color 1 at pixel 0 (red),
+    // row 1 is color 2 at pixel 0 (green). VOFS = -1 (line 1 => y 0
+    // without interlace).
+    ppu.vram[0x1010] = 0x0080;
+    ppu.vram[0x1011] = 0x8000;
+    for field in [false, true] {
+        ppu.frame_start();
+        if ppu.field != field {
+            ppu.frame_start();
+        }
+        ppu.render_line(1);
+        // Line 1 fetches BG line 2 + field - 1 (VOFS) = 1 + field: tile
+        // row 1 for field 0, row 2 (empty) for field 1.
+        let row = usize::from(field);
+        let px = ppu.frame_buffer()[row * 512];
+        assert_eq!(px, if field { 0 } else { 0x00FF00 }, "field {field}");
+    }
+}
+
+#[test]
+fn obj_interlace_draws_every_other_row_per_field() {
+    let mut ppu = Ppu::new();
+    ppu.write(0x00, 0x0F);
+    ppu.write(0x2C, 0x10);
+    // Every sprite: 8x8 at (0, 0), tile 0, priority 3. Tile row 2 pixel
+    // 0 is color 1 (red), row 3 pixel 0 color 2 (green).
+    for i in 0..128 {
+        ppu.oam[i * 4 + 3] = 0x30;
+    }
+    ppu.vram[2] = 0x0080;
+    ppu.vram[3] = 0x8000;
+    set_cgram(&mut ppu, 129, 0x001F);
+    set_cgram(&mut ppu, 130, 0x03E0);
+    ppu.write(0x33, 0x02);
+    for (field, color) in [(false, 0xFF0000), (true, 0x00FF00)] {
+        ppu.field = field;
+        // Line 1 is sprite line 1, which shows row 2 + field.
+        ppu.render_line(1);
+        assert_eq!(ppu.frame_buffer()[0], color, "field {field}");
+    }
+    // Half height: sprite line 4 is past the 4 lines on screen.
+    ppu.vram[0..8].fill(0xFFFF);
+    set_cgram(&mut ppu, 131, 0x7FFF);
+    ppu.render_line(4);
+    assert_eq!(ppu.frame_buffer()[3 * 256], 0);
+    ppu.write(0x33, 0x00);
+    ppu.render_line(4);
+    assert_ne!(ppu.frame_buffer()[3 * 256], 0);
 }

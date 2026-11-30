@@ -253,6 +253,13 @@ scripts/dev bash scripts/build-web.sh          # -> target/web
 python3 -m http.server -d target/web 8000      # open http://localhost:8000
 ```
 
+It can be installed to the home screen (`web/manifest.webmanifest`, icon
+`web/icon.svg` rendered to `icon-192.png`, `icon-512.png` and
+`apple-touch-icon.png`): Android Chrome "Install app" or "Add to Home
+screen", iPhone Safari Share -> "Add to Home Screen". Installed, it opens
+without browser bars (fullscreen, landscape on Android; standalone on iOS)
+and hides the FULLSCREEN button.
+
 Pushes to `master` publish it at
 <https://torresnelson.github.io/8bit-emulator/>.
 

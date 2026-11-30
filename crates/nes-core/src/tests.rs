@@ -1324,6 +1324,61 @@ fn vblank_nmi_reaches_the_cpu() {
     assert_eq!(nes.bus.ram[0x10], 3);
 }
 
+/// Dots from the PPU's position to the vblank flag being set (the tick at
+/// scanline 241, dot 1), within the current frame.
+fn dots_to_vblank(nes: &Nes) -> i64 {
+    let at = |line: u16, dot: u16| i64::from(line) * i64::from(DOTS_PER_SCANLINE) + i64::from(dot);
+    at(241, 1) - at(nes.bus.ppu.scanline(), nes.bus.ppu.dot())
+}
+
+#[test]
+fn status_read_sees_the_ppu_on_its_own_cycle() {
+    // A NOP sled brings the PPU to 3-8 dots before vblank starts, then
+    // `BIT $2002` runs from RAM. Its read is the 4th cycle, 9 dots after
+    // the instruction starts, so it must see the flag set during its
+    // first three cycles (it used to see the PPU as of the instruction
+    // start, and the flag only after the NMI handler had cleared it).
+    let mut program = vec![0xEA; 0x3000];
+    program.extend_from_slice(&[0x4C, 0x00, 0x80]);
+    let mut nes = nes_with(ines(1, 1, 0, 0), &program);
+    nes.bus.ram[0x200..0x203].copy_from_slice(&[0x2C, 0x02, 0x20]);
+    nes.run_frame().unwrap();
+    while !(3..=8).contains(&dots_to_vblank(&nes)) {
+        nes.step().unwrap();
+    }
+    assert_eq!(nes.bus.ppu.status() & 0x80, 0);
+    nes.cpu.pc = 0x0200;
+    assert_eq!(nes.step().unwrap(), 4);
+    assert_ne!(nes.cpu.p & mos6502::flags::NEGATIVE, 0, "BIT missed vblank");
+    assert_eq!(nes.bus.ppu.status() & 0x80, 0, "the read clears vblank");
+}
+
+#[test]
+fn vblank_poll_loop_wins_some_races_against_the_nmi() {
+    // Reset: LDA #$80; STA $2000; loop: BIT $2002; BPL loop; INC $11;
+    // JMP loop. NMI handler at $8100: LDA $2002; INC $10; RTI. Like
+    // Baseball Stars 2, the main loop waits on PPUSTATUS while the NMI
+    // handler also reads it; the loop sees vblank whenever the flag is
+    // set during the first three cycles of its `BIT`.
+    let mut data = ines(1, 1, 0, 0);
+    let mut program = vec![
+        0xA9, 0x80, 0x8D, 0x00, 0x20, 0x2C, 0x02, 0x20, 0x10, 0xFB, 0xE6, 0x11, 0x4C, 0x05, 0x80,
+    ];
+    program.resize(0x100, 0xEA);
+    program.extend_from_slice(&[0xAD, 0x02, 0x20, 0xE6, 0x10, 0x40]);
+    let nmi_vector = prg_offset(PRG_UNIT - 6);
+    data[nmi_vector..nmi_vector + 2].copy_from_slice(&0x8100u16.to_le_bytes());
+    let mut nes = nes_with(data, &program);
+
+    for _ in 0..30 {
+        nes.run_frame().unwrap();
+    }
+    let (nmis, polls) = (nes.bus.ram[0x10], nes.bus.ram[0x11]);
+    assert!(nmis >= 29, "{nmis} NMIs");
+    assert!(polls > 0, "the poll loop never saw vblank");
+    assert!(polls < nmis, "{polls} polls vs {nmis} NMIs");
+}
+
 #[test]
 fn run_frame_takes_one_frame_of_cpu_time() {
     let mut nes = nes_with(ines(1, 1, 0, 0), &[0x4C, 0x00, 0x80]);

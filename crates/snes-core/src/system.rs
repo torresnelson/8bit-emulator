@@ -158,7 +158,8 @@ pub struct Snes {
 }
 
 impl Snes {
-    /// Frame width in pixels.
+    /// Usual frame width in pixels; hi-res frames are [`crate::MAX_WIDTH`]
+    /// wide, see [`Snes::width`].
     pub const WIDTH: usize = SCREEN_WIDTH;
 
     /// Parses a ROM image (`.sfc` / `.smc`, with or without a copier
@@ -248,20 +249,24 @@ impl Snes {
     }
 
     /// The visible frame: [`Snes::width`] x [`Snes::height`] pixels,
-    /// `0x00RRGGBB`, row-major.
+    /// `0x00RRGGBB`, row-major. The size can change between frames, so
+    /// frontends must re-read [`Snes::width`] and [`Snes::height`] after
+    /// every [`Snes::run_frame`].
     pub fn framebuffer(&self) -> &[u32] {
-        let len = Self::WIDTH * self.height();
-        &self.bus.ppu.frame_buffer()[..len]
+        self.bus.ppu.frame_buffer()
     }
 
-    /// Frame width: 256.
+    /// Frame width: 256, or 512 when a line of the frame was hi-res
+    /// (BG modes 5/6 or pseudo hi-res); at most [`crate::MAX_WIDTH`].
     pub fn width(&self) -> usize {
-        Self::WIDTH
+        self.bus.ppu.width()
     }
 
-    /// Frame height: 224, or 239 with overscan (`SETINI` bit 2).
+    /// Frame height: 224, or 239 with overscan (`SETINI` bit 2); twice
+    /// that (both fields woven) when the frame is interlaced (`SETINI`
+    /// bit 0); at most [`crate::MAX_HEIGHT`].
     pub fn height(&self) -> usize {
-        self.bus.ppu.frame_height()
+        self.bus.ppu.height()
     }
 
     /// Sets the pressed buttons of pad `port` (0 or 1; others ignored)

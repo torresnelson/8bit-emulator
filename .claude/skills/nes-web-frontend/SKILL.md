@@ -14,7 +14,7 @@ argument-hint: "[feature or symptom]"
 
 # Browser NES Frontend
 
-Live site: <https://torresnelson.github.io/8bit-emulator/> (public; the
+Live site: <https://torresnelson.github.io/retrobox/> (public; the
 repo is public for that reason). Every push to `master` that touches the
 core, `nes-web`, `web/` or the build script redeploys it.
 

@@ -1,4 +1,4 @@
-# Test Harness Reference: 8bit-emulator
+# Test Harness Reference: retrobox
 
 Repository override for the global `run-tests` skill. This is a Rust cargo
 workspace; there is no Python code or pytest here.

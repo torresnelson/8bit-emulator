@@ -1,7 +1,8 @@
-# 8bit-emulator
+# retrobox
 
-A multi-system 8-bit emulator written in Rust. The plan is to grow it one
-machine at a time, each with its own well-tested core:
+A multi-system retro console emulator (NES, Game Boy, Game Boy Color,
+SNES) written in Rust. The plan is to grow it one machine at a time, each
+with its own well-tested core:
 
 1. **CHIP-8** (done): the interpreter core and a windowed frontend.
 2. **NES CPU** (in progress): an NMOS 6502 core (`mos6502`) and the CPU side
@@ -308,7 +309,7 @@ without browser bars (fullscreen, landscape on Android; standalone on iOS)
 and hides the FULLSCREEN button.
 
 Pushes to `master` publish it at
-<https://torresnelson.github.io/8bit-emulator/>.
+<https://torresnelson.github.io/retrobox/>.
 
 ### NES controls
 
@@ -350,10 +351,11 @@ cannot start (no udev, no permissions) it warns once and uses the keyboard.
 
 Remapping: `nes --print-controls` prints the effective mapping and exits;
 the same text is printed at startup. Keys come from an optional file,
-`$XDG_CONFIG_HOME/8bit-emulator/nes-input.conf` (fallback
-`~/.config/8bit-emulator/nes-input.conf`), or `--input-config <path>`
-(which must exist). One `pN.button = Key[, Key...]` per line, `#` starts a
-comment, names are case-insensitive. A line replaces all keys of that
+`$XDG_CONFIG_HOME/retrobox/nes-input.conf` (fallback
+`~/.config/retrobox/nes-input.conf`; the same file in the old
+`8bit-emulator` directory is read when it does not exist), or
+`--input-config <path>` (which must exist). One
+`pN.button = Key[, Key...]` per line, `#` starts a comment, names are case-insensitive. A line replaces all keys of that
 button; unlisted buttons keep their defaults. Buttons: `a b select start up
 down left right x y l r`. A key may not be bound twice, and `Escape` (quit)
 and `F5` (reset) are reserved.

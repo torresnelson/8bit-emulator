@@ -1,0 +1,54 @@
+# 8bit-emulator
+
+Multi-system 8-bit emulator in Rust (cargo workspace under `crates/`).
+GitHub: `torresnelson/8bit-emulator` (private), default branch `master`.
+
+## Commands
+
+Run everything through `scripts/dev` (cached Nix dev shell, shared
+`testdata/` across worktrees):
+
+```sh
+scripts/dev cargo fmt --all --check
+scripts/dev cargo clippy --workspace --all-targets -- -D warnings
+scripts/dev cargo test --workspace            # or -p <crate>
+bash scripts/check-repo.sh                    # ASCII + .claude/ frontmatter
+```
+
+`.claude/skills/run-tests/test-harness-reference.md` has the full command
+table and the change-to-test mapping. Run the targeted tests first, then
+the full suite.
+
+## Workflow
+
+- Work in small slices: one device, instruction group, mapper or feature
+  per branch, about 10 minutes of work, with its tests.
+- Branch from `origin/master` (`git switch -c <topic> origin/master`).
+  Never stack on open PRs, never push to `master`, never force-push.
+- When fmt, clippy, tests and `scripts/check-repo.sh` pass: commit, push
+  the branch and open a PR against `master` with `gh pr create`. CI is the
+  final gate; fix the branch until it is green.
+- PR body: summary, verification (commands and results), limitations, and
+  the line `Generated with [Claude Code](https://claude.com/claude-code)`.
+
+## Commit messages
+
+- Subject: present tense, <= 67 chars, backticks around code identifiers.
+- Body wrapped at 67 columns, `-` bullets, optional `Deats,`/`Also,`
+  sections, root cause stated for bug fixes.
+- End with:
+  `(this patch was generated in some part by `claude-code` using `<model>` (`anthropic`))`
+
+## Conventions
+
+- No emoji or Unicode arrows anywhere (use `->`, `<-`, `=>`);
+  `scripts/check-repo.sh` enforces ASCII on tracked files.
+- Core crates are `#![no_std]`, no I/O, no panics on bad input; frontends
+  are thin `minifb` binaries. New dependencies need a justification.
+- Third-party ROMs and test suites live in gitignored `roms/` and
+  `testdata/`; never commit them. Runners skip when data is missing.
+- Parallel agents: each owns its crate(s); do not edit
+  `.github/workflows/` or another slice's crate unless the task says so.
+  Keep README edits to your own section to avoid merge conflicts.
+- The `emu-rust` agent and the repo skills in `.claude/skills/` hold the
+  domain guidance (CPU cores, test ROMs, trace debugging, new systems).

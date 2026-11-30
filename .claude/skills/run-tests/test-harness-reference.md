@@ -135,7 +135,8 @@ case weekly and when `crates/mos6502` changes.
 - `nes-web`: 3 unit tests (RGBA palette byte order, rendering and audio
   of a generated NROM image, C ABI round trip). `scripts/web-check.sh`
   with SMB3: about 2.2 ms per frame, about 799 samples per frame at
-  48 kHz, then `desktop.png` and `phone.png` with the title screen.
+  48 kHz, then five viewport screenshots with the title screen and
+  the canvas at about 89% of the height on landscape phones.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

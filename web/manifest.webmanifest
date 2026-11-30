@@ -1,7 +1,7 @@
 {
   "name": "8bit-emulator",
   "short_name": "8bit-emu",
-  "description": "NES emulator in the browser: load a .nes ROM from your device and play with touch, keyboard or a gamepad.",
+  "description": "8-bit console emulator in the browser: load a .nes ROM from your device and play with touch, keyboard or a gamepad.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

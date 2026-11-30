@@ -57,7 +57,11 @@ fails on the first problem:
    inside the viewport and clear of the canvas, the canvas is at least
    85% of the height on landscape phones (the ratio is printed per
    viewport), no page or console errors; one `<viewport>.png` each in
-   the out dir (default `target/web-check`).
+   the out dir (default `target/web-check`). Then `dark-preference.png`
+   and `force-dark.png` (full Chromium with `WebContentsForceDark`,
+   checked active on a white probe page): the shell must keep its light
+   plastic and navy labels, and the root `color-scheme` must be
+   `only light`.
 
 Then read every screenshot (Read tool on the PNGs) and check: the shell
 fits the viewport, the canvas shows the game (not the green empty

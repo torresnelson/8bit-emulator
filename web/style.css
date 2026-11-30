@@ -59,7 +59,10 @@
   --led-on: #ff3b30;
   --led-off: #4a1c22;
   --page: #2b2d3a;           /* page around the shell, theme-color */
-  color-scheme: light dark;
+  /* The shell has one fixed palette. "only light" also opts out of
+     Chrome's auto dark theme, which otherwise repaints the plastic dark
+     and inverts the printed labels. */
+  color-scheme: only light;
 }
 
 @supports (height: 1dvh) {

@@ -17,11 +17,13 @@
         pkgs:
         let
           # Libraries minifb loads or links at runtime for X11 and Wayland,
-          # and ALSA for cpal (the `nes` frontend's audio). On NixOS with
+          # ALSA for cpal (the `nes` frontend's audio) and libudev for gilrs
+          # (its gamepads). On NixOS with
           # PipeWire or PulseAudio, ALSA's default device routes to the
           # sound server through the plugins configured in /etc/alsa.
           runtimeLibs = with pkgs; [
             alsa-lib
+            udev
             libx11
             libxcursor
             libxrandr

@@ -34,11 +34,12 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install ALSA headers
-        # `cpal` (nes-frontend audio) links libasound through pkg-config.
+      - name: Install ALSA and udev headers
+        # `cpal` (nes-frontend audio) links libasound and `gilrs` (its
+        # gamepads) links libudev, both through pkg-config.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev pkg-config
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -51,11 +52,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install ALSA headers
-        # `cpal` (nes-frontend audio) links libasound through pkg-config.
+      - name: Install ALSA and udev headers
+        # `cpal` (nes-frontend audio) links libasound and `gilrs` (its
+        # gamepads) links libudev, both through pkg-config.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev pkg-config
       - name: Cache test data
         id: testdata
         uses: actions/cache@v6

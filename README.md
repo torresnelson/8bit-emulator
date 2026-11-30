@@ -42,7 +42,7 @@ crates/
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     examples/nestest.rs    run any .nes in nestest automation mode
     examples/screenshot.rs render N frames headlessly to a PPM image
-  nes-frontend/            `nes` binary: window, keyboard, pacing (minifb),
+  nes-frontend/            `nes` binary: window, keyboard + gamepads (src/input.rs), pacing (minifb),
                            audio output (cpal, src/audio.rs)
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
@@ -231,14 +231,52 @@ device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
 an audio device or backend (headless machines, CI under Xvfb) the frontend
 prints one warning and runs silently.
 
-| NES button | Key                          |
-|------------|------------------------------|
-| D-pad      | arrow keys                   |
-| B          | `Z`                          |
-| A          | `X`                          |
-| Start      | `Enter`                      |
-| Select     | `Right Shift` or `Backspace` |
-| (quit)     | `Esc` or close the window    |
+### NES controls
+
+Both controllers work from the keyboard and from gamepads at the same time
+(the masks are OR-ed). `Esc` or closing the window quits.
+
+| NES button | Player 1 key                 | Player 2 key |
+|------------|------------------------------|--------------|
+| D-pad      | arrow keys                   | `W` `A` `S` `D` |
+| A          | `X`                          | `K`          |
+| B          | `Z`                          | `J`          |
+| Start      | `Enter`                      | `Space`      |
+| Select     | `Right Shift` or `Backspace` | `Left Shift` |
+
+Gamepads (through [`gilrs`](https://crates.io/crates/gilrs), hotplug
+supported): the first connected pad is player 1, the second player 2; when
+one disconnects, the next unassigned pad takes its slot. The frontend
+prints `player N: <name>` per connect and a line per disconnect. Devices
+without a known gamepad mapping or without South and Start buttons (LED
+controllers, wheels exposed as joysticks) are ignored. If gamepad support
+cannot start (no udev, no permissions) it warns once and uses the keyboard.
+
+| NES button | Gamepad                                           |
+|------------|---------------------------------------------------|
+| D-pad      | D-pad or left stick (deadzone 0.5)                |
+| A          | South (Xbox A, PS Cross)                          |
+| B          | West (Xbox X, PS Square) or East (Xbox B, PS Circle) |
+| Start      | Start                                             |
+| Select     | Select / Back                                     |
+
+Remapping: `nes --print-controls` prints the effective mapping and exits;
+the same text is printed at startup. Keys come from an optional file,
+`$XDG_CONFIG_HOME/8bit-emulator/nes-input.conf` (fallback
+`~/.config/8bit-emulator/nes-input.conf`), or `--input-config <path>`
+(which must exist). One `pN.button = Key[, Key...]` per line, `#` starts a
+comment, names are case-insensitive. A line replaces all keys of that
+button; unlisted buttons keep their defaults. Buttons: `a b select start up
+down left right`. A key may not be bound twice, and `Escape` is reserved.
+Errors name the line, and an unknown key lists all valid names.
+
+```
+# nes-input.conf
+p1.a = C
+p1.b = X, Z
+p2.select = Tab
+p2.start = RightCtrl
+```
 
 Supported cartridges (`nes_core::mapper::SUPPORTED_MAPPERS`):
 
@@ -460,3 +498,9 @@ it is the standard pure-Rust audio output crate (ALSA on Linux, CoreAudio on
 macOS, WASAPI on Windows), needs only the system ALSA library on Linux, and
 `minifb` has no audio. The sample queue between the emulator and the audio
 callback is a `Mutex<VecDeque<f32>>` rather than a ring buffer crate.
+
+`nes-frontend` also uses [`gilrs`](https://crates.io/crates/gilrs) for
+gamepads: it is the standard pure-Rust gamepad crate (evdev + udev on Linux,
+with SDL controller mappings so Xbox and PlayStation pads report the same
+buttons), and `minifb` has no gamepad support. On Linux it needs `libudev`
+at build time (`libudev-dev`; `udev` in `flake.nix`).

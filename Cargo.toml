@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/chip8-core",
     "crates/chip8-frontend",
+    "crates/gb-core",
     "crates/mos6502",
     "crates/nes-core",
     "crates/nes-frontend",

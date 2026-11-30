@@ -195,6 +195,77 @@ Limitations: cycles are counted per instruction, not per bus access; most
 dummy reads are not performed; interrupt polling has no one-instruction
 delay after `CLI`/`SEI`/`PLP`; there is no PPU, APU, controller or DMA yet.
 
+## 6502 test suites
+
+Besides nestest, the `mos6502` crate is checked against three reference
+suites. Their data is third-party and not committed; one script fetches it
+into the gitignored `testdata/` folder (it never runs during `cargo test`):
+
+```sh
+scripts/fetch-6502-testdata.sh klaus      # Klaus Dormann functional test, ~1.2 MB
+nix shell nixpkgs#dasm -c scripts/fetch-6502-testdata.sh decimal
+                                          # assemble the decimal mode test
+scripts/fetch-6502-testdata.sh sst        # SingleStepTests nes6502, ~1.1 GB
+scripts/fetch-6502-testdata.sh sst6502    # SingleStepTests 6502, ~1.1 GB (optional)
+scripts/fetch-6502-testdata.sh a9 6c      # only some nes6502 opcode files
+```
+
+The SingleStepTests downloads take about 20 s each on a fast link
+(256 files, 8 in parallel). Every runner prints a skip message and passes
+when its data is missing, so a fresh clone stays green.
+
+| Suite | Source | Runner | Config | Result |
+|-------|--------|--------|--------|--------|
+| 6502 functional test | [Klaus2m5/6502_65C02_functional_tests](https://github.com/Klaus2m5/6502_65C02_functional_tests) `bin_files/6502_functional_test.bin` | `crates/mos6502/tests/klaus.rs` | `Config::NMOS` | success trap `$3469` after 30,646,177 instructions (96,241,367 cycles), about 1.5 s in a debug build |
+| Decimal mode test | same repository, `6502_decimal_test.a65` (Bruce Clark, public domain) | `crates/mos6502/tests/klaus.rs` | `Config::NMOS` | `ERROR = 0` with A, N, V, Z and C all checked, about 0.9 s |
+| SingleStepTests `nes6502/v1` | [SingleStepTests/65x02](https://github.com/SingleStepTests/65x02) | `crates/mos6502/tests/single_step.rs` | `Config::RP2A03` | 2,440,000 / 2,440,000 cases (244 opcodes, all 10000 cases each) |
+| SingleStepTests `6502/v1` | same repository | `crates/mos6502/tests/single_step.rs` | `Config::NMOS` | 2,440,000 / 2,440,000 cases |
+
+Run them:
+
+```sh
+cargo test -p mos6502 --test klaus -- --nocapture
+cargo test -p mos6502 --test single_step -- --nocapture
+SST_OPCODE=6b,a9 SST_LIMIT=0 cargo test -p mos6502 --test single_step -- --nocapture
+```
+
+- Klaus functional test: the 64K image loads at `$0000` and starts at
+  `$0400`. Every check traps in a `JMP *` or `Bxx *` loop, so the runner
+  stops when `PC` stops changing and compares it with the success trap,
+  which it reads from `6502_functional_test.lst` (`$3469` for the current
+  binary). On failure it prints the trap address and the test number at
+  `$0200`; look the address up in the listing.
+- Decimal test: it only ships as source for the as65 assembler. The fetch
+  script converts it to `dasm` syntax with `sed`, enables the N, V and Z
+  checks (NMOS predictions), replaces the final `$DB` byte (65C02 `STP`,
+  but `DCP abs,Y` on NMOS) with a `JMP` self-trap, and assembles a raw
+  image for `$0200`. Without `dasm` it prints a message and skips.
+- SingleStepTests: each case runs one `Cpu::step` from the initial state
+  and compares `PC`, `S`, `A`, `X`, `Y`, `P` (bits 4 and 5 ignored), every
+  listed RAM byte, the cycle count and the full bus access sequence
+  (address, value, read or write, in order). The twelve `JAM` opcodes are
+  skipped. Environment variables: `SST_DIR` and `SST_6502_DIR` (data
+  folders), `SST_OPCODE` (comma-separated hex filter), `SST_LIMIT` (cases
+  per file, default 1000, `0` for all 10000). The default run takes about
+  7 s per variant on 4 cores in a debug build, mostly JSON parsing; all
+  cases take about 5 s each on 12 cores.
+
+What the suites changed in `mos6502`:
+
+- Bus accesses: every instruction now performs all of its bus accesses
+  in hardware order, one per cycle, including the dummy reads (operand
+  byte of one-byte instructions, unindexed zero-page base, unfixed
+  indexed address, stack before pulls, `JSR`/`RTS` internals, taken
+  branches, two reads before an NMI/IRQ push). Registers, RAM and cycle
+  counts already matched; only the bus order did not, which matters on
+  the NES because reads of `$2002`, `$2007` and `$4016` have side effects.
+- Unofficial opcodes: `ANC`, `ALR`, `ARR` (with the NMOS decimal mode
+  variant), `AXS`, `LAS`, `XAA`, `LAX #imm`, `AHX`, `SHX`, `SHY` and `TAS`
+  are implemented, so every opcode except the `JAM`s decodes. `XAA` and
+  `LAX #imm` use the magic constant `$EE`, and the `SH*` stores use the
+  "AND with high byte + 1, corrupt the high byte on page cross" model, as
+  SingleStepTests do; real chips vary on these.
+
 ## Dependencies
 
 `chip8-core` and `mos6502` have no dependencies; `nes-core` depends only on

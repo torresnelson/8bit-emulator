@@ -1,10 +1,14 @@
-//! Windowed NES frontend: `nes <rom.nes>`.
+//! Windowed NES frontend: `nes [--mute] <rom.nes>`.
 //!
 //! Shows the 256x240 picture scaled 3x and runs the console at the NTSC
 //! frame rate (about 60.1 Hz), paced by wall-clock time independently of
-//! the window refresh rate. Controller 1 is mapped to the keyboard; there
-//! is no audio. Only the mappers listed by `nes_core::SUPPORTED_MAPPERS`
-//! are supported; other cartridges are rejected with an error message.
+//! the window refresh rate. Controller 1 is mapped to the keyboard. Sound
+//! goes to the default output device through `cpal` (see [`audio`] for how
+//! it stays in sync); without a device it prints one warning and runs
+//! silently. Only the mappers listed by `nes_core::SUPPORTED_MAPPERS` are
+//! supported; other cartridges are rejected with an error message.
+
+mod audio;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -37,22 +41,35 @@ const KEYMAP: [(Key, u8); 9] = [
 ];
 
 fn usage() -> String {
-    "usage: nes <rom.nes>\n\
+    "usage: nes [--mute] <rom.nes>\n\
+     --mute: no sound (does not open an audio device)\n\
      controls: arrows = d-pad, Z = B, X = A, Enter = Start,\n          \
      Right Shift or Backspace = Select, Esc = quit"
         .to_string()
 }
 
-fn parse_args() -> Result<String, String> {
+/// Command line options.
+#[derive(Debug, PartialEq, Eq)]
+struct Options {
+    rom: String,
+    mute: bool,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let mut rom = None;
-    for arg in std::env::args().skip(1) {
+    let mut mute = false;
+    for arg in args {
         match arg.as_str() {
             "-h" | "--help" => return Err(usage()),
+            "--mute" => mute = true,
             _ if rom.is_none() && !arg.starts_with('-') => rom = Some(arg),
             _ => return Err(format!("unexpected argument: {arg}\n{}", usage())),
         }
     }
-    rom.ok_or_else(usage)
+    Ok(Options {
+        rom: rom.ok_or_else(usage)?,
+        mute,
+    })
 }
 
 /// Controller 1 button mask from the keys reported down by `is_down`.
@@ -81,7 +98,7 @@ fn scale_frame(frame: &[u8], out: &mut [u32]) {
 }
 
 fn run() -> Result<(), String> {
-    let path = parse_args()?;
+    let Options { rom: path, mute } = parse_args(std::env::args().skip(1))?;
     let rom = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let mut nes = Nes::from_ines(&rom).map_err(|e| format!("cannot load {path}: {e}"))?;
 
@@ -98,6 +115,21 @@ fn run() -> Result<(), String> {
     // Caps the update loop; emulation speed comes from the time budget.
     window.set_target_fps(60);
 
+    let audio = if mute {
+        None
+    } else {
+        match audio::Audio::open() {
+            Ok(audio) => Some(audio),
+            Err(e) => {
+                eprintln!("warning: no audio output ({e}); running silently");
+                None
+            }
+        }
+    };
+    // Without an audio device, skip mixing and resampling altogether.
+    nes.set_audio_sample_rate(audio.as_ref().map_or(0.0, audio::Audio::sample_rate));
+    let mut samples = Vec::new();
+
     let mut buffer = vec![0u32; WINDOW_WIDTH * WINDOW_HEIGHT];
     let frame_period = 1.0 / FRAME_RATE;
     let mut time_budget = 0.0;
@@ -113,6 +145,11 @@ fn run() -> Result<(), String> {
             time_budget -= frame_period;
             nes.run_frame()
                 .map_err(|e| format!("emulation stopped: {e}"))?;
+        }
+        if let Some(audio) = &audio {
+            nes.take_audio(&mut samples);
+            nes.set_audio_sample_rate(audio.push(&samples));
+            samples.clear();
         }
 
         scale_frame(nes.frame_buffer(), &mut buffer);
@@ -145,6 +182,21 @@ mod tests {
         assert_eq!(pressed_buttons(|k| k == Key::Backspace), buttons::SELECT);
         assert_eq!(pressed_buttons(|k| k == Key::RightShift), buttons::SELECT);
         assert_eq!(pressed_buttons(|_| true), 0xFF);
+    }
+
+    #[test]
+    fn parses_rom_and_mute_flag() {
+        let args = |a: &[&str]| parse_args(a.iter().map(|s| s.to_string()));
+        let rom = |mute| Options {
+            rom: "game.nes".into(),
+            mute,
+        };
+        assert_eq!(args(&["game.nes"]), Ok(rom(false)));
+        assert_eq!(args(&["--mute", "game.nes"]), Ok(rom(true)));
+        assert_eq!(args(&["game.nes", "--mute"]), Ok(rom(true)));
+        assert!(args(&[]).is_err());
+        assert!(args(&["--loud", "game.nes"]).is_err());
+        assert!(args(&["a.nes", "b.nes"]).is_err());
     }
 
     #[test]

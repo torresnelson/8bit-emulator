@@ -207,17 +207,20 @@ fn ram_is_mirrored_to_1fff() {
 }
 
 #[test]
-fn apu_registers_are_stubbed() {
+fn apu_registers_and_open_bus() {
     let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
-    // Writes are ignored and do not reach RAM or ROM.
+    // APU writes do not reach RAM or ROM.
     nes.bus.write(0x4000, 0x80);
     nes.bus.write(0x4015, 0x0F);
     nes.bus.write(0x8000, 0x99);
     assert_eq!(nes.bus.ram, [0; RAM_SIZE]);
     assert_eq!(nes.bus.peek(0x8000), 1);
-    // Reads return open bus: the last value on the data bus.
+    // $4015 reads the APU status (no length counter loaded) with bit 5
+    // from open bus; unmapped reads return the last value on the bus.
     nes.bus.write(0x0000, 0x3C);
-    assert_eq!(nes.bus.read(0x4015), 0x3C);
+    assert_eq!(nes.bus.read(0x4015), 0x20);
+    nes.bus.write(0x0000, 0x3C);
+    assert_eq!(nes.bus.read(0x4018), 0x3C);
     assert_eq!(nes.bus.read(0x4020), 0x3C);
     assert_eq!(nes.bus.read(0x5FFF), 0x3C);
 }

@@ -17,12 +17,14 @@ use crate::cartridge::{Header, Mirroring};
 mod axrom;
 mod cnrom;
 mod mmc1;
+mod mmc3;
 mod nrom;
 mod uxrom;
 
 pub use axrom::Axrom;
 pub use cnrom::Cnrom;
 pub use mmc1::Mmc1;
+pub use mmc3::{A12_LOW_FILTER_DOTS, IrqBehavior, Mmc3};
 pub use nrom::Nrom;
 pub use uxrom::Uxrom;
 
@@ -33,6 +35,7 @@ pub const SUPPORTED_MAPPERS: &[(u16, &str)] = &[
     (1, "MMC1"),
     (2, "UxROM"),
     (3, "CNROM"),
+    (4, "MMC3"),
     (7, "AxROM"),
 ];
 
@@ -44,6 +47,7 @@ pub fn create(header: &Header, mem: &CartMemory) -> Result<Box<dyn Mapper>, Erro
         1 => Box::new(Mmc1::new(header, mem)?),
         2 => Box::new(Uxrom::new(header, mem)?),
         3 => Box::new(Cnrom::new(header, mem)?),
+        4 => Box::new(Mmc3::new(header, mem)?),
         7 => Box::new(Axrom::new(header, mem)?),
         mapper => return Err(Error::UnsupportedMapper { mapper }),
     })
@@ -125,8 +129,12 @@ impl Clone for Box<dyn Mapper> {
     }
 }
 
+/// 1K CHR bank.
+pub const CHR_BANK_1K: usize = 1024;
 /// 8K CHR bank.
 pub const CHR_BANK_8K: usize = 8 * 1024;
+/// 8K PRG bank.
+pub const PRG_BANK_8K: usize = 8 * 1024;
 /// 16K PRG bank.
 pub const PRG_BANK_16K: usize = 16 * 1024;
 

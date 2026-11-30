@@ -42,7 +42,7 @@ workspace; there is no Python code or pytest here.
 | Full suite | `cargo test --workspace` |
 | One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`) |
 | Filter by name | `cargo test -p mos6502 <substring>` |
-| NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mapper a12` |
+| NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mmc3 mapper a12` |
 | nestest golden log | `cargo test -p nes-core --test nestest -- --nocapture` |
 | nestest by hand | `cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes [testdata/nestest/nestest.log]` |
 | Ignored suite runners | `cargo test -p <crate> -- --ignored` |
@@ -53,6 +53,7 @@ workspace; there is no Python code or pytest here.
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
+| blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | NES frontend smoke (Xvfb) | `nix develop --command nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY xvfb-run -a timeout 5 cargo run --release -p nes-frontend -- testdata/nestest/nestest.nes` (expect exit 124) |

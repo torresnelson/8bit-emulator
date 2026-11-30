@@ -49,12 +49,15 @@ fails on the first problem:
    (SMB3 is about 2.2 ms, 7x real time), audio samples (about 799 per
    frame at 48 kHz) and the last frame's color count and hash.
 3. `scripts/web-browser-check.py` with Playwright Chromium from nixpkgs:
-   desktop 1280x720 and phone landscape 844x390; ROM via `#rom-input`,
-   keyboard Start, on-screen A registers `.pressed`, no page or console
-   errors; screenshots `desktop.png` and `phone.png` in the out dir
-   (default `target/web-check`).
+   desktop 1280x720, phone landscape 915x412, 844x390 and 740x360
+   (touch emulation) and portrait 390x844; ROM via `#rom-input`,
+   keyboard Start, on-screen A registers `.pressed`, every control is
+   inside the viewport and clear of the canvas, the canvas is at least
+   85% of the height on landscape phones (the ratio is printed per
+   viewport), no page or console errors; one `<viewport>.png` each in
+   the out dir (default `target/web-check`).
 
-Then read both screenshots (Read tool on the PNGs) and check: the shell
+Then read every screenshot (Read tool on the PNGs) and check: the shell
 fits the viewport, the canvas shows the game (not the green empty
 screen), controls are not clipped, labels are legible.
 

@@ -6,8 +6,8 @@
 # 1. builds the site (scripts/build-web.sh -> target/web);
 # 2. runs the wasm in Node (scripts/web-smoke.mjs): load, frames, audio;
 # 3. drives the page in headless Chromium (scripts/web-browser-check.py):
-#    ROM via the file input, keyboard Start, on-screen A, screenshots in
-#    <out-dir>/desktop.png and <out-dir>/phone.png, no console errors.
+#    ROM via the file input, keyboard Start, on-screen A, layout checks
+#    and <out-dir>/<viewport>.png for desktop, phones and portrait.
 #
 # Node, Playwright and its browsers come from nixpkgs (first run
 # downloads them); nothing is installed into the repo.

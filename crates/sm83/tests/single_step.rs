@@ -320,15 +320,27 @@ fn run_file(stem: &str, bytes: &[u8], limit: usize) -> FileResult {
     result
 }
 
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
+}
+
 #[test]
 fn single_step_tests_sm83() {
     let dir = data_dir();
     if !dir.is_dir() {
-        eprintln!(
+        skip(&format!(
             "skipping SingleStepTests sm83: {} not found \
              (run scripts/fetch-sm83-testdata.sh, or set SST_SM83_DIR)",
             dir.display()
-        );
+        ));
         return;
     }
     let limit = limit();
@@ -344,10 +356,10 @@ fn single_step_tests_sm83() {
         }
     }
     if jobs.is_empty() {
-        eprintln!(
+        skip(&format!(
             "skipping SingleStepTests sm83: no opcode files to run in {}",
             dir.display()
-        );
+        ));
         return;
     }
 

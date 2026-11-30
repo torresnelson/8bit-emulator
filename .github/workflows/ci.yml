@@ -99,3 +99,66 @@ jobs:
           bash scripts/smoke-frontend.sh target/debug/chip8 "$RUNNER_TEMP/loop.ch8"
       - name: Smoke test nes
         run: bash scripts/smoke-frontend.sh target/debug/nes testdata/nestest/nestest.nes 5
+
+  suites:
+    # Runs the reference suite runners of the NES, Game Boy, SNES, SM83,
+    # SPC700 and 65816 cores with their data present, in parallel with
+    # `test`.
+    # REQUIRE_TESTDATA=1 turns every runner's "skipping" into a failure.
+    # The data is third-party: it is downloaded here (pinned revisions in
+    # the fetch scripts) and cached, never committed. The 65816 suite is
+    # 2.8 GB, so only the first 1000 cases of each of its 512 files are
+    # fetched (about 300 MB), the same cases a default local run uses.
+    name: Reference suites (NES, GB, SNES, SM83, SPC700, 65816)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      REQUIRE_TESTDATA: '1'
+      SST65816_DIR: ${{ github.workspace }}/testdata/65816-first1000/v1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Restore test data
+        id: testdata
+        uses: actions/cache/restore@v6
+        with:
+          path: testdata
+          key: suites-testdata-v1-${{ hashFiles('scripts/fetch-nes-testdata.sh', 'scripts/fetch-gb-testdata.sh', 'scripts/fetch-sm83-testdata.sh', 'scripts/fetch-spc700-testdata.sh', 'scripts/fetch-65816-testdata.sh', 'scripts/fetch-snes-testdata.sh') }}
+      - name: Fetch test data
+        if: steps.testdata.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/fetch-nes-testdata.sh
+          bash scripts/fetch-gb-testdata.sh
+          bash scripts/fetch-sm83-testdata.sh
+          bash scripts/fetch-spc700-testdata.sh
+          bash scripts/fetch-65816-testdata.sh --cases 1000
+          bash scripts/fetch-snes-testdata.sh
+      - name: Save test data
+        # Saved right away, so a failing test run still keeps the cache.
+        if: steps.testdata.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: testdata
+          key: ${{ steps.testdata.outputs.cache-primary-key }}
+      - name: Check test data
+        run: |
+          count() { find "$1" -type f -name "$2" | wc -l; }
+          test "$(wc -l < testdata/nestest/nestest.log)" -eq 8991
+          test "$(count testdata/apu_test '*.nes')" -eq 8
+          test "$(count testdata/mmc3_test_2 '*.nes')" -eq 6
+          test "$(count testdata/sm83/v1 '*.json')" -eq 500
+          test "$(count testdata/cpu_instrs '*.gb')" -eq 11
+          test "$(count testdata/gb-blargg '*.gb')" -eq 4
+          test "$(count testdata/gb-sound '*.gb')" -eq 24
+          test "$(count testdata/mooneye '*.gb')" -gt 100
+          test "$(count testdata/acid2 '*')" -eq 4
+          test "$(count testdata/spc700/v1 '*.json')" -eq 256
+          test "$(count testdata/65816-first1000/v1 '*.json')" -eq 512
+          test "$(count testdata/snes-peterlemon/CPUTest/CPU '*.sfc')" -eq 23
+          du -sh testdata/*
+      - name: Run suites
+        # Integration tests only; the unit tests run in `test`.
+        run: >-
+          cargo test --locked -p nes-core -p gb-core -p snes-core -p sm83
+          -p spc700 -p wdc65816 --test '*' -- --nocapture

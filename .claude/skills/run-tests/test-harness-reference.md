@@ -30,8 +30,9 @@ workspace; there is no Python code or pytest here.
   `crates/nes-core/tests/render.rs` also uses `nestest.nes` (headless PPU
   rendering from the reset vector).
 - `testdata/apu_test/*.nes` (blargg's `apu_test` single ROMs, fetched by
-  `scripts/fetch-apu-testdata.sh`) feed `crates/nes-core/tests/apu_test.rs`.
-  CI does not fetch them, so the runner skips there.
+  `scripts/fetch-nes-testdata.sh apu_test`) feed
+  `crates/nes-core/tests/apu_test.rs`; `testdata/mmc3_test_2/*.nes`
+  (`fetch-nes-testdata.sh mmc3`) feed `tests/mmc3_test.rs`.
 - 6502 suites (README "6502 test suites"), fetched by
   `scripts/fetch-6502-testdata.sh`: `testdata/klaus/` (Klaus Dormann
   functional test and the assembled decimal test, `decimal` target needs
@@ -39,25 +40,31 @@ workspace; there is no Python code or pytest here.
   `testdata/single-step/nes6502/` and `testdata/single-step/6502/`
   (SingleStepTests, about 1.1 GB each) feed
   `crates/mos6502/tests/single_step.rs`.
-- `testdata/65816/v1/` (SingleStepTests 65816, about 3.1 GB, fetched with
-  `git clone --depth 1 https://github.com/SingleStepTests/65816
-  testdata/65816`) feeds `crates/wdc65816/tests/single_step.rs`. CI does
-  not fetch it, so the runner skips there.
+- `testdata/65816/v1/` (SingleStepTests 65816, about 2.8 GB, fetched by
+  `scripts/fetch-65816-testdata.sh`) feeds
+  `crates/wdc65816/tests/single_step.rs`; `--cases 1000` fetches only the
+  first 1000 cases per file (about 300 MB) into
+  `testdata/65816-first1000/v1/` (use it with `SST65816_DIR`).
 - SM83 suites (README "SM83 CPU"), fetched by
   `scripts/fetch-sm83-testdata.sh` (`sst`, `cpu_instrs`, or file stems
   like `3e cb11`): `testdata/sm83/v1/` (SingleStepTests, about 160 MB)
   feeds `crates/sm83/tests/single_step.rs`; `testdata/cpu_instrs/`
   (Blargg's individual ROMs) feeds `crates/sm83/tests/cpu_instrs.rs`.
-  CI does not fetch them, so both runners skip there.
 - Game Boy ROMs (README "Game Boy test ROMs"), fetched by
   `scripts/fetch-gb-testdata.sh` (`blargg`, `mooneye`, `acid2`, `sound`):
   `testdata/gb-blargg/`, `testdata/mooneye/`, `testdata/acid2/` and
   `testdata/gb-sound/` feed
   `crates/gb-core/tests/{blargg,mooneye,acid2,sound,system}.rs` (blargg also
-  runs `testdata/cpu_instrs/`). CI does not fetch them, so they skip.
-- `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB; README
-  "SPC700 test suite") feeds `crates/spc700/tests/single_step.rs`. CI does
-  not fetch it, so the runner skips there.
+  runs `testdata/cpu_instrs/`).
+- `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB, fetched
+  by `scripts/fetch-spc700-testdata.sh`) feeds
+  `crates/spc700/tests/single_step.rs`.
+- The fetch scripts pin their upstream commits. The CI `suites` job runs
+  all of the above plus the `snes-core` krom runners
+  (`scripts/fetch-snes-testdata.sh`) except the 6502 suites with the data present (65816
+  as `--cases 1000`) and `REQUIRE_TESTDATA=1`, which makes every runner's
+  skip message a test failure. Set it locally to check the data is
+  really there.
 
 ## Commands
 
@@ -92,7 +99,9 @@ workspace; there is no Python code or pytest here.
 | NES input unit tests | `cargo test -p nes-frontend input::` |
 | NES controls dump | `cargo run -p nes-frontend -- --print-controls [--input-config <file>]` |
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
-| APU test data | `scripts/fetch-apu-testdata.sh` |
+| NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`; `fetch-apu-testdata.sh` still works) |
+| 65816 / SPC700 test data | `scripts/fetch-65816-testdata.sh [--cases 1000] [a9 a9.e]`, `scripts/fetch-spc700-testdata.sh` |
+| CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (about 50 s with a warm build, mostly the SNES smoke run) |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
 | APU unit tests | `cargo test -p nes-core apu::` |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
@@ -117,6 +126,8 @@ pass. Also run `bash scripts/check-repo.sh` when touching `.claude/` or any
 docs. CI (`.github/workflows/ci.yml`) runs all of these plus an Xvfb
 frontend smoke test (`scripts/smoke-frontend.sh <binary> <rom> [secs]`)
 for `chip8` and `nes`, with nestest and Klaus data fetched;
+its `suites` job runs the reference suites of the NES, GB, SNES, SM83,
+SPC700 and 65816 cores with cached, pinned data and `REQUIRE_TESTDATA=1`;
 `.github/workflows/nix.yml` checks the dev shell when the flake changes;
 `.github/workflows/suites.yml` runs all suites incl. every SingleStepTests
 case weekly and when `crates/mos6502` changes.
@@ -136,7 +147,8 @@ case weekly and when `crates/mos6502` changes.
 | `crates/spc700/**` | `cargo test -p spc700` with `testdata/spc700/v1` present (all 256,000 cases), then the full suite |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
-| `scripts/fetch-apu-testdata.sh` | `bash scripts/fetch-apu-testdata.sh`, then `cargo test -p nes-core --test apu_test -- --nocapture` |
+| `scripts/fetch-apu-testdata.sh`, `scripts/fetch-nes-testdata.sh` | `bash scripts/fetch-nes-testdata.sh`, then `REQUIRE_TESTDATA=1 cargo test -p nes-core -- --nocapture` |
+| `scripts/fetch-65816-testdata.sh`, `scripts/fetch-spc700-testdata.sh` | run the script into a scratch copy of `scripts/` (see the CI suite job), then the CI suite job command; a pinned revision change refreshes the CI cache |
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
 | `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
@@ -164,7 +176,8 @@ case weekly and when `crates/mos6502` changes.
   passing. With the data present, SingleStepTests pass all 512 files
   (5,080,400 cases with `SST_LIMIT=0`, about 2.5 s on 12 cores; default
   1000 per file about 1.2 s), comparing registers, RAM and every bus
-  cycle. Without data it prints `skipping SingleStepTests 65816: ...`.
+  cycle; the `--cases 1000` data set gives 508,400 / 508,400 (about
+  0.6 s). Without data it prints `skipping SingleStepTests 65816: ...`.
 - `sm83`: 37 unit tests plus 1 test in `tests/single_step.rs` and 1 in
   `tests/cpu_instrs.rs`, all passing. With the data present:
   SingleStepTests pass 498,000 / 498,000 cases in 498 files (about

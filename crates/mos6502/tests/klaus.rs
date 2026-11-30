@@ -91,6 +91,18 @@ fn success_address_from_listing(listing: &str) -> Option<u16> {
         })
 }
 
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
+}
+
 #[test]
 fn listing_parser_finds_success_trap() {
     let listing = "        success macro\n\
@@ -104,11 +116,11 @@ fn klaus_functional_test() {
     let dir = data_dir();
     let path = dir.join("6502_functional_test.bin");
     let Ok(image) = fs::read(&path) else {
-        eprintln!(
+        skip(&format!(
             "skipping klaus functional test: {} not found \
              (run scripts/fetch-6502-testdata.sh klaus)",
             path.display()
-        );
+        ));
         return;
     };
     let success = fs::read_to_string(dir.join("6502_functional_test.lst"))
@@ -150,11 +162,11 @@ fn klaus_functional_test() {
 fn klaus_decimal_test() {
     let path = data_dir().join("6502_decimal_test.bin");
     let Ok(image) = fs::read(&path) else {
-        eprintln!(
+        skip(&format!(
             "skipping klaus decimal test: {} not found \
              (run scripts/fetch-6502-testdata.sh decimal, needs dasm)",
             path.display()
-        );
+        ));
         return;
     };
 

@@ -35,10 +35,10 @@ fn rom() -> Option<Vec<u8>> {
     match fs::read(&path) {
         Ok(rom) => Some(rom),
         Err(_) => {
-            eprintln!(
+            skip(&format!(
                 "skipping render test: {} not found (see README to download)",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -64,6 +64,18 @@ fn run_frames(
         nes.run_frame()
             .unwrap_or_else(|e| panic!("emulation stopped in frame {frame}: {e}"));
     }
+}
+
+/// Reports missing test data: prints `msg` and lets the caller skip, or
+/// fails the test when `REQUIRE_TESTDATA=1` (set by the CI suite job,
+/// which fetches the data first).
+fn skip(msg: &str) {
+    let required = std::env::var_os("REQUIRE_TESTDATA").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{msg} (REQUIRE_TESTDATA=1, so missing data is a failure)"
+    );
+    eprintln!("{msg}");
 }
 
 #[test]

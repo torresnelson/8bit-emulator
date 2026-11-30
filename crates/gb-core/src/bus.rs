@@ -4,12 +4,12 @@
 //! | Range         | Device                                            |
 //! |---------------|---------------------------------------------------|
 //! | `$0000-$7FFF` | cartridge ROM, MBC registers on write             |
-//! | `$8000-$9FFF` | VRAM (CGB: bank picked by VBK `$FF4F`)            |
+//! | `$8000-$9FFF` | VRAM (CGB: bank picked by VBK `$FF4F`); `$FF` in mode 3 |
 //! | `$A000-$BFFF` | cartridge RAM / RTC                               |
 //! | `$C000-$CFFF` | WRAM bank 0                                       |
 //! | `$D000-$DFFF` | WRAM bank 1 (CGB: 1-7 picked by SVBK `$FF70`)     |
 //! | `$E000-$FDFF` | echo of `$C000-$DDFF`                             |
-//! | `$FE00-$FE9F` | OAM (reads `$FF` while OAM DMA runs)              |
+//! | `$FE00-$FE9F` | OAM; `$FF` in modes 2-3 and while OAM DMA runs     |
 //! | `$FEA0-$FEFF` | unusable, reads `$00`                             |
 //! | `$FF00-$FF7F` | I/O registers                                     |
 //! | `$FF80-$FFFE` | HRAM                                              |
@@ -318,13 +318,13 @@ impl GbBus {
     pub fn peek(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x7FFF | 0xA000..=0xBFFF => self.cartridge.read(addr),
-            0x8000..=0x9FFF => self.ppu.read_vram(addr),
+            0x8000..=0x9FFF => self.ppu.cpu_read_vram(addr),
             0xC000..=0xFDFF => self.wram[self.wram_index(addr)],
             0xFE00..=0xFE9F => {
                 if self.dma.blocking {
                     0xFF
                 } else {
-                    self.ppu.read_oam(addr)
+                    self.ppu.cpu_read_oam(addr)
                 }
             }
             0xFEA0..=0xFEFF => 0x00,
@@ -343,14 +343,14 @@ impl GbBus {
     pub fn write(&mut self, addr: u16, value: u8) {
         match addr {
             0x0000..=0x7FFF | 0xA000..=0xBFFF => self.cartridge.write(addr, value),
-            0x8000..=0x9FFF => self.ppu.write_vram(addr, value),
+            0x8000..=0x9FFF => self.ppu.cpu_write_vram(addr, value),
             0xC000..=0xFDFF => {
                 let i = self.wram_index(addr);
                 self.wram[i] = value;
             }
             0xFE00..=0xFE9F => {
                 if !self.dma.blocking {
-                    self.ppu.write_oam(addr, value);
+                    self.ppu.cpu_write_oam(addr, value);
                 }
             }
             0xFEA0..=0xFEFF => {}

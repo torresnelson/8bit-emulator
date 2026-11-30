@@ -1,0 +1,218 @@
+//! The whole machine: the [`sm83`] CPU wired to [`GbBus`].
+//!
+//! [`GameBoy`] mirrors `nes_core::Nes` so frontends can drive both the
+//! same way: build it from a ROM image, call [`GameBoy::run_frame`] once
+//! per host frame, show [`GameBoy::framebuffer`] and feed
+//! [`GameBoy::set_buttons`].
+//!
+//! The CPU reports every M-cycle through [`sm83::Bus::tick`]; the adapter
+//! forwards it to [`GbBus::tick`], which scales the PPU for CGB double
+//! speed itself (2 dots per M-cycle instead of 4). After each instruction
+//! the system idles the CPU for any HDMA stall ([`GbBus::take_stall`])
+//! and the CGB speed-switch pause, ticking the bus meanwhile.
+//!
+//! `STOP` without an armed speed switch leaves the CPU in
+//! [`sm83::Cpu::stopped`]; the system resumes it when a selected joypad
+//! line reads pressed. The LCD keeps running while stopped (real
+//! hardware blanks it), so [`GameBoy::run_frame`] still returns.
+//!
+//! No boot ROM: the CPU and bus start in the post-boot state of the model
+//! the cartridge header asks for ([`Model::for_cartridge`]). No sound
+//! yet: [`GameBoy::audio`] returns an empty slice.
+
+use alloc::vec::Vec;
+
+use crate::bus::{GbBus, SPEED_SWITCH_MCYCLES};
+use crate::cartridge::Cartridge;
+use crate::ppu::{DOTS_PER_FRAME, SCREEN_HEIGHT, SCREEN_WIDTH};
+use crate::{Error, Model};
+
+/// [`sm83::Bus`] view of a [`GbBus`]: one `tick` per CPU M-cycle.
+struct CpuBus<'a> {
+    bus: &'a mut GbBus,
+    /// Extra M-cycles the CPU idles after this instruction (speed
+    /// switch).
+    pause: u32,
+}
+
+impl sm83::Bus for CpuBus<'_> {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.bus.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, value: u8) {
+        self.bus.write(addr, value);
+    }
+
+    fn tick(&mut self) {
+        self.bus.tick(1);
+    }
+
+    fn pending_interrupts(&mut self) -> u8 {
+        self.bus.pending_interrupts()
+    }
+
+    fn acknowledge_interrupt(&mut self, mask: u8) {
+        self.bus.acknowledge_interrupt(mask);
+    }
+
+    fn stop(&mut self) -> bool {
+        let switched = self.bus.speed_switch();
+        if switched {
+            self.pause += SPEED_SWITCH_MCYCLES;
+        }
+        switched
+    }
+}
+
+/// A Game Boy or Game Boy Color: the SM83 CPU wired to [`GbBus`].
+#[derive(Debug, Clone)]
+pub struct GameBoy {
+    pub cpu: sm83::Cpu,
+    pub bus: GbBus,
+}
+
+impl GameBoy {
+    /// Frame width in pixels.
+    pub const WIDTH: usize = SCREEN_WIDTH;
+    /// Frame height in pixels.
+    pub const HEIGHT: usize = SCREEN_HEIGHT;
+
+    /// Parses a ROM image (`.gb` / `.gbc`) and powers on in the post-boot
+    /// state: CGB for cartridges that flag CGB support, else DMG.
+    pub fn new(rom: &[u8]) -> Result<Self, Error> {
+        Ok(Self::from_cartridge(Cartridge::from_rom(rom)?))
+    }
+
+    /// Powers on with `cartridge` inserted (model from its header).
+    pub fn from_cartridge(cartridge: Cartridge) -> Self {
+        let bus = GbBus::new(cartridge);
+        let cpu = post_boot_cpu(&bus);
+        GameBoy { cpu, bus }
+    }
+
+    /// Hardware model in use.
+    pub fn model(&self) -> Model {
+        self.bus.model()
+    }
+
+    /// Power cycle: a fresh machine with the same cartridge. External
+    /// RAM (the save) is kept; MBC banking and the RTC start over.
+    pub fn reset(&mut self) {
+        let old = &self.bus.cartridge;
+        let mut cartridge = match Cartridge::from_rom(old.rom()) {
+            Ok(c) => c,
+            // The ROM parsed once already; keep the old cartridge if
+            // that somehow changed.
+            Err(_) => old.clone(),
+        };
+        if cartridge.ram().len() == old.ram().len() {
+            cartridge.ram_mut().copy_from_slice(old.ram());
+        }
+        *self = Self::from_cartridge(cartridge);
+    }
+
+    /// Runs one CPU instruction (or interrupt dispatch, or one idle
+    /// M-cycle while halted or stopped) plus any DMA stall it caused.
+    /// Returns the M-cycles taken. An unused opcode (which locks up real
+    /// hardware) is reported as [`Error::Cpu`] every time it is reached.
+    pub fn step(&mut self) -> Result<u32, Error> {
+        if self.cpu.stopped && self.bus.joypad.read() & 0x0F != 0x0F {
+            self.cpu.stopped = false;
+        }
+        let mut wired = CpuBus {
+            bus: &mut self.bus,
+            pause: 0,
+        };
+        let mut mcycles = self.cpu.step(&mut wired).map_err(Error::Cpu)?;
+        let mut idle = wired.pause;
+        loop {
+            idle += self.bus.take_stall();
+            if idle == 0 {
+                break;
+            }
+            self.bus.tick(idle);
+            mcycles += idle;
+            idle = 0;
+        }
+        Ok(mcycles)
+    }
+
+    /// Runs until the PPU completes a frame (VBlank starts, or one frame
+    /// time passes with the LCD off), so [`GameBoy::framebuffer`] holds a
+    /// whole picture. Capped at two frame times in case the PPU never
+    /// signals.
+    pub fn run_frame(&mut self) -> Result<(), Error> {
+        let mut dots = 0;
+        while dots < 2 * DOTS_PER_FRAME {
+            let per_mcycle = if self.bus.double_speed() { 2 } else { 4 };
+            dots += self.step()? * per_mcycle;
+            if self.bus.take_frame_ready() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// 160x144 colors, `0x00RRGGBB`, row-major.
+    pub fn framebuffer(&self) -> &[u32] {
+        self.bus.frame_buffer()
+    }
+
+    /// Sets the pressed buttons, 1 = pressed, as a mask of
+    /// [`crate::buttons`] constants: bit 0 Right, 1 Left, 2 Up, 3 Down,
+    /// 4 A, 5 B, 6 Select, 7 Start. A press also wakes the CPU from
+    /// `STOP`.
+    pub fn set_buttons(&mut self, pressed: u8) {
+        self.bus.set_buttons(pressed);
+    }
+
+    /// Battery-backed cartridge RAM to save, or `None` when the cartridge
+    /// has no battery.
+    pub fn battery_ram(&self) -> Option<&[u8]> {
+        self.bus.cartridge.battery_ram()
+    }
+
+    /// Restores battery RAM from a save file of exactly the RAM size.
+    pub fn load_battery_ram(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.bus.cartridge.load_battery_ram(data)
+    }
+
+    /// Frames per second: 4194304 Hz / 70224 dots, about 59.7275.
+    pub fn frame_rate(&self) -> f64 {
+        FRAME_RATE
+    }
+
+    /// Audio samples produced so far. Always empty: the APU is not wired
+    /// in yet.
+    pub fn audio(&self) -> &[f32] {
+        &[]
+    }
+
+    /// Bytes sent over the serial port (Blargg's test ROMs print here).
+    pub fn serial_output(&self) -> &[u8] {
+        self.bus.serial.output()
+    }
+
+    /// Moves the serial bytes sent so far to the end of `out`.
+    pub fn take_serial_output(&mut self, out: &mut Vec<u8>) {
+        self.bus.serial.take_output(out);
+    }
+}
+
+/// Frames per second (4194304 / 70224).
+pub const FRAME_RATE: f64 = crate::CLOCK_HZ as f64 / DOTS_PER_FRAME as f64;
+
+/// The CPU state the boot ROM of the bus's model leaves behind.
+fn post_boot_cpu(bus: &GbBus) -> sm83::Cpu {
+    match bus.model() {
+        Model::Dmg => {
+            let checksum = bus.cartridge.rom().get(0x014D).copied().unwrap_or(0);
+            sm83::Cpu::post_boot_dmg(checksum)
+        }
+        Model::Cgb if bus.cgb_mode() => sm83::Cpu::post_boot_cgb(),
+        // A DMG cartridge forced onto a CGB (not reachable through
+        // `GbBus::new`); the licensee-based `B` value is not computed.
+        Model::Cgb => sm83::Cpu::post_boot_cgb_dmg_mode(0),
+    }
+}

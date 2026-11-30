@@ -1,0 +1,223 @@
+//! [`GameBoy`] behavior on small generated ROMs (no third-party data),
+//! plus a smoke run of every downloaded test ROM.
+
+mod common;
+
+use std::fs;
+
+use gb_core::{Error, FRAME_RATE, GameBoy, Model, buttons};
+
+/// A 32 KiB ROM whose entry point jumps to `program` at `$0150`.
+fn rom(cart_type: u8, ram_code: u8, cgb_flag: u8, program: &[u8]) -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x0143] = cgb_flag;
+    rom[0x0147] = cart_type;
+    rom[0x0149] = ram_code;
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    rom
+}
+
+fn dmg(program: &[u8]) -> GameBoy {
+    GameBoy::new(&rom(0x00, 0, 0x00, program)).expect("valid ROM")
+}
+
+/// `JR -2`: spin forever.
+const SPIN: [u8; 2] = [0x18, 0xFE];
+
+#[test]
+fn post_boot_state_and_constants() {
+    let gb = dmg(&SPIN);
+    assert_eq!(gb.model(), Model::Dmg);
+    assert_eq!((gb.cpu.a, gb.cpu.pc, gb.cpu.sp), (0x01, 0x0100, 0xFFFE));
+    let gbc = GameBoy::new(&rom(0x00, 0, 0x80, &SPIN)).unwrap();
+    assert_eq!(gbc.model(), Model::Cgb);
+    assert_eq!(gbc.cpu.a, 0x11);
+    assert_eq!((GameBoy::WIDTH, GameBoy::HEIGHT), (160, 144));
+    assert_eq!(gb.framebuffer().len(), 160 * 144);
+    assert!((gb.frame_rate() - 59.7275).abs() < 1e-4);
+    assert!((FRAME_RATE - 59.7275).abs() < 1e-4);
+    assert!(gb.audio().is_empty());
+}
+
+#[test]
+fn bad_rom_is_an_error() {
+    assert!(matches!(
+        GameBoy::new(&[0; 0x100]),
+        Err(Error::Truncated { .. })
+    ));
+    assert!(matches!(
+        GameBoy::new(&rom(0xEE, 0, 0, &SPIN)),
+        Err(Error::UnsupportedCartType { code: 0xEE })
+    ));
+}
+
+#[test]
+fn run_frame_takes_one_frame_with_lcd_on() {
+    let mut gb = dmg(&SPIN);
+    gb.run_frame().unwrap();
+    let first = gb.bus.mcycles();
+    gb.run_frame().unwrap();
+    // 70224 dots = 17556 M-cycles, give or take one instruction.
+    let frame = gb.bus.mcycles() - first;
+    assert!((17556..17560).contains(&frame), "{frame}");
+}
+
+#[test]
+fn run_frame_returns_with_lcd_off() {
+    // LD A,0; LDH ($40),A; JR -2
+    let mut gb = dmg(&[0x3E, 0x00, 0xE0, 0x40, 0x18, 0xFE]);
+    gb.run_frame().unwrap();
+    gb.run_frame().unwrap();
+    assert!(!gb.bus.ppu.lcd_on());
+    let before = gb.bus.mcycles();
+    gb.run_frame().unwrap();
+    let frame = gb.bus.mcycles() - before;
+    assert!((17556..17560).contains(&frame), "{frame}");
+}
+
+#[test]
+fn illegal_opcode_is_reported_every_time() {
+    let mut gb = dmg(&[0x00, 0xD3]);
+    let want = Error::Cpu(sm83::Error::IllegalOpcode {
+        opcode: 0xD3,
+        addr: 0x0151,
+    });
+    assert_eq!(gb.run_frame(), Err(want));
+    assert_eq!(gb.run_frame(), Err(want));
+    assert_eq!(gb.cpu.pc, 0x0151);
+    assert!(want.to_string().contains("illegal opcode D3 at 0151"));
+}
+
+#[test]
+fn stop_waits_for_a_button_press() {
+    // LD A,$20; LDH ($00),A (select the d-pad); STOP; LD A,$42;
+    // LD ($C000),A; JR -2
+    let mut gb = dmg(&[
+        0x3E, 0x20, 0xE0, 0x00, 0x10, 0x00, 0x3E, 0x42, 0xEA, 0x00, 0xC0, 0x18, 0xFE,
+    ]);
+    gb.run_frame().unwrap();
+    gb.run_frame().unwrap();
+    assert!(gb.cpu.stopped);
+    assert_eq!(gb.bus.peek(0xC000), 0x00);
+    // A button on the unselected line does not wake it.
+    gb.set_buttons(buttons::A);
+    gb.run_frame().unwrap();
+    assert!(gb.cpu.stopped);
+    gb.set_buttons(buttons::RIGHT);
+    gb.run_frame().unwrap();
+    assert!(!gb.cpu.stopped);
+    assert_eq!(gb.bus.peek(0xC000), 0x42);
+}
+
+#[test]
+fn cgb_speed_switch_doubles_cpu_cycles_per_frame() {
+    // LD A,1; LDH ($4D),A; STOP; JR -2
+    let mut gb = GameBoy::new(&rom(
+        0x00,
+        0,
+        0x80,
+        &[0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00, 0x18, 0xFE],
+    ))
+    .unwrap();
+    gb.run_frame().unwrap();
+    gb.run_frame().unwrap();
+    assert!(gb.bus.double_speed());
+    assert!(!gb.cpu.stopped);
+    assert_eq!(gb.bus.peek(0xFF4D) & 0x81, 0x80);
+    let before = gb.bus.mcycles();
+    gb.run_frame().unwrap();
+    let frame = gb.bus.mcycles() - before;
+    assert!((35112..35116).contains(&frame), "{frame}");
+}
+
+#[test]
+fn battery_ram_survives_reset() {
+    // MBC1+RAM+BATTERY, 8 KiB. LD A,$0A; LD ($0000),A; LD A,$5A;
+    // LD ($A000),A; JR -2
+    let image = rom(
+        0x03,
+        0x02,
+        0x00,
+        &[
+            0x3E, 0x0A, 0xEA, 0x00, 0x00, 0x3E, 0x5A, 0xEA, 0x00, 0xA0, 0x18, 0xFE,
+        ],
+    );
+    let mut gb = GameBoy::new(&image).unwrap();
+    gb.run_frame().unwrap();
+    assert_eq!(gb.battery_ram().map(|r| r[0]), Some(0x5A));
+    gb.reset();
+    assert_eq!(gb.cpu.pc, 0x0100);
+    assert_eq!(gb.bus.mcycles(), 0);
+    assert_eq!(gb.battery_ram().map(|r| r[0]), Some(0x5A));
+
+    let mut save = vec![0; 0x2000];
+    save[1] = 0x77;
+    gb.load_battery_ram(&save).unwrap();
+    assert_eq!(gb.battery_ram().map(|r| r[1]), Some(0x77));
+    assert_eq!(
+        gb.load_battery_ram(&[0; 3]),
+        Err(Error::SaveSize {
+            expected: 0x2000,
+            actual: 3
+        })
+    );
+    assert_eq!(dmg(&SPIN).battery_ram(), None);
+}
+
+/// Every downloaded test ROM runs a second of emulated time without a
+/// CPU error.
+#[test]
+fn smoke_all_test_roms() {
+    let mut roms = Vec::new();
+    for dir in ["gb-blargg", "cpu_instrs", "mooneye", "acid2"] {
+        roms.extend(common::roms_in(&common::testdata(dir)));
+    }
+    if roms.is_empty() {
+        eprintln!("skipping smoke run: no ROMs (run scripts/fetch-gb-testdata.sh)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for path in &roms {
+        let data = fs::read(path).unwrap();
+        let result = GameBoy::new(&data).and_then(|mut gb| {
+            for _ in 0..60 {
+                gb.run_frame()?;
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            failures.push(format!("{}: {e}", path.display()));
+        }
+    }
+    eprintln!("smoke: {} ROMs, {} errors", roms.len(), failures.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// OAM DMA timing as Mooneye `oam_dma_start` / `oam_dma_timing` /
+/// `oam_dma_restart` see it: the bus ticks before the CPU access of each
+/// M-cycle, so after the `$FF46` write OAM is still readable in the
+/// start-up cycle, reads `$FF` for the 160 transfer cycles, and is free
+/// again one cycle later. A restart keeps it blocked.
+#[test]
+fn oam_dma_blocks_oam_for_the_transfer_cycles() {
+    let mut gb = dmg(&SPIN);
+    let bus = &mut gb.bus;
+    bus.write(0xFE00, 0x12);
+    bus.write(0xC000, 0x34);
+    bus.write(0xFF46, 0xC0);
+    bus.tick(1);
+    assert_eq!(bus.read(0xFE00), 0x12, "start-up cycle");
+    for cycle in 0..160 {
+        bus.tick(1);
+        assert_eq!(bus.read(0xFE00), 0xFF, "transfer cycle {cycle}");
+    }
+    bus.tick(1);
+    assert_eq!(bus.read(0xFE00), 0x34, "after the transfer");
+
+    bus.write(0xFF46, 0xC0);
+    bus.tick(2);
+    bus.write(0xFF46, 0xC0);
+    bus.tick(1);
+    assert_eq!(bus.read(0xFE00), 0xFF, "restart start-up cycle");
+}

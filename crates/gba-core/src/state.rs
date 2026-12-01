@@ -72,11 +72,12 @@ fn load_cpu(r: &mut StateReader<'_>) -> Result<(Cpu, bool), StateError> {
     let pc = r.read_u32()?;
     let pipeline = [r.read_u32()?, r.read_u32()?];
     let flush_pending = r.read_bool()?;
+    // Restore the words even when the pipeline is empty: the next step
+    // refills it, but a state saved again before that must match.
+    cpu.set_reg_in_mode(Mode::System, 15, pc);
+    cpu.set_pipeline(pipeline);
     if flush_pending {
         cpu.set_pc(pc);
-    } else {
-        cpu.set_reg_in_mode(Mode::System, 15, pc);
-        cpu.set_pipeline(pipeline);
     }
     if r.read_bool()? {
         cpu.halt();

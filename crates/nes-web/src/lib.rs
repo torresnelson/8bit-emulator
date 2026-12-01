@@ -27,7 +27,7 @@
 //!    `nes_state_ptr()`, `nes_state_len()` bytes; to restore one, copy it
 //!    into `nes_state_buffer(len)` and call `nes_load_state()` (0 = ok,
 //!    else see `nes_message_*`: another game's state, a damaged file).
-//! 5. Battery saves (the cartridge's save memory, a `.sav` file): right
+//! 5. Battery saves (GBA and battery Game Boy carts, a `.sav` file): right
 //!    after loading the game, copy a stored save into
 //!    `nes_state_buffer(len)` and call `nes_load_battery()` (0 = ok).
 //!    `nes_battery_len()` is 0 when the cartridge has none; while it
@@ -372,10 +372,16 @@ pub fn gb_buttons(mask: u32) -> u8 {
 /// A Game Boy (DMG or CGB: CGB-aware cartridges always run on a CGB,
 /// DMG-only ones on the model of the [`dmg_mode`]) plus the page's
 /// per-frame buffers. One joypad; DMG shades stay the core's green.
+/// Cartridges with a battery expose their RAM as the battery save.
 pub struct WebGb {
     gb: GameBoy,
     rgba: Vec<u32>,
     audio: Vec<f32>,
+    /// The battery RAM as the page last stored or uploaded it (empty
+    /// without a battery). The core keeps no dirty flag, so
+    /// [`Machine::battery_dirty`] compares against this copy; the page
+    /// asks once a second at most, not per frame.
+    stored: Vec<u8>,
 }
 
 impl WebGb {
@@ -397,10 +403,12 @@ impl WebGb {
         };
         let mut gb = gb.map_err(|e| e.to_string())?;
         gb.set_audio_sample_rate(0.0);
+        let stored = gb.battery_ram().unwrap_or_default().to_vec();
         Ok(WebGb {
             gb,
             rgba: vec![0xFF00_0000; GameBoy::WIDTH * GameBoy::HEIGHT],
             audio: Vec::new(),
+            stored,
         })
     }
 
@@ -498,8 +506,28 @@ impl Machine for WebGb {
             next.gb.bus.cartridge.ram_mut().copy_from_slice(ram);
         }
         next.gb.set_audio_sample_rate(self.gb.bus.apu.sample_rate());
+        // Unsaved writes stay dirty across the restart.
+        next.stored = std::mem::take(&mut self.stored);
         *self = next;
         true
+    }
+
+    fn battery(&self) -> &[u8] {
+        self.gb.battery_ram().unwrap_or_default()
+    }
+
+    fn load_battery(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gb.load_battery_ram(data).map_err(|e| e.to_string())?;
+        self.stored = data.to_vec();
+        Ok(())
+    }
+
+    fn battery_dirty(&self) -> bool {
+        self.battery() != self.stored.as_slice()
+    }
+
+    fn clear_battery_dirty(&mut self) {
+        self.stored = self.battery().to_vec();
     }
 }
 
@@ -1426,6 +1454,69 @@ mod tests {
         let mut nes = load_machine(SYSTEM_NES, &red_screen_rom()).unwrap();
         assert!(nes.battery().is_empty() && !nes.battery_dirty());
         assert!(nes.load_battery(&saved).is_err());
+    }
+
+    /// [`idle_gb_rom`] on an MBC1 with 8 KiB battery RAM (or without
+    /// the battery) that counts its boots in `$A000` and writes "SAV" at
+    /// `$A001`; DMG-only, like the browser check's ROM.
+    fn battery_gb_rom(battery: bool) -> Vec<u8> {
+        let mut rom = idle_gb_rom();
+        rom[0x147] = if battery { 0x03 } else { 0x02 }; // MBC1+RAM(+BATTERY)
+        rom[0x149] = 0x02; // 8 KiB
+        #[rustfmt::skip]
+        let code = [
+            0x3E, 0x0A, 0xEA, 0x00, 0x00, // LD A,$0A; LD ($0000),A: RAM on
+            0x21, 0x00, 0xA0, 0x34,       // LD HL,$A000; INC (HL)
+            0x3E, b'S', 0xEA, 0x01, 0xA0, // LD A,'S'; LD ($A001),A
+            0x3E, b'A', 0xEA, 0x02, 0xA0,
+            0x3E, b'V', 0xEA, 0x03, 0xA0,
+            0x18, 0xFE,                   // JR -2
+        ];
+        rom[0x150..0x150 + code.len()].copy_from_slice(&code);
+        rom[0x14D] = rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        rom
+    }
+
+    #[test]
+    fn gb_battery_saves_survive_reloads_and_mode_changes() {
+        let rom = battery_gb_rom(true);
+        let mut gb = load_machine(SYSTEM_GB, &rom).unwrap();
+        assert_eq!(gb.battery().len(), 0x2000);
+        assert!(!gb.battery_dirty());
+        gb.run_frame().unwrap();
+        assert!(gb.battery_dirty(), "the game wrote its save");
+        assert_eq!(&gb.battery()[..4], b"\x01SAV");
+        let saved = gb.battery().to_vec();
+        gb.clear_battery_dirty();
+        assert!(!gb.battery_dirty());
+        // A reload: the page uploads the stored save before frame one.
+        let mut next = load_machine(SYSTEM_GB, &rom).unwrap();
+        next.load_battery(&saved).unwrap();
+        assert!(!next.battery_dirty(), "restored, not changed");
+        next.run_frame().unwrap();
+        assert_eq!(next.battery()[0], 2, "booted on the restored save");
+        assert!(next.load_battery(b"short").is_err());
+        // A mode change restarts the game on its RAM; the unsaved boot
+        // count stays dirty.
+        assert!(next.set_dmg_mode(Model::Cgb, 0));
+        assert!(next.battery_dirty());
+        next.run_frame().unwrap();
+        assert_eq!(next.battery()[0], 3);
+        next.clear_battery_dirty();
+        assert!(next.set_dmg_mode(Model::Dmg, 0));
+        assert!(!next.battery_dirty(), "the restart alone writes nothing");
+    }
+
+    #[test]
+    fn gb_carts_without_a_battery_have_no_save() {
+        for rom in [battery_gb_rom(false), idle_gb_rom()] {
+            let mut gb = load_machine(SYSTEM_GB, &rom).unwrap();
+            gb.run_frame().unwrap();
+            assert!(gb.battery().is_empty() && !gb.battery_dirty());
+            assert!(gb.load_battery(&[0; 0x2000]).is_err());
+        }
     }
 
     #[test]

@@ -393,11 +393,16 @@ without the menu, as on the desktop. A state of another game
 is refused with `LOAD FAILED: ...` and the game keeps running. Clearing
 the site data deletes the saved states; export the ones to keep.
 
-GBA battery saves (the game's own save) are kept in IndexedDB too, one
-per ROM, restored before the game starts and stored about a second
-after the game writes them (and when the page is hidden). `EXPORT .SAV`
-in the STATE menu downloads `<rom name>.sav`; `IMPORT` (or a drop) of a
-`.sav` file replaces it and restarts the game.
+GBA and Game Boy (Color) battery saves (the game's own save) are kept
+in IndexedDB too, one per ROM (keyed by its hash, so a Game Boy game
+keeps its save in every `GB (DMG) GAMES` mode), restored before the
+game starts and stored about a second after the game writes them (and
+when the page is hidden). Only Game Boy cartridges with a battery
+save; the save is the cartridge RAM alone, without the MBC3 clock, so
+a clock game's time is not kept across reloads (save states keep it).
+`EXPORT .SAV` in the STATE menu downloads `<rom name>.sav`; `IMPORT`
+(or a drop) of a `.sav` file of exactly the RAM size replaces it and
+restarts the game.
 
 `GB (DMG) GAMES` at the bottom of the STATE menu is the page's version
 of `--gb-palette`, with the same ids: `DMG (GREEN SHADES)` (the

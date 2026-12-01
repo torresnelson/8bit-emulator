@@ -147,7 +147,32 @@ fn post_boot_div_phase() {
     assert_eq!(bus.read(0xFF04), 0xAB);
     bus.tick(1);
     assert_eq!(bus.read(0xFF04), 0xAC);
-    assert_eq!(cgb_bus().timer.counter(), 0x1EA0);
+    assert_eq!(cgb_bus().timer.counter(), POST_BOOT_CGB_COUNTER);
+}
+
+#[test]
+fn cgb_post_boot_div_per_revision_and_mode() {
+    let dmg_cart = rom_image(0, 0, 0);
+    let mut cgb_cart = dmg_cart.clone();
+    cgb_cart[0x0143] = 0x80;
+    fix_checksum(&mut cgb_cart);
+    let counter = |model, rom: &[u8]| model_bus(model, rom).timer.counter();
+    // Compatibility mode: DIV $26 (Mooneye `boot_div-cgbABCDE`), and
+    // the CGB0 boot ROM ends 131 M-cycles later (`boot_div-cgb0`).
+    assert_eq!(counter(Model::Cgb, &dmg_cart), POST_BOOT_CGB_COMPAT_COUNTER);
+    assert_eq!(model_bus(Model::Cgb, &dmg_cart).read(0xFF04), 0x26);
+    assert_eq!(
+        counter(Model::Cgb0, &dmg_cart),
+        POST_BOOT_CGB_COMPAT_COUNTER + POST_BOOT_CGB0_EXTRA
+    );
+    assert_eq!(POST_BOOT_CGB0_EXTRA % 4, 0, "whole M-cycles");
+    assert_eq!(counter(Model::Cgb, &cgb_cart), POST_BOOT_CGB_COUNTER);
+    assert_eq!(
+        counter(Model::Cgb0, &cgb_cart),
+        POST_BOOT_CGB_COUNTER + POST_BOOT_CGB0_EXTRA
+    );
+    let cgb0 = model_bus(Model::Cgb0, &cgb_cart);
+    assert!(Model::Cgb0.is_cgb() && cgb0.cgb_mode());
 }
 
 fn model_bus(model: Model, rom: &[u8]) -> GbBus {

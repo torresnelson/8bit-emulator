@@ -136,8 +136,14 @@ fn replay_is_identical_cgb_running_dmg_cartridge() {
 }
 
 #[test]
-fn replay_is_identical_on_other_monochrome_models() {
-    for model in [Model::Dmg0, Model::Mgb, Model::Sgb, Model::Sgb2] {
+fn replay_is_identical_on_other_models() {
+    for model in [
+        Model::Dmg0,
+        Model::Mgb,
+        Model::Sgb,
+        Model::Sgb2,
+        Model::Cgb0,
+    ] {
         check_replay(&synthetic(false), Some(model), 2, 5);
     }
 }

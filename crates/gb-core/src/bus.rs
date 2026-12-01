@@ -62,6 +62,18 @@ pub const POST_BOOT_DMG0_COUNTER: u16 = 0x182C;
 /// of zero bits is a multiple of 8; each further zero bit (modulo 8)
 /// adds one M-cycle.
 pub const POST_BOOT_SGB_COUNTER: u16 = 0xD844;
+/// The CGB's internal DIV counter at `$0100` for a CGB cartridge.
+pub const POST_BOOT_CGB_COUNTER: u16 = 0x1EA0;
+/// The CGB's internal DIV counter at `$0100` for a DMG cartridge
+/// (compatibility mode, DIV = `$26`), fitted to Mooneye
+/// `boot_div-cgbABCDE`: the only counter value in M-cycle steps that
+/// passes it (the AGB's one M-cycle later then passes `boot_div-A`). The boot ROM's palette lookup takes longer for Nintendo
+/// titles, which this does not model.
+pub const POST_BOOT_CGB_COMPAT_COUNTER: u16 = 0x2674;
+/// How much later the CGB0 boot ROM ends, in counter steps (131
+/// M-cycles), fitted to Mooneye `boot_div-cgb0` (DMG cartridge). CGB
+/// cartridges get the same delay, which no test checks.
+pub const POST_BOOT_CGB0_EXTRA: u16 = 0x020C;
 /// PPU dots from the DMG-ABC post-boot position (line 0, dot 3) to the
 /// DMG0's: in VBlank on line 145 (LY = `$91`, STAT = `$81`, Pan Docs).
 /// Mooneye's `boot_hwio-dmg0` (LY = 1 in mode 3 when it reads STAT)
@@ -88,13 +100,21 @@ pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`.
 fn post_boot_counter(model: Model, cartridge: &Cartridge) -> u16 {
+    let cgb_counter = || {
+        if cartridge.header().cgb == CgbSupport::DmgOnly {
+            POST_BOOT_CGB_COMPAT_COUNTER
+        } else {
+            POST_BOOT_CGB_COUNTER
+        }
+    };
     match model {
         Model::Dmg | Model::Mgb => POST_BOOT_DMG_COUNTER,
         Model::Dmg0 => POST_BOOT_DMG0_COUNTER,
         Model::Sgb | Model::Sgb2 => {
             POST_BOOT_SGB_COUNTER + 4 * u16::from(sgb_boot_phase(cartridge))
         }
-        Model::Cgb => 0x1EA0,
+        Model::Cgb => cgb_counter(),
+        Model::Cgb0 => cgb_counter() + POST_BOOT_CGB0_EXTRA,
         Model::Agb => post_boot_counter(Model::Cgb, cartridge) + 4 * AGB_BOOT_EXTRA_MCYCLES,
     }
 }
@@ -203,7 +223,7 @@ impl GbBus {
             Model::Sgb | Model::Sgb2 => {
                 POST_BOOT_SGB_PPU_DOTS + 4 * u32::from(sgb_boot_phase(&cartridge))
             }
-            Model::Dmg | Model::Mgb | Model::Cgb => 0,
+            Model::Dmg | Model::Mgb | Model::Cgb | Model::Cgb0 => 0,
             // The CGB's position plus the extra `INC B`.
             Model::Agb => 4 * u32::from(AGB_BOOT_EXTRA_MCYCLES),
         };
@@ -690,6 +710,7 @@ impl Snapshot for GbBus {
             Model::Mgb => 3,
             Model::Sgb => 4,
             Model::Sgb2 => 5,
+            Model::Cgb0 => 6,
             Model::Agb => 7,
         });
         w.write_bool(self.cgb_mode);
@@ -744,6 +765,7 @@ impl GbBus {
             3 => Model::Mgb,
             4 => Model::Sgb,
             5 => Model::Sgb2,
+            6 => Model::Cgb0,
             7 => Model::Agb,
             _ => return Err(StateError::Invalid("model")),
         };

@@ -114,6 +114,9 @@ const EXPECTED_PASS: &[&str] = &[
 const EXPECTED_PASS_MISC: &[&str] = &[
     "bits/unused_hwio-C",
     "boot_hwio-C",
+    "boot_div-A",
+    "boot_div-cgb0",
+    "boot_div-cgbABCDE",
     "boot_regs-A",
     "boot_regs-cgb",
     "ppu/vblank_stat_intr-C",
@@ -127,23 +130,24 @@ enum Outcome {
 
 /// The models a Mooneye ROM name's suffix names (`boot_div-dmg0`,
 /// `di_timing-GS`, ...): `dmg0`, `dmgABC`, `mgb`, `sgb`, `sgb2`,
-/// `cgb`, `cgbABCDE`, `S` (SGB and SGB2), `G` (DMG0, DMG-ABC and MGB),
-/// `C` (CGB) and `A` (AGB), or combinations of them. An empty list
-/// means no suffix: use the header's model.
+/// `cgb0`, `cgbABCDE`, `cgb` and `C` (every CGB revision), `A` (AGB),
+/// `S` (SGB and SGB2), `G` (DMG0, DMG-ABC and MGB), or combinations of
+/// them. An empty list means no suffix: use the header's model.
 fn models_for(name: &str) -> Vec<Model> {
     use Model::*;
     /// Longest tags first, so `sgb2` is not read as `sgb` + `2`.
     const TAGS: &[(&str, &[Model])] = &[
         ("cgbABCDE", &[Cgb]),
+        ("cgb0", &[Cgb0]),
         ("dmgABC", &[Dmg]),
         ("dmg0", &[Dmg0]),
         ("sgb2", &[Sgb2]),
         ("mgb", &[Mgb]),
         ("sgb", &[Sgb]),
-        ("cgb", &[Cgb]),
+        ("cgb", &[Cgb0, Cgb]),
         ("G", &[Dmg0, Dmg, Mgb]),
         ("S", &[Sgb, Sgb2]),
-        ("C", &[Cgb]),
+        ("C", &[Cgb0, Cgb]),
         ("A", &[Agb]),
     ];
     let Some((_, mut suffix)) = name.rsplit_once('-') else {
@@ -230,9 +234,10 @@ fn model_suffixes() {
         models_for("ppu/vblank_stat_intr-GS"),
         [Dmg0, Dmg, Mgb, Sgb, Sgb2]
     );
-    assert_eq!(models_for("boot_regs-cgb"), [Cgb]);
+    assert_eq!(models_for("boot_regs-cgb"), [Cgb0, Cgb]);
     assert_eq!(models_for("boot_div-cgbABCDE"), [Cgb]);
-    assert_eq!(models_for("bits/unused_hwio-C"), [Cgb]);
+    assert_eq!(models_for("boot_div-cgb0"), [Cgb0]);
+    assert_eq!(models_for("bits/unused_hwio-C"), [Cgb0, Cgb]);
     assert_eq!(models_for("timer/tim00_div_trigger"), []);
     assert_eq!(models_for("boot_regs-A"), [Agb]);
     assert_eq!(models_for("boot_div-A"), [Agb]);

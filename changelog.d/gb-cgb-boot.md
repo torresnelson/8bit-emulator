@@ -9,3 +9,7 @@ Group: Game Boy Color
   `$FF72-$FF75`, passing `boot_hwio-C` and `bits/unused_hwio-C`.
 - Save states: layout version 2 stores `$FF72-$FF75`; version 1
   states still load.
+- `gb-core`: `Model::Cgb0` (CGB revision 0 boot ROM). A CGB or CGB0
+  running a DMG cartridge starts with the fitted DIV phase of its
+  boot ROM and the licensee-based `B` and `HL`, passing
+  `boot_div-cgbABCDE`, `boot_div-cgb0` and (AGB) `boot_div-A`.

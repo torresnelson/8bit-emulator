@@ -20,8 +20,8 @@
 //! Model: [`Model::for_cartridge`] picks CGB for CGB-aware cartridges.
 //! DMG-only cartridges on a CGB run in plain DMG mode (the CGB boot ROM's
 //! compatibility palettes are not emulated). [`GameBoy::with_model`]
-//! also starts as a DMG0, MGB, SGB, SGB2 or AGB, which only changes
-//! the post-boot state.
+//! also starts as a DMG0, MGB, SGB, SGB2, CGB revision 0 or AGB,
+//! which only changes the post-boot state.
 
 #![no_std]
 
@@ -43,8 +43,9 @@ mod tests;
 use core::fmt;
 
 pub use bus::{
-    GbBus, HDMA_BLOCK_MCYCLES, HRAM_SIZE, OAM_DMA_MCYCLES, POST_BOOT_DMG_COUNTER,
-    POST_BOOT_DMG0_COUNTER, POST_BOOT_SGB_COUNTER, SPEED_SWITCH_MCYCLES, WRAM_SIZE,
+    GbBus, HDMA_BLOCK_MCYCLES, HRAM_SIZE, OAM_DMA_MCYCLES, POST_BOOT_CGB_COMPAT_COUNTER,
+    POST_BOOT_CGB_COUNTER, POST_BOOT_CGB0_EXTRA, POST_BOOT_DMG_COUNTER, POST_BOOT_DMG0_COUNTER,
+    POST_BOOT_SGB_COUNTER, SPEED_SWITCH_MCYCLES, WRAM_SIZE,
 };
 pub use cartridge::{
     CartType, Cartridge, CgbSupport, HEADER_END, HEADER_START, Header, MBC2_RAM_SIZE, MbcKind,
@@ -95,7 +96,7 @@ pub mod interrupt {
 ///
 /// The monochrome models differ only in the state their boot ROM leaves
 /// at `$0100` (CPU registers, DIV and PPU phase, P1, NR52); Mooneye's
-/// `boot_*` tests check it. Beyond that, a [`Model::Sgb`] or
+/// `boot_*` tests check it. So do [`Model::Cgb`] and [`Model::Cgb0`]. Beyond that, a [`Model::Sgb`] or
 /// [`Model::Sgb2`] runs as a DMG: no SGB packets, borders or palettes,
 /// and no SGB clock speed. A [`Model::Agb`] runs as a CGB (CGB mode
 /// for CGB cartridges, compatibility mode for DMG ones).
@@ -113,6 +114,9 @@ pub enum Model {
     Sgb,
     /// Super Game Boy 2.
     Sgb2,
+    /// Game Boy Color with the CPU CGB revision 0 boot ROM, which ends
+    /// later than the CGB-A to E one (Mooneye `boot_div-cgb0`).
+    Cgb0,
     /// Game Boy Advance (or SP) running Game Boy software: a CGB whose
     /// boot ROM ends with one extra `INC B`.
     Agb,
@@ -131,7 +135,7 @@ impl Model {
     /// CGB-aware cartridges, double speed, CGB APU; the CGB registers
     /// exist even when a DMG cartridge runs in compatibility mode).
     pub fn is_cgb(self) -> bool {
-        matches!(self, Model::Cgb | Model::Agb)
+        matches!(self, Model::Cgb | Model::Cgb0 | Model::Agb)
     }
 
     /// A Super Game Boy (1 or 2).

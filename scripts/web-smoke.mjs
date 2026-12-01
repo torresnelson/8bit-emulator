@@ -2,7 +2,10 @@
 // the way web/main.js does, runs a ROM and prints timing, audio and frame
 // statistics.
 //
-//   node scripts/web-smoke.mjs target/web/nes.wasm <rom> [frames]
+//   node scripts/web-smoke.mjs target/web/nes.wasm <rom> [frames] [dmg-mode]
+//
+// `dmg-mode` (a nes_web::DMG_MODES id such as `cgb`) sets how a
+// DMG-only Game Boy cartridge runs, as the page's GB (DMG) GAMES setting.
 //
 // The machine comes from the extension as in web/main.js (.gb/.gbc Game
 // Boy, .sfc/.smc SNES, .gba Game Boy Advance, anything else NES).
@@ -14,9 +17,9 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-const [wasmPath, romPath, framesArg = '300'] = process.argv.slice(2);
+const [wasmPath, romPath, framesArg = '300', dmgMode] = process.argv.slice(2);
 if (!wasmPath || !romPath) {
-  console.error('usage: node scripts/web-smoke.mjs <nes.wasm> <rom> [frames]');
+  console.error('usage: node scripts/web-smoke.mjs <nes.wasm> <rom> [frames] [dmg-mode]');
   process.exit(2);
 }
 const frames = Number(framesArg);
@@ -27,6 +30,17 @@ if (imports.length > 0) {
   process.exit(1);
 }
 const w = (await WebAssembly.instantiate(module, {})).exports;
+if (dmgMode) {
+  const id = new TextEncoder().encode(dmgMode);
+  // The export first: it may grow (and detach) memory.buffer.
+  const idPtr = w.nes_state_buffer(id.length);
+  new Uint8Array(w.memory.buffer, idPtr, id.length).set(id);
+  if (w.nes_set_dmg_mode() !== 0) {
+    console.error(`DMG mode ${dmgMode} refused`);
+    process.exit(1);
+  }
+  console.log(`DMG-only Game Boy games: ${dmgMode}`);
+}
 const rom = readFileSync(romPath);
 // Get the pointer first: allocating may grow (and detach) memory.buffer.
 const romPtr = w.nes_rom_buffer(rom.length);

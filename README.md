@@ -396,6 +396,17 @@ after the game writes them (and when the page is hidden). `EXPORT .SAV`
 in the STATE menu downloads `<rom name>.sav`; `IMPORT` (or a drop) of a
 `.sav` file replaces it and restarts the game.
 
+`GB (DMG) GAMES` at the bottom of the STATE menu is the page's version
+of `--gb-palette`, with the same ids: `DMG (GREEN SHADES)` (the
+default), `COLOR (BOOT ROM PALETTE)` or `COLOR: UP` ... `COLOR:
+RIGHT+B` for the 12 button-combination palettes. The browser keeps the
+choice (localStorage); it applies to the next Game Boy load, and a
+running DMG-only game restarts with it at once (toast `RESTARTED IN
+COLOR` or `RESTARTED AS DMG`; its cartridge RAM is kept, the moment is
+not). Color-aware games always run in colour. A save state from the
+other setting is refused with `LOAD FAILED: THIS STATE WAS SAVED IN DMG
+MODE; ...` and the game keeps running.
+
 ```sh
 scripts/dev bash scripts/build-web.sh          # -> target/web
 python3 -m http.server -d target/web 8000      # open http://localhost:8000

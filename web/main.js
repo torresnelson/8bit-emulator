@@ -123,7 +123,10 @@ async function loadRom(file) {
   });
   showMessage(`LOADING ${file.name.toUpperCase()}...`);
   try {
-    wasm ??= await loadWasm();
+    if (!wasm) {
+      wasm = await loadWasm();
+      sendDmgMode();
+    }
   } catch (e) {
     showMessage(`CANNOT LOAD EMULATOR: ${e.message}`);
     return;
@@ -217,6 +220,8 @@ function tick(now) {
 // Keyboard.
 function onKey(e, down) {
   if (down && onHotkey(e)) return;
+  // The settings select takes its own arrow keys (releases still count).
+  if (down && e.target === dmgSelect) return;
   const name = KEYS[e.code];
   if (!name) return;
   e.preventDefault();
@@ -773,7 +778,7 @@ function onHotkey(e) {
   } else if (e.code === 'F2') saveState();
   else if (e.code === 'F3') toggleStateMenu();
   else if (e.code === 'F4') loadState();
-  else if (stateMenu.hidden || !onMenuKey(e)) return false;
+  else if (stateMenu.hidden || e.target === dmgSelect || !onMenuKey(e)) return false;
   e.preventDefault();
   return true;
 }
@@ -788,6 +793,55 @@ $('state-close').addEventListener('click', closeStateMenu);
 $('state-input').addEventListener('change', (e) => {
   importState(e.target.files[0]);
   e.target.value = '';
+});
+
+// GB (DMG) GAMES setting: how DMG-only Game Boy cartridges run, one of
+// nes_web::DMG_MODES (the desktop `nes` uses the same ids): `dmg` the
+// DMG's green shades,
+// `cgb` coloured with the CGB boot ROM's palette for the title, or a
+// `cgb-<direction>[-a|-b]` boot button combination's palette. Kept in
+// localStorage; sent to the core before each load and on change, when a
+// running DMG-only game restarts with it (its save memory is kept).
+const DMG_MODE_KEY = 'retrobox.dmgMode';
+const dmgSelect = $('dmg-mode');
+
+function readSetting(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null; // Storage blocked (privacy mode, sandboxed frame).
+  }
+}
+
+function writeSetting(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Not persisted; the choice still holds for this page.
+  }
+}
+
+// Sends the selected mode to the core; returns nes_set_dmg_mode's
+// result (3 = the running game restarted with it).
+function sendDmgMode() {
+  const id = new TextEncoder().encode(dmgSelect.value);
+  const ptr = wasm.nes_state_buffer(id.length);
+  new Uint8Array(wasm.memory.buffer, ptr, id.length).set(id);
+  const result = wasm.nes_set_dmg_mode();
+  if (result === 1) console.warn('DMG mode refused:', wasmMessage());
+  return result;
+}
+
+const savedMode = readSetting(DMG_MODE_KEY);
+if ([...dmgSelect.options].some((o) => o.value === savedMode)) dmgSelect.value = savedMode;
+dmgSelect.addEventListener('change', () => {
+  writeSetting(DMG_MODE_KEY, dmgSelect.value);
+  if (!wasm || sendDmgMode() !== 3) return;
+  // The core restarted the game on the new model.
+  applyMachine();
+  budget = 0;
+  audio?.node.port.postMessage('flush');
+  toast(dmgSelect.value === 'dmg' ? 'RESTARTED AS DMG' : 'RESTARTED IN COLOR');
 });
 
 requestAnimationFrame(tick);

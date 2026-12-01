@@ -73,6 +73,28 @@
               <button class="state-close" id="state-close" type="button" title="Back to the game (Escape)">BACK</button>
             </div>
             </div>
+            <!-- Settings, kept in localStorage. GB (DMG) GAMES: how
+                 DMG-only cartridges run (main.js DMG_MODE_KEY); a
+                 running one restarts at once, keeping its save. -->
+            <label class="state-setting" title="How original (non-color) GB cartridges run. Color games always run in color. A running one restarts, keeping its save.">
+              <span>GB (DMG) GAMES</span>
+              <select id="dmg-mode">
+                <option value="dmg">DMG (GREEN SHADES)</option>
+                <option value="cgb">COLOR (BOOT ROM PALETTE)</option>
+                <option value="cgb-up">COLOR: UP</option>
+                <option value="cgb-up-a">COLOR: UP+A</option>
+                <option value="cgb-up-b">COLOR: UP+B</option>
+                <option value="cgb-left">COLOR: LEFT</option>
+                <option value="cgb-left-a">COLOR: LEFT+A</option>
+                <option value="cgb-left-b">COLOR: LEFT+B</option>
+                <option value="cgb-down">COLOR: DOWN</option>
+                <option value="cgb-down-a">COLOR: DOWN+A</option>
+                <option value="cgb-down-b">COLOR: DOWN+B</option>
+                <option value="cgb-right">COLOR: RIGHT</option>
+                <option value="cgb-right-a">COLOR: RIGHT+A</option>
+                <option value="cgb-right-b">COLOR: RIGHT+B</option>
+              </select>
+            </label>
           </div>
           <div class="toast" id="toast" role="status" aria-live="polite"></div>
         </div>

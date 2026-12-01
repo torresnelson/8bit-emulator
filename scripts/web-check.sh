@@ -51,6 +51,13 @@ for extra in \
   fi
 done
 
+# The GB (DMG) GAMES setting: the DMG-only acid2 test on a CGB.
+if [ -f "$root/testdata/acid2/dmg-acid2.gb" ]; then
+  echo "-- dmg-acid2.gb in colour (cgb)"
+  "$root/scripts/dev" node "$root/scripts/web-smoke.mjs" \
+    "$root/target/web/nes.wasm" "$root/testdata/acid2/dmg-acid2.gb" 300 cgb
+fi
+
 echo '== browser check (playwright chromium)'
 browsers=$(nix build --no-link --print-out-paths nixpkgs#playwright-driver.browsers)
 python=$(nix build --no-link --print-out-paths --impure --expr \

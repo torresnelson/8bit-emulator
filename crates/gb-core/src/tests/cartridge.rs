@@ -598,3 +598,96 @@ fn battery_ram_round_trip_and_size_check() {
         Error::NoBatteryRam
     );
 }
+
+fn rtc_state(gb: &GameBoy) -> (Rtc, u32) {
+    let mbc = gb.bus.cartridge.mbc();
+    (mbc.rtc().unwrap(), mbc.rtc_phase())
+}
+
+#[test]
+fn advance_rtc_carries_half_seconds() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    gb.bus.cartridge.tick(CLOCK_HZ / 8);
+    gb.advance_rtc(1_500_000);
+    let (rtc, phase) = rtc_state(&gb);
+    assert_eq!((rtc.seconds, phase), (1, CLOCK_HZ / 8 + CLOCK_HZ / 2));
+    gb.advance_rtc(1_500_000);
+    let (rtc, phase) = rtc_state(&gb);
+    assert_eq!((rtc.seconds, phase), (3, CLOCK_HZ / 8));
+}
+
+#[test]
+fn advance_rtc_phase_carries_into_seconds() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    gb.bus.cartridge.tick(CLOCK_HZ - 1);
+    // 1 us = 4.19 cycles -> 4 cycles: one cycle wraps the second.
+    gb.advance_rtc(1);
+    let (rtc, phase) = rtc_state(&gb);
+    assert_eq!((rtc.seconds, phase), (1, 3));
+}
+
+#[test]
+fn advance_rtc_accumulates_999_999_us_steps() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    // 999_999 us = 4_194_299.8 cycles -> 4_194_299 per call.
+    let per_call = CLOCK_HZ - 5;
+    let mut total = 0u64;
+    for _ in 0..1000 {
+        gb.advance_rtc(999_999);
+        total += u64::from(per_call);
+    }
+    let (rtc, phase) = rtc_state(&gb);
+    let secs = total / u64::from(CLOCK_HZ);
+    assert_eq!((secs, phase), (999, CLOCK_HZ - 5000));
+    assert_eq!(u64::from(rtc.minutes) * 60 + u64::from(rtc.seconds), secs);
+    assert_eq!(u64::from(phase), total % u64::from(CLOCK_HZ));
+}
+
+#[test]
+fn advance_rtc_halted_clock_does_not_move() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    let cart = &mut gb.bus.cartridge;
+    cart.tick(CLOCK_HZ / 4);
+    cart.write(0x0000, 0x0A);
+    cart.write(0x4000, 0x0C);
+    cart.write(0xA000, 0x40);
+    let before = rtc_state(&gb);
+    gb.advance_rtc(10_000_000);
+    gb.advance_rtc(u64::MAX);
+    assert_eq!(rtc_state(&gb), before);
+}
+
+#[test]
+fn advance_rtc_without_a_clock_is_a_no_op() {
+    // MBC3 board with RAM and battery but no timer (`$13`).
+    let mut gb = GameBoy::new(&rom_image(0x13, 1, 3)).unwrap();
+    let before = gb.bus.cartridge.mbc().rtc();
+    gb.advance_rtc(5_000_000);
+    assert_eq!(gb.bus.cartridge.mbc().rtc(), before);
+    assert_eq!(gb.bus.cartridge.mbc().rtc_phase(), 0);
+    let mut gb = GameBoy::new(&rom_image(0x03, 1, 3)).unwrap();
+    gb.advance_rtc(u64::MAX);
+    assert!(gb.bus.cartridge.mbc().rtc().is_none());
+}
+
+#[test]
+fn advance_rtc_ten_year_gap_matches_advance_seconds() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    gb.bus.cartridge.tick(CLOCK_HZ / 2);
+    let secs = 10 * 365 * 86_400 + 12_345;
+    let mut expected = rtc_state(&gb).0;
+    expected.advance_seconds(secs);
+    gb.advance_rtc(secs * 1_000_000);
+    assert_eq!(rtc_state(&gb), (expected, CLOCK_HZ / 2));
+    assert!(expected.carry);
+    // The largest input stays in range and does not panic.
+    gb.advance_rtc(u64::MAX);
+    let mut expected2 = expected;
+    expected2.advance_seconds(u64::MAX / 1_000_000);
+    let ticks = (u64::MAX % 1_000_000) * u64::from(CLOCK_HZ) / 1_000_000;
+    let phase = CLOCK_HZ / 2 + ticks as u32;
+    if phase >= CLOCK_HZ {
+        expected2.advance_seconds(1);
+    }
+    assert_eq!(rtc_state(&gb), (expected2, phase % CLOCK_HZ));
+}

@@ -1,0 +1,8 @@
+[package]
+name = "gba-save"
+description = "Game Boy Advance cartridge save chips (SRAM, Flash, EEPROM): no_std + alloc, save states via retro-state"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+retro-state = { path = "../retro-state" }

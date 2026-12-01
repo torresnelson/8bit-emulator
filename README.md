@@ -320,7 +320,11 @@ GBA, Game Boy or Game Boy Color cartridge's battery save is read from
 contents, as other emulators write them) and written back atomically
 at most once a second while the game changes it, and on exit. Game
 Boy carts save only when the header names a battery; the RAM survives
-`F5`, and the MBC3 clock is not saved (the file has no RTC footer).
+`F5`. MBC3 carts with a clock append the standard 48-byte RTC footer
+(stamped with the system clock, written on every save and always on
+exit), so the game's time moves on while the emulator is closed;
+type `$0F` without RAM saves the footer alone, and 44-byte footers
+from other emulators load too.
 The window is sized once from the machine's
 display size and every frame is scaled into it, so SNES overscan (239
 lines), hi-res (512 wide) and interlaced (448 or 478 lines) frames keep

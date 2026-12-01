@@ -20,8 +20,8 @@
 //! selected slot next to the ROM, `F4` loads it back and `F3` opens the
 //! slot selector over the paused game (see [`state`] and
 //! [`slot_menu`]). A cartridge's battery save (GBA, Game Boy) is read from
-//! `<rom>.sav` at start and written back when the game changes it (see
-//! [`battery`]). Sound goes to the default output device
+//! `<rom>.sav` at start and written back when the game changes it, with
+//! the Game Boy MBC3 clock appended (see [`battery`]). Sound goes to the default output device
 //! through `cpal` (see [`audio`] for how it stays in sync); without a
 //! device it prints one warning and runs silently. Only the mappers listed
 //! by `nes_core::SUPPORTED_MAPPERS` are supported; other cartridges are
@@ -69,7 +69,8 @@ fn usage() -> String {
      F2 = save state to the selected slot (slot 1: <rom>.state next to\n  \
      the ROM, slot N: <rom>.N.state), F3 = save slot menu, F4 = load state,\n\
      F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping\n\
-     battery saves (GB, GBC, GBA) are kept in <rom>.sav next to the ROM"
+     battery saves (GB, GBC, GBA) are kept in <rom>.sav next to the ROM,\n  \
+     with the MBC3 clock as an RTC footer"
         .to_string()
 }
 
@@ -199,9 +200,9 @@ fn run() -> Result<(), String> {
     let rom_path = std::path::Path::new(&path);
     // The game reads its battery save when it boots: load it first.
     let mut saver = battery::Saver::new(battery::sav_path(rom_path));
-    if battery::load(machine.as_mut(), saver.path())? {
+    if battery::load(machine.as_mut(), saver.path(), battery::unix_now())? {
         println!("battery save loaded: {}", saver.path().display());
-    } else if !machine.battery().is_empty() {
+    } else if battery::has_save(machine.as_ref()) {
         println!("battery save: {} (new)", saver.path().display());
     }
 

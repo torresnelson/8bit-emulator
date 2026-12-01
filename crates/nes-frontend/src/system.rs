@@ -10,7 +10,9 @@
 //! [`System::save_state`] and [`System::load_state`], so the window loop
 //! handles every machine the same way. Battery saves (the cartridge's
 //! save memory, the `.sav` file) go through [`System::battery`] and
-//! [`System::load_battery`]; machines without them keep the defaults.
+//! [`System::load_battery`], and a cartridge clock (the Game Boy MBC3
+//! real-time clock) through [`System::rtc_footer`] and
+//! [`System::load_rtc_footer`]; machines without them keep the defaults.
 //! DMG-only Game Boy cartridges run as a DMG or, with a [`GbPalette`]
 //! other than [`GbPalette::DMG`], as a Game Boy Color in compatibility
 //! mode with the boot ROM's colors.
@@ -107,6 +109,22 @@ pub trait System {
     }
     /// Marks the battery save as written to disk.
     fn clear_battery_dirty(&mut self) {}
+    /// Whether the cartridge has a battery-backed real-time clock whose
+    /// state follows the battery RAM in the `.sav` file.
+    fn has_rtc(&self) -> bool {
+        false
+    }
+    /// The clock as the standard 48-byte `.sav` footer (registers,
+    /// latched registers, then `now_unix`, the wall-clock time in Unix
+    /// seconds); `None` without a clock.
+    fn rtc_footer(&self, _now_unix: u64) -> Option<[u8; 48]> {
+        None
+    }
+    /// Restores the clock from a 48- or 44-byte footer, advanced by the
+    /// wall-clock time between its timestamp and `now_unix`.
+    fn load_rtc_footer(&mut self, _footer: &[u8], _now_unix: u64) -> Result<(), String> {
+        Err("this cartridge has no clock".to_string())
+    }
 }
 
 /// Which machine a ROM is for.
@@ -473,6 +491,21 @@ impl System for GbSystem {
     fn clear_battery_dirty(&mut self) {
         self.saved = self.battery().to_vec();
     }
+
+    /// MBC3 cartridges with TIMER in the header (types `$0F`, `$10`).
+    fn has_rtc(&self) -> bool {
+        self.gb.has_rtc()
+    }
+
+    fn rtc_footer(&self, now_unix: u64) -> Option<[u8; 48]> {
+        self.gb.rtc_footer(now_unix)
+    }
+
+    fn load_rtc_footer(&mut self, footer: &[u8], now_unix: u64) -> Result<(), String> {
+        self.gb
+            .load_rtc_footer(footer, now_unix)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// SNES joypad bits (`snes_core::buttons`) for a [`pad`] mask.
@@ -712,10 +745,16 @@ pub mod test_roms {
     /// counter) and loops forever. `0x03` is MBC1+RAM+BATTERY, `0x02`
     /// the same without the battery.
     pub fn counter_gb(cart_type: u8) -> Vec<u8> {
+        gb_with_ram(cart_type, 0x02) // 8 KiB RAM
+    }
+
+    /// [`counter_gb`] with header RAM size code `ram_size` (`0x00` for
+    /// none, as on the RAM-less MBC3+TIMER+BATTERY type `0x0F`).
+    pub fn gb_with_ram(cart_type: u8, ram_size: u8) -> Vec<u8> {
         let mut rom = vec![0u8; 0x8000];
         rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]); // NOP; JP $0150
         rom[0x147] = cart_type;
-        rom[0x149] = 0x02; // 8 KiB RAM
+        rom[0x149] = ram_size;
         rom[0x150..0x15B].copy_from_slice(&[
             0x3E, 0x0A, // LD A, $0A
             0xEA, 0x00, 0x00, // LD ($0000), A: RAM enable

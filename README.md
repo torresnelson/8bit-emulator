@@ -406,7 +406,10 @@ save. MBC3 clock cartridges append the usual 48-byte RTC footer of
 other emulators to the RAM (a footer alone without RAM), stamped with
 the wall clock and stored again whenever the page is hidden or another
 game loads, so the game's clock runs on by the time the page was
-closed (it pauses while the page is open in a background tab).
+closed. Like the battery-backed clock of the real cartridge it also
+keeps time while the page runs no frames (a background tab, the
+STATE menu): when the game runs again the clock moves on by the whole
+seconds that passed, and its sub-second phase restarts.
 `EXPORT .SAV` in the STATE menu downloads `<rom name>.sav`; `IMPORT`
 (or a drop) of a `.sav` file of the RAM size, or on clock cartridges
 the RAM size plus a 48- or 44-byte footer, replaces it and restarts

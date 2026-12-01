@@ -1070,6 +1070,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "snes-superfx"
+version = "0.1.0"
+dependencies = [
+ "retro-state",
+]
+
+[[package]]
 name = "spc700"
 version = "0.1.0"
 dependencies = [

@@ -356,6 +356,13 @@ name = "gba-ppu"
 version = "0.1.0"
 
 [[package]]
+name = "gba-save"
+version = "0.1.0"
+dependencies = [
+ "retro-state",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

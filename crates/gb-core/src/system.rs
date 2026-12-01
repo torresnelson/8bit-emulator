@@ -104,7 +104,21 @@ impl GameBoy {
     /// and APU, DMG video); a CGB cartridge on [`Model::Dmg`] runs as on
     /// a DMG.
     pub fn with_model(rom: &[u8], model: Model) -> Result<Self, Error> {
-        let bus = GbBus::with_model(Cartridge::from_rom(rom)?, model);
+        Self::with_model_and_boot_buttons(rom, model, 0)
+    }
+
+    /// Like [`GameBoy::with_model`] with `buttons` (a
+    /// [`crate::buttons`] mask) held from power-on, which on a
+    /// CGB-family model can pick a DMG cartridge's compatibility
+    /// palettes ([`GbBus::with_model_and_boot_buttons`]). The buttons
+    /// are not pressed on the joypad afterwards; use
+    /// [`GameBoy::set_buttons`] for that.
+    pub fn with_model_and_boot_buttons(
+        rom: &[u8],
+        model: Model,
+        buttons: u8,
+    ) -> Result<Self, Error> {
+        let bus = GbBus::with_model_and_boot_buttons(Cartridge::from_rom(rom)?, model, buttons);
         Ok(Self::from_bus(bus))
     }
 
@@ -137,7 +151,12 @@ impl GameBoy {
             cartridge.ram_mut().copy_from_slice(old.ram());
         }
         let rate = self.bus.apu.sample_rate();
-        *self = Self::from_bus(GbBus::with_model(cartridge, self.bus.model()));
+        let buttons = self.bus.boot_buttons();
+        *self = Self::from_bus(GbBus::with_model_and_boot_buttons(
+            cartridge,
+            self.bus.model(),
+            buttons,
+        ));
         self.bus.apu.set_sample_rate(rate);
     }
 

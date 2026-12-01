@@ -160,9 +160,10 @@ fn load_boot_vram(ppu: &mut Ppu, model: Model, cartridge: &Cartridge) {
     }
 }
 
-/// The compatibility palettes the CGB boot ROM loads for `cartridge`.
-fn compat_colors(cartridge: &Cartridge) -> [u16; 12] {
-    crate::compat::colors(crate::compat::palette_id(cartridge.rom()))
+/// The compatibility palettes the CGB boot ROM loads for `cartridge`
+/// with `buttons` held.
+fn compat_colors(cartridge: &Cartridge, buttons: u8) -> [u16; 12] {
+    crate::compat::boot_colors(cartridge.rom(), buttons)
 }
 
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`.
@@ -260,6 +261,10 @@ pub struct GbBus {
     /// The undocumented CGB registers `$FF72-$FF75` as written (Pan
     /// Docs "Undocumented registers").
     undocumented: [u8; 4],
+    /// [`crate::buttons`] held at power-on
+    /// ([`GbBus::with_model_and_boot_buttons`]); kept for a reset, not
+    /// saved in states.
+    boot_buttons: u8,
 }
 
 impl GbBus {
@@ -279,13 +284,18 @@ impl GbBus {
     /// and OCPS, when a CGB runs a DMG cartridge. Compatibility mode
     /// locks palette RAM, so it still holds what the boot ROM wrote;
     /// this fixes states saved before the palettes were emulated (all
-    /// `$FF`, a white screen). Needs the ROM, which a state lacks.
+    /// `$FF`, a white screen). Needs the ROM, which a state lacks. Any
+    /// other contents are what the boot ROM wrote (no boot colour has
+    /// bit 15 set) and stay, so a state keeps a button-combination
+    /// palette without storing the buttons.
     pub(crate) fn reload_compat_palettes(&mut self) {
-        if self.model.is_cgb() && !self.cgb_mode {
+        let unset = self.ppu.bg_palette_ram()[..8].iter().all(|&v| v == 0xFF)
+            && self.ppu.obj_palette_ram()[..16].iter().all(|&v| v == 0xFF);
+        if self.model.is_cgb() && !self.cgb_mode && unset {
             let bcps = self.ppu.compat_palette_index(0xFF68);
             let ocps = self.ppu.compat_palette_index(0xFF6A);
             self.ppu
-                .load_compat_palettes(&compat_colors(&self.cartridge));
+                .load_compat_palettes(&compat_colors(&self.cartridge, 0));
             self.ppu.set_compat_palette_index(0xFF68, bcps);
             self.ppu.set_compat_palette_index(0xFF6A, ocps);
         }
@@ -294,9 +304,18 @@ impl GbBus {
     /// Builds the bus for a given model. A CGB or AGB runs CGB-aware
     /// cartridges in CGB mode; DMG-only cartridges run in DMG
     /// compatibility mode, colored with the palettes the CGB boot ROM
-    /// picks from the header (`compat.rs`; the player's
-    /// button-combination override is not emulated).
+    /// picks from the header (`compat.rs`), with no button held.
     pub fn with_model(cartridge: Cartridge, model: Model) -> Self {
+        Self::with_model_and_boot_buttons(cartridge, model, 0)
+    }
+
+    /// [`GbBus::with_model`] with `buttons` ([`crate::buttons`]
+    /// mask) held from power-on. On a CGB, CGB0 or AGB running a
+    /// DMG-only cartridge, one of the boot ROM's 12 combinations (a
+    /// direction alone or with A or B, nothing else) picks the
+    /// compatibility palettes instead of the title checksum; other
+    /// masks and other setups boot as with no input.
+    pub fn with_model_and_boot_buttons(cartridge: Cartridge, model: Model, buttons: u8) -> Self {
         let cgb_mode = model.is_cgb() && cartridge.header().cgb != CgbSupport::DmgOnly;
         let counter = post_boot_counter(model, &cartridge);
         let mut ppu = Ppu::new(cgb_mode);
@@ -320,7 +339,7 @@ impl GbBus {
         ppu.take_frame_ready();
         ppu.take_hblank();
         if model.is_cgb() && !cgb_mode {
-            ppu.load_compat_palettes(&compat_colors(&cartridge));
+            ppu.load_compat_palettes(&compat_colors(&cartridge, buttons));
         }
         load_boot_vram(&mut ppu, model, &cartridge);
         let mut joypad = Joypad::new();
@@ -359,7 +378,13 @@ impl GbBus {
             mcycles: 0,
             halt_sampled_if: 0,
             undocumented: [0; 4],
+            boot_buttons: buttons,
         }
+    }
+
+    /// Buttons held at power-on ([`GbBus::with_model_and_boot_buttons`]).
+    pub fn boot_buttons(&self) -> u8 {
+        self.boot_buttons
     }
 
     pub fn model(&self) -> Model {

@@ -37,7 +37,9 @@ picture with 9 empty slots (screenshot <out-dir>/state-<viewport>.png),
 SAVE stores slot 1 (its row shows the save time), F4 loads it, F3 opens
 the menu where ArrowDown and Enter select the empty slot 2, key 5 and F2
 save slot 5 (screenshot state-<viewport>-saved.png, slot 5
-highlighted); on the first viewport DELETE (two taps) empties slot 5,
+highlighted; the SLOT 5 SAVED toast, moved over the info line when the
+menu opens, must cover no menu control, and the info line names the
+zone of the slot times: SLOT 5 - TIMES UTC-3); on the first viewport DELETE (two taps) empties slot 5,
 ArrowDown wraps 9 -> 1, EXPORT downloads a .state file that
 IMPORT loads back, and a junk file shows the load error; with
 STATE_OTHER_ROM fetched, that game saves and loads its own state (a second
@@ -543,6 +545,30 @@ def wait_toast(page: Page, expected: str) -> list[str]:
     return []
 
 
+TOAST_CLEAR_JS = '''() => {
+  const toast = document.getElementById('toast');
+  const box = (el) => { const r = el.getBoundingClientRect();
+    return {x: r.x, y: r.y, width: r.width, height: r.height}; };
+  const controls = [...document.querySelectorAll(
+    '#state-menu button, #state-menu select, #state-menu label')]
+    .filter((el) => el.offsetParent !== null)
+    .map((el) => ({name: el.id || el.className || el.textContent, box: box(el)}));
+  return {show: toast.classList.contains('show'), toast: box(toast), controls};
+}'''
+
+
+def check_toast_clear(page: Page, when: str) -> list[str]:
+    '''The shown toast covers no visible control of the open STATE menu
+    (slots, actions, the setting row and its select).'''
+    found = page.evaluate(TOAST_CLEAR_JS)
+    if not found['show']:
+        return [f'{when}: no toast shown to check']
+    hits = [c['name'] for c in found['controls'] if overlaps(found['toast'], c['box'])]
+    print(f'  toast at {found["toast"]} clear of {len(found["controls"])} menu controls'
+          if not hits else f'  toast overlaps {hits}')
+    return [f'{when}: toast {found["toast"]} overlaps {name!r}' for name in hits]
+
+
 def check_state_menu(page: Page, shot: Path) -> list[str]:
     '''Opens the STATE menu: every action is visible inside the canvas.'''
     problems: list[str] = []
@@ -630,6 +656,10 @@ def check_save_states(page: Page, url: str, rom: Path, shot: Path,
     page.keyboard.press('F2')
     problems += wait_toast(page, 'SLOT 5 SAVED')
     page.click('#state-open')
+    problems += check_toast_clear(page, 'SLOT 5 SAVED, menu opened over it')
+    info = page.locator('#state-info').text_content() or ''
+    if not re.fullmatch(r'SLOT 5 - TIMES UTC([+-]\d{1,2}(:\d\d)?)?', info):
+        problems.append(f'info line {info!r}, want SLOT 5 - TIMES UTC[+-H[:MM]]')
     problems += check_slots(page, 5, {1, 5})
     saved_shot = shot.with_name(f'{shot.stem}-saved.png')
     page.wait_for_timeout(300)
@@ -671,6 +701,8 @@ def check_save_states(page: Page, url: str, rom: Path, shot: Path,
         page.set_input_files('#state-input', {
             'name': 'junk.state', 'mimeType': 'application/octet-stream', 'buffer': b'junk'})
         problems += wait_toast(page, 'LOAD FAILED: ')
+        if page.locator('#state-menu').is_visible():
+            problems += check_toast_clear(page, 'LOAD FAILED')
         if not page.locator('.screen.running').count():
             problems.append('a failed load stopped the game')
         if other is None:
@@ -1023,6 +1055,7 @@ def check_dmg_mode(page: Page, url: str, rom: Path, out: Path) -> list[str]:
     page.click('#state-open')
     page.select_option('#dmg-mode', 'dmg')
     problems += wait_toast(page, 'RESTARTED AS DMG')
+    problems += check_toast_clear(page, 'RESTARTED AS DMG')
     page.click('#state-close')
     page.wait_for_timeout(1500)
     dmg = canvas_colors(page)

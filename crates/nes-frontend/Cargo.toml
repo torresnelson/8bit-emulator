@@ -18,3 +18,8 @@ minifb = "0.28"
 gilrs = "0.11"
 # Audio output (ALSA on Linux, CoreAudio, WASAPI); see README "Dependencies".
 cpal = "0.17"
+
+# Local time for the slot menu (`localtime_r`); already in the build
+# through `cpal`, `gilrs` and `minifb`. See README "Dependencies".
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

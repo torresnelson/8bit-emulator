@@ -1,13 +1,17 @@
 //! The save slot selector drawn over the paused game (`F3`): slots 1-9,
-//! each with the time its state file was written (`3  2026-12-01 14:05
-//! UTC`) or `EMPTY`, the highlighted one as an inverted row.
+//! each with the local time its state file was written (`3  2026-12-01
+//! 14:05`) or `EMPTY`, under a line naming the zone (`TIMES UTC-3`), the
+//! highlighted one as an inverted row. The web page labels its slots the
+//! same way.
 //!
-//! Everything here is pure: [`SlotMenu::key`] turns a menu key into an
-//! action for the loop, [`SlotMenu::lines`] lays the text out and
-//! [`draw`] paints it into the window buffer with a built-in 5x7 font
-//! (only digits, A-Z, space, `-` and `:`), scaled by an integer factor
-//! like the game picture. Times are UTC: `std` has no time zone data and
-//! the frontend takes no dependency for it.
+//! Everything here is pure but [`local_offset`]: [`SlotMenu::key`]
+//! turns a menu key into an action for the loop, [`SlotMenu::lines`]
+//! lays the text out and [`draw`] paints it into the window buffer with
+//! a built-in 5x7 font (only digits, A-Z, space, `-`, `+` and `:`),
+//! scaled by an integer factor like the game picture. The local offset
+//! comes from libc `localtime_r`; `std` has no time zone data. The zone
+//! is a line of its own because a row with it does not fit the 160
+//! pixel wide Game Boy picture.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,7 +31,7 @@ const PANEL: u32 = 0x0010_1828;
 const TEXT: u32 = 0x00F0_F0F0;
 const TITLE: u32 = 0x00FF_D040;
 
-/// Title line, then a blank line, then one line per slot.
+/// Title line, then the zone line, then one line per slot.
 const FIRST_SLOT_LINE: usize = 2;
 
 /// Keys the open menu reacts to.
@@ -62,19 +66,51 @@ pub enum MenuAction {
     Load(u8),
 }
 
+/// The time zone slot times show in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// The system's local time ([`local_offset`]).
+    Local,
+    /// A fixed offset in seconds east of UTC (tests).
+    #[cfg(test)]
+    Fixed(i32),
+}
+
+impl Zone {
+    /// Seconds east of UTC at `time`.
+    pub fn offset(self, time: SystemTime) -> i32 {
+        match self {
+            Zone::Local => local_offset(time),
+            #[cfg(test)]
+            Zone::Fixed(offset) => offset,
+        }
+    }
+}
+
 /// The open selector: the highlighted slot and each slot's save time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlotMenu {
     pub highlighted: u8,
     pub times: [Option<SystemTime>; SLOT_COUNT as usize],
+    pub zone: Zone,
 }
 
 impl SlotMenu {
-    /// Opens on the `selected` slot.
+    /// Opens on the `selected` slot, times in local time.
     pub fn new(selected: u8, times: [Option<SystemTime>; SLOT_COUNT as usize]) -> Self {
+        Self::in_zone(selected, times, Zone::Local)
+    }
+
+    /// Opens on the `selected` slot, times in `zone`.
+    pub fn in_zone(
+        selected: u8,
+        times: [Option<SystemTime>; SLOT_COUNT as usize],
+        zone: Zone,
+    ) -> Self {
         Self {
             highlighted: selected.clamp(1, SLOT_COUNT),
             times,
+            zone,
         }
     }
 
@@ -101,10 +137,14 @@ impl SlotMenu {
         }
     }
 
-    /// The menu text, one string per line.
+    /// The menu text, one string per line. Each row uses the offset at
+    /// its own time (summer or winter time); the zone line names the
+    /// current one.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec!["SAVE SLOT".to_string(), String::new()];
+        let zone = zone_label(self.zone.offset(SystemTime::now()));
+        let mut lines = vec!["SAVE SLOT".to_string(), format!("TIMES {zone}")];
         for (slot, time) in (1..=SLOT_COUNT).zip(self.times) {
+            let time = time.map(|t| (t, self.zone.offset(t)));
             lines.push(slot_line(slot, time));
         }
         lines.push(String::new());
@@ -119,24 +159,65 @@ impl SlotMenu {
     }
 }
 
-/// One slot's line: `3  2026-12-01 14:05 UTC` or `3  EMPTY`.
-pub fn slot_line(slot: u8, time: Option<SystemTime>) -> String {
+/// One slot's line from its time and that time's offset (seconds east
+/// of UTC): `3  2026-12-01 14:05` or `3  EMPTY`.
+pub fn slot_line(slot: u8, time: Option<(SystemTime, i32)>) -> String {
     match time {
-        Some(time) => format!("{slot}  {}", format_utc(time)),
+        Some((time, offset)) => format!("{slot}  {}", format_local(time, offset)),
         None => format!("{slot}  EMPTY"),
     }
 }
 
-/// `YYYY-MM-DD HH:MM UTC`; times before 1970 show as 1970-01-01.
-pub fn format_utc(time: SystemTime) -> String {
+/// `YYYY-MM-DD HH:MM` at `offset` seconds east of UTC; times before
+/// 1970 count as 1970-01-01 00:00 UTC.
+pub fn format_local(time: SystemTime, offset: i32) -> String {
     let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
-    let minutes = secs % 86_400 / 60;
+    let secs = i64::try_from(secs).unwrap_or(i64::MAX / 2) + i64::from(offset);
+    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
+    let minutes = secs.rem_euclid(86_400) / 60;
     format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
         minutes / 60,
         minutes % 60
     )
+}
+
+/// The zone of an offset in seconds east of UTC: `UTC`, `UTC-3`,
+/// `UTC+5:30`. The web page (`main.js` `zoneLabel`) writes the same.
+pub fn zone_label(offset: i32) -> String {
+    let minutes = offset / 60;
+    let sign = if minutes < 0 { '-' } else { '+' };
+    match (minutes.abs() / 60, minutes.abs() % 60) {
+        (0, 0) => "UTC".to_string(),
+        (h, 0) => format!("UTC{sign}{h}"),
+        (h, m) => format!("UTC{sign}{h}:{m:02}"),
+    }
+}
+
+/// Seconds east of UTC of the local time zone at `time`, from libc
+/// `localtime_r` (it reads `TZ` and the zone database; this program
+/// never changes the environment, so the call is sound with other
+/// threads running); 0 when it fails.
+#[cfg(unix)]
+pub fn local_offset(time: SystemTime) -> i32 {
+    let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let Ok(secs) = libc::time_t::try_from(secs) else {
+        return 0;
+    };
+    // SAFETY: `tm` is plain data (integers and, on some systems, a
+    // pointer) for which all zero bytes are valid.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the call, which keeps neither.
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return 0;
+    }
+    i32::try_from(tm.tm_gmtoff).unwrap_or(0)
+}
+
+/// Systems without libc show slot times in UTC (labelled so).
+#[cfg(not(unix))]
+pub fn local_offset(_time: SystemTime) -> i32 {
+    0
 }
 
 /// Proleptic Gregorian date of a day count since 1970-01-01 (Howard
@@ -195,6 +276,7 @@ fn glyph(c: char) -> [u8; GLYPH_HEIGHT] {
         'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
         'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
         ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
         _ => [0; GLYPH_HEIGHT],
     }
@@ -292,31 +374,58 @@ mod tests {
     }
 
     #[test]
-    fn formats_utc_dates() {
-        let fmt = |secs| format_utc(at(secs).unwrap());
-        assert_eq!(fmt(0), "1970-01-01 00:00 UTC");
-        assert_eq!(fmt(1_796_133_900), "2026-12-01 14:05 UTC");
-        assert_eq!(fmt(951_868_740 + 59), "2000-02-29 23:59 UTC");
-        assert_eq!(fmt(4_107_542_400), "2100-03-01 00:00 UTC");
+    fn formats_dates_at_an_offset() {
+        let fmt = |secs, offset| format_local(at(secs).unwrap(), offset);
+        assert_eq!(fmt(0, 0), "1970-01-01 00:00");
+        assert_eq!(fmt(1_796_133_900, 0), "2026-12-01 14:05");
+        assert_eq!(fmt(951_868_740 + 59, 0), "2000-02-29 23:59");
+        assert_eq!(fmt(4_107_542_400, 0), "2100-03-01 00:00");
         assert_eq!(
-            format_utc(UNIX_EPOCH - Duration::from_secs(5)),
-            "1970-01-01 00:00 UTC"
+            format_local(UNIX_EPOCH - Duration::from_secs(5), 0),
+            "1970-01-01 00:00"
         );
+        // West of UTC back across midnight into a leap day, east by
+        // 5:30 and by 14 hours into the next day.
+        assert_eq!(fmt(1_796_133_900, -3 * 3600), "2026-12-01 11:05");
+        assert_eq!(fmt(951_868_800, -3600), "2000-02-29 23:00");
+        assert_eq!(fmt(1_796_133_900, 19_800), "2026-12-01 19:35");
+        assert_eq!(fmt(1_796_133_900, 14 * 3600), "2026-12-02 04:05");
+        assert_eq!(fmt(0, -3600), "1969-12-31 23:00");
+    }
+
+    #[test]
+    fn labels_zones() {
+        assert_eq!(zone_label(0), "UTC");
+        assert_eq!(zone_label(-3 * 3600), "UTC-3");
+        assert_eq!(zone_label(3600), "UTC+1");
+        assert_eq!(zone_label(19_800), "UTC+5:30");
+        assert_eq!(zone_label(-9_000), "UTC-2:30");
+        assert_eq!(zone_label(12 * 3600 + 45 * 60), "UTC+12:45");
+        assert_eq!(zone_label(30), "UTC");
+    }
+
+    #[test]
+    fn local_offset_is_a_real_zone() {
+        // Real zones lie between UTC-12 and UTC+14.
+        let offset = local_offset(SystemTime::now());
+        assert!((-12 * 3600..=14 * 3600).contains(&offset), "{offset}");
     }
 
     #[test]
     fn lines_list_every_slot() {
         let mut times = empty();
         times[2] = at(1_796_133_900);
-        let menu = SlotMenu::new(3, times);
+        let menu = SlotMenu::in_zone(3, times, Zone::Fixed(-3 * 3600));
         let lines = menu.lines();
         assert_eq!(lines[0], "SAVE SLOT");
+        assert_eq!(lines[1], "TIMES UTC-3");
         assert_eq!(lines[FIRST_SLOT_LINE], "1  EMPTY");
-        assert_eq!(lines[FIRST_SLOT_LINE + 2], "3  2026-12-01 14:05 UTC");
+        assert_eq!(lines[FIRST_SLOT_LINE + 2], "3  2026-12-01 11:05");
         assert_eq!(lines[FIRST_SLOT_LINE + 8], "9  EMPTY");
         assert!(lines.contains(&"ENTER SELECT  ESC BACK".to_string()));
         assert_eq!(menu.highlight_line(), FIRST_SLOT_LINE + 2);
-        assert_eq!(lines[menu.highlight_line()], slot_line(3, times[2]));
+        let row = times[2].map(|t| (t, -3 * 3600));
+        assert_eq!(lines[menu.highlight_line()], slot_line(3, row));
     }
 
     #[test]
@@ -357,7 +466,9 @@ mod tests {
     #[test]
     fn panel_fits_the_smallest_screen() {
         let times = empty().map(|_| at(4_107_542_400));
-        let (w, h) = panel_size(&SlotMenu::new(1, times).lines());
+        // The longest zone line: TIMES UTC-12:45 style.
+        let zone = Zone::Fixed(-(12 * 3600 + 45 * 60));
+        let (w, h) = panel_size(&SlotMenu::in_zone(1, times, zone).lines());
         // Game Boy 160x144 is the smallest picture; the window is an
         // integer multiple of it, as is the font scale.
         assert!(w <= 160 && h <= 144, "{w}x{h}");

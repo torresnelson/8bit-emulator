@@ -367,6 +367,30 @@ impl Cartridge {
         Ok(())
     }
 
+    /// Advances the MBC3 clock by `micros` microseconds of host time
+    /// without running the CPU (see [`crate::GameBoy::advance_rtc`]).
+    pub fn advance_rtc(&mut self, micros: u64) {
+        if !self.has_rtc() {
+            return;
+        }
+        let Some(mut rtc) = self.mbc.rtc() else {
+            return;
+        };
+        if rtc.halt {
+            return;
+        }
+        let (seconds, ticks) = rtc_micros_to_ticks(micros);
+        let mut phase = self.mbc.rtc_phase() + ticks;
+        let mut seconds = seconds;
+        if phase >= mbc::CLOCK_HZ {
+            phase -= mbc::CLOCK_HZ;
+            seconds += 1;
+        }
+        rtc.advance_seconds(seconds);
+        self.mbc.set_rtc(rtc);
+        self.mbc.set_rtc_phase(phase);
+    }
+
     /// All external RAM (empty without RAM).
     pub fn ram(&self) -> &[u8] {
         &self.mem.ram
@@ -396,4 +420,15 @@ impl Snapshot for Cartridge {
         r.read_bytes_into(&mut self.mem.ram)?;
         self.mbc.load(r)
     }
+}
+
+/// Splits `micros` into whole seconds and base-clock cycles
+/// ([`mbc::CLOCK_HZ`]) of the remaining fraction, rounded down: the
+/// cycle count is `rem * 4194304 / 1000000 = rem * 65536 / 15625`,
+/// so each call drops less than one cycle (about 238 ns).
+pub(crate) fn rtc_micros_to_ticks(micros: u64) -> (u64, u32) {
+    let seconds = micros / 1_000_000;
+    let rem = micros % 1_000_000;
+    let ticks = rem * u64::from(mbc::CLOCK_HZ) / 1_000_000;
+    (seconds, ticks as u32)
 }

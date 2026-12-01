@@ -246,6 +246,22 @@ impl GameBoy {
         self.bus.cartridge.load_rtc_footer(footer, now_unix)
     }
 
+    /// Advances the cartridge's MBC3 clock by `micros` microseconds of
+    /// real time without running the CPU, carrying the sub-second
+    /// phase (no rounding to whole seconds). No-op without a clock or
+    /// while halted. Never panics; huge values are handled in
+    /// constant time like `load_rtc_footer`'s gap.
+    ///
+    /// The phase counts base-clock cycles ([`crate::CLOCK_HZ`] per
+    /// second); the fraction of a second in `micros` is rounded down
+    /// to whole cycles, so each call drops less than one cycle (about
+    /// 238 ns). Whole seconds and exact multiples of 15.625 ms
+    /// (65536 cycles) are exact. Day overflow sets the DH carry as in
+    /// [`crate::mbc::Rtc::advance_seconds`].
+    pub fn advance_rtc(&mut self, micros: u64) {
+        self.bus.cartridge.advance_rtc(micros);
+    }
+
     /// Frames per second: 4194304 Hz / 70224 dots, about 59.7275.
     pub fn frame_rate(&self) -> f64 {
         FRAME_RATE

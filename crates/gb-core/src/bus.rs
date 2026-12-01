@@ -195,8 +195,9 @@ impl GbBus {
         ppu.take_frame_ready();
         ppu.take_hblank();
         let mut joypad = Joypad::new();
-        if model == Model::Dmg0 {
-            // Both lines selected: P1 = `$CF`.
+        if matches!(model, Model::Dmg0 | Model::Dmg | Model::Mgb) {
+            // These boot ROMs never write P1, so both lines stay
+            // selected (`$CF`); the SGB's leaves them off (`$FF`).
             joypad.write(0x00);
         }
         GbBus {

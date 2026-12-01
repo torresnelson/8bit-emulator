@@ -159,9 +159,12 @@ fn post_boot_state_per_model() {
     let rom = rom_image(0, 0, 0);
     // DMG-ABC and MGB share the boot timing.
     for model in [Model::Dmg, Model::Mgb] {
-        let bus = model_bus(model, &rom);
+        let mut bus = model_bus(model, &rom);
         assert_eq!(bus.timer.counter(), POST_BOOT_DMG_COUNTER, "{model:?}");
         assert_eq!((bus.ppu.line(), bus.ppu.dot()), (0, 3), "{model:?}");
+        // Mooneye `boot_hwio-dmgABCmgb`.
+        assert_eq!(bus.read(0xFF00), 0xCF, "{model:?}");
+        assert_eq!(bus.read(0xFF26), 0xF1, "{model:?}");
     }
     // DMG0 (Pan Docs): DIV $18, LY $91 in VBlank, P1 $CF, NR52 $F1.
     let mut dmg0 = model_bus(Model::Dmg0, &rom);

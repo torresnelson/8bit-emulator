@@ -30,9 +30,6 @@ use gb_core::{GameBoy, Model};
 const MAX_FRAMES: u32 = 60 * 20;
 
 /// Acceptance tests (paths relative to `acceptance/`) that must pass.
-///
-/// Known failures (run with `MOONEYE_ALL=1`): `boot_hwio-dmgABCmgb`
-/// (post-boot I/O values).
 const EXPECTED_PASS: &[&str] = &[
     "add_sp_e_timing",
     "bits/mem_oam",
@@ -44,6 +41,7 @@ const EXPECTED_PASS: &[&str] = &[
     "boot_div2-S",
     "boot_hwio-S",
     "boot_hwio-dmg0",
+    "boot_hwio-dmgABCmgb",
     "boot_regs-dmg0",
     "boot_regs-dmgABC",
     "boot_regs-mgb",

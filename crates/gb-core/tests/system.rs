@@ -92,11 +92,26 @@ fn post_boot_sound_registers() {
     let gb = dmg(&SPIN);
     assert_eq!(gb.bus.peek(0xFF24), 0x77);
     assert_eq!(gb.bus.peek(0xFF25), 0xF3);
-    assert_eq!(gb.bus.peek(0xFF26), 0xF0);
+    assert_eq!(gb.bus.peek(0xFF26), 0xF1, "the chime left channel 1 on");
+    assert_eq!(gb.bus.peek(0xFF12), 0xF3);
     assert_eq!(gb.bus.peek(0xFF11), 0xBF);
     assert_eq!(gb.bus.peek(0xFF76), 0xFF, "no PCM12 on DMG");
     let gbc = GameBoy::new(&rom(0x00, 0, 0x80, &SPIN)).unwrap();
     assert_eq!(gbc.bus.peek(0xFF76), 0x00, "PCM12 on CGB");
+    assert_eq!(gbc.bus.peek(0xFF26), 0xF0);
+    // Channel 1 is on but silent: the same audio as an SGB, where the
+    // boot ROM leaves it off.
+    let audio = |model| {
+        let mut gb = GameBoy::with_model(&rom(0x00, 0, 0x00, &SPIN), model).unwrap();
+        gb.set_audio_sample_rate(48_000.0);
+        while gb.bus.mcycles() < 30 * 17556 {
+            gb.step().unwrap();
+        }
+        let mut out = Vec::new();
+        gb.take_audio(&mut out);
+        out
+    };
+    assert_eq!(audio(Model::Dmg), audio(Model::Sgb));
 }
 
 /// The frame sequencer runs off DIV: a length-2 square note stops

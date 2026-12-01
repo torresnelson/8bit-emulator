@@ -46,12 +46,14 @@ pub(crate) fn post_boot(model: Model) -> Apu {
     for (addr, value) in POST_BOOT {
         apu.write(addr, value);
     }
-    if model == Model::Dmg0 {
+    if matches!(model, Model::Dmg0 | Model::Dmg | Model::Mgb) {
         // The boot chime leaves channel 1 on (NR52 = `$F1`, Mooneye
-        // `boot_hwio-dmg0`). Restart it at period `$7FF` (131 kHz,
-        // inaudible) so the decaying envelope keeps it on without
-        // replaying the tail of the chime.
+        // `boot_hwio-dmg0` and `boot_hwio-dmgABCmgb`). Trigger it at
+        // volume 0 and then restore NR12, so it stays on and silent
+        // instead of replaying the tail of the chime.
+        apu.write(0xFF12, 0x08);
         apu.write(0xFF14, 0xBF);
+        apu.write(0xFF12, 0xF3);
     }
     apu
 }

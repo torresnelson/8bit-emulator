@@ -8,7 +8,9 @@ bin=$1
 rom=$2
 secs=${3:-3}
 
-xvfb-run -a timeout "$secs" "$bin" "$rom"
+# Unset WAYLAND_DISPLAY so minifb opens its window on Xvfb, not on the
+# desktop's Wayland compositor. `scripts/dev` provides xvfb-run.
+env -u WAYLAND_DISPLAY xvfb-run -a timeout "$secs" "$bin" "$rom"
 rc=$?
 if [ "$rc" -ne 124 ]; then
   echo "$bin exited early with status $rc" >&2

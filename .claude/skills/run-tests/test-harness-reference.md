@@ -8,7 +8,8 @@ workspace; there is no Python code or pytest here.
 - Preferred: `nix develop` from the repo root provides cargo, rustc,
   clippy, rustfmt, pkg-config, the X11/Wayland runtime libraries and
   `alsa-lib` and `udev` (needed to build `nes-frontend`, which uses `cpal` and `gilrs`; without
-  Nix install `libasound2-dev`, `libudev-dev` and `pkg-config`).
+  Nix install `libasound2-dev`, `libudev-dev` and `pkg-config`), plus
+  `xvfb-run` and `node` for the frontend checks.
   Flakes only see git-tracked files, so `flake.nix` must be committed.
 - Fallback when `cargo` is not on `PATH`: prefix every command with
 
@@ -124,8 +125,8 @@ workspace; there is no Python code or pytest here.
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
 | Changelog fragments | `bash scripts/changelog.sh check` (also in `scripts/check-repo.sh`); script tests: `bash scripts/test-changelog.sh` |
 | Web site build | `bash scripts/build-web.sh` (-> `target/web`) |
-| Web end to end (Node + Chromium) | `bash scripts/web-check.sh <rom.nes> [out-dir]` (outside `scripts/dev`; screenshots in `target/web-check`) |
-| NES frontend smoke (Xvfb) | `nix develop --command nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY xvfb-run -a timeout 5 cargo run --release -p nes-frontend -- testdata/nestest/nestest.nes` (expect exit 124; add `--mute` to skip audio) |
+| Web end to end (Node + Chromium) | `bash scripts/web-check.sh <rom.nes> [out-dir]` (runs `scripts/dev` itself for the build and Node; Playwright Chromium comes from nixpkgs; screenshots in `target/web-check`) |
+| NES frontend smoke (Xvfb) | `scripts/dev cargo build --release -p nes-frontend`, then `scripts/dev bash scripts/smoke-frontend.sh target/release/nes testdata/nestest/nestest.nes 5` (expect `ran ... under Xvfb`) |
 
 A change is verified only when the format check, lint and full suite all
 pass. Also run `bash scripts/check-repo.sh` when touching `.claude/` or any

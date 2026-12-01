@@ -9,12 +9,13 @@
 #    ROM via the file input, keyboard Start, on-screen A, layout checks
 #    and <out-dir>/<viewport>.png for desktop, phones and portrait.
 #
-# Node, Playwright and its browsers come from nixpkgs (first run
-# downloads them); nothing is installed into the repo.
+# Node comes from the dev shell (scripts/dev); Playwright and its
+# browsers come from nixpkgs (first run downloads them); nothing is
+# installed into the repo.
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-  sed -n '2,13p' "$0" >&2
+  sed -n '2,14p' "$0" >&2
   exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,7 +25,7 @@ out=$(realpath -m "${2:-$root/target/web-check}")
 "$root/scripts/dev" bash "$root/scripts/build-web.sh" "$root/target/web"
 
 echo '== wasm smoke (node)'
-nix shell nixpkgs#nodejs -c node "$root/scripts/web-smoke.mjs" \
+"$root/scripts/dev" node "$root/scripts/web-smoke.mjs" \
   "$root/target/web/nes.wasm" "$rom" 300
 # Game Boy and SNES test ROMs from the shared testdata, when fetched
 # (scripts/fetch-gb-testdata.sh acid2, scripts/fetch-snes-testdata.sh);
@@ -40,7 +41,7 @@ for extra in \
   "$root"/testdata/snes-peterlemon/PPU/Interlace/InterlaceMoogle/InterlaceMoogle.sfc; do
   if [ -f "$extra" ]; then
     echo "-- $(basename "$extra")"
-    nix shell nixpkgs#nodejs -c node "$root/scripts/web-smoke.mjs" \
+    "$root/scripts/dev" node "$root/scripts/web-smoke.mjs" \
       "$root/target/web/nes.wasm" "$extra" 300
   else
     echo "skipping $extra (not fetched)"

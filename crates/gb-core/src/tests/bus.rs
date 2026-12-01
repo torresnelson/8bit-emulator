@@ -236,6 +236,24 @@ fn agb_runs_as_a_cgb_one_mcycle_later() {
 }
 
 #[test]
+fn cgb_mode_post_boot_sc() {
+    // Pan Docs, "Power Up Sequence": SC reads `$7F` on a CGB or AGB in
+    // CGB mode; bit 1 stays writable there.
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x0143] = 0x80;
+    for model in [Model::Cgb, Model::Cgb0, Model::Agb] {
+        let mut bus = model_bus(model, &rom);
+        assert!(bus.cgb_mode());
+        assert_eq!(bus.read(0xFF02), 0x7F, "{model:?}");
+        bus.write(0xFF02, 0x00);
+        assert_eq!(bus.read(0xFF02), 0x7C, "{model:?}");
+        bus.write(0xFF02, 0x02);
+        assert_eq!(bus.read(0xFF02), 0x7E, "{model:?}");
+    }
+    assert_eq!(dmg_bus().read(0xFF02), 0x7E);
+}
+
+#[test]
 fn cgb_compatibility_mode_io() {
     // Mooneye `boot_hwio-C` and `bits/unused_hwio-C`: a CGB running a
     // DMG cartridge.

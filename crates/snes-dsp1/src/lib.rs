@@ -5,7 +5,8 @@
 //! ports: the data register (DR) and the status register (SR). This
 //! crate implements the chip's command set directly instead of running
 //! its program ROM, so no Nintendo firmware is needed. It performs no
-//! I/O, needs no allocator and never panics on any byte sequence.
+//! I/O and never panics on any byte sequence. [`Dsp1`] implements
+//! `retro_state::Snapshot` for save states.
 //!
 //! References: fullsnes ("SNES Cart DSP-n/ST010/ST011", ports, status
 //! bits and the command list), and the reverse-engineered DSP-1 routines
@@ -80,6 +81,7 @@
 
 mod math;
 mod ops;
+mod state;
 
 pub use math::DATA_ROM;
 pub use ops::ROM_VERSION;

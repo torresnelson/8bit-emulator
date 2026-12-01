@@ -14,7 +14,8 @@
 
 use alloc::vec::Vec;
 
-use spc700::{Bus, Cpu};
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
+use spc700::{Bus, Cpu, RunState};
 
 use crate::spc::{SpcError, SpcFile};
 use crate::{Apu, IPL_ROM_ADDR, SPC_CLOCK, regs};
@@ -293,5 +294,55 @@ impl Apu {
         self.cpu_to_apu.copy_from_slice(&io[4..8]);
         self.apu_to_cpu.copy_from_slice(&io[4..8]);
         self.aux.copy_from_slice(&io[8..10]);
+    }
+}
+
+/// Save states: the SPC700 registers and run state, the [`Apu`] (see
+/// `state.rs`) and the catch-up scheduling target and remainder.
+impl Snapshot for SnesApu {
+    fn save(&self, w: &mut StateWriter) {
+        let cpu = &self.cpu;
+        for v in [cpu.a, cpu.x, cpu.y, cpu.sp, cpu.psw] {
+            w.write_u8(v);
+        }
+        w.write_u16(cpu.pc);
+        w.write_u8(match cpu.state {
+            RunState::Running => 0,
+            RunState::Sleeping => 1,
+            RunState::Stopped => 2,
+        });
+        w.write_u64(cpu.cycles);
+        self.apu.save(w);
+        w.write_u64(self.target);
+        // Always below `SPC_PER_MASTER_DEN`.
+        w.write_u32(self.frac as u32);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let cpu = &mut self.cpu;
+        for v in [
+            &mut cpu.a,
+            &mut cpu.x,
+            &mut cpu.y,
+            &mut cpu.sp,
+            &mut cpu.psw,
+        ] {
+            *v = r.read_u8()?;
+        }
+        cpu.pc = r.read_u16()?;
+        cpu.state = match r.read_u8()? {
+            0 => RunState::Running,
+            1 => RunState::Sleeping,
+            2 => RunState::Stopped,
+            _ => return Err(StateError::Invalid("SPC700 run state")),
+        };
+        cpu.cycles = r.read_u64()?;
+        self.apu.load(r)?;
+        self.target = r.read_u64()?;
+        // Between calls the SPC700 has always reached its target; a
+        // later target would make the next catch-up run unbounded.
+        ensure(self.target <= self.apu.cycles(), "APU scheduling target")?;
+        self.frac = u128::from(r.read_u32()?);
+        ensure(self.frac < SPC_PER_MASTER_DEN, "APU clock remainder")
     }
 }

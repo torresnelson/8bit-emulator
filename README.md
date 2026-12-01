@@ -747,6 +747,13 @@ joypads). It mirrors `Nes` and `GameBoy`:
   reset button: WRAM/VRAM kept), `power_cycle()`, `sram()`/`load_sram()`.
 - `set_sample_rate(hz)`, `take_samples(&mut Vec<f32>)` (stereo
   interleaved) and `take_samples_mono`; `audio()` is the `SnesApu`.
+- `save_state()` returns the whole machine as bytes (`retro-state`
+  format, system tag `SNES`, version `STATE_VERSION`, CRC-32 of the
+  ROM; the ROM is not stored) and `load_state(&data)` restores it, or
+  fails with a `StateError` (other ROM, truncated, corrupt) leaving the
+  machine untouched. The output sample rate is kept and audio buffered
+  before the load is dropped. Tests: `cargo test -p snes-core --test
+  save_state` (replays frames and audio bit for bit after a load).
 
 Each CPU bus cycle advances the master clock by its access time (6, 8
 or 12; internal cycles 6), reads sample 4 cycles before the end of the
@@ -823,13 +830,17 @@ load leaves the machine untouched. `cargo test -p nes-core save_state`
 runs the unit tests (a generated ROM, every mapper) and
 `tests/save_state.rs` replays real ROMs from `testdata/`.
 
+SNES: `Snes::save_state` / `Snes::load_state`, see "SNES system
+(snes-core)" above.
+
 ## Dependencies
 
-`chip8-core`, `gb-apu`, `mos6502`, `retro-state`, `sm83`, `snes-dsp1`,
-`spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
-`mos6502` and `retro-state`,
-`gb-core` on `sm83` and `gb-apu`, `snes-apu` only on `spc700`,
-`snes-core` on `wdc65816`, `snes-apu` and `snes-dsp1`. `nes-frontend`
+`chip8-core`, `mos6502`, `retro-state`, `sm83`, `spc700` and
+`wdc65816` have no dependencies; `gb-apu` and `snes-dsp1` depend only
+on `retro-state`, `nes-core` on `mos6502` and `retro-state`, `gb-core`
+on `sm83`, `gb-apu` and `retro-state`, `snes-apu` on `spc700` and
+`retro-state`, `snes-core` on `wdc65816`, `snes-apu`, `snes-dsp1` and
+`retro-state`. `nes-frontend`
 and `nes-web` use `nes-core`, `gb-core` and `snes-core`. Both desktop
 frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`

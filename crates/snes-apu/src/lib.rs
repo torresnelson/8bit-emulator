@@ -8,7 +8,9 @@
 //! crate; [`SnesApu`] wires it in through a thin adapter that implements
 //! its bus trait on top of [`Apu::read`], [`Apu::write`] and
 //! [`Apu::tick`]. `SnesApu` is the type an SNES system (or an SPC
-//! player) drives; [`spc`] parses `.spc` snapshot files.
+//! player) drives; [`spc`] parses `.spc` snapshot files. [`SnesApu`],
+//! [`Apu`] and [`Dsp`] implement `retro_state::Snapshot` for save
+//! states (the whole sound module state, without buffered output).
 //!
 //! S-SMP memory map (fullsnes "SNES APU Memory and I/O Map", Anomie's
 //! SPC700 notes):
@@ -44,6 +46,7 @@ extern crate alloc;
 pub mod dsp;
 mod resample;
 pub mod spc;
+mod state;
 mod system;
 
 #[cfg(test)]

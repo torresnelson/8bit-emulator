@@ -28,6 +28,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
 use snes_dsp1::{Dsp1, Dsp1Map, Dsp1Port};
 
 use crate::apu_port::{ApuLatches, ApuPort};
@@ -638,5 +639,117 @@ impl<A: ApuPort> SnesBus<A> {
         if let Some(pad) = self.joypads.get_mut(port) {
             pad.set_buttons(mask);
         }
+    }
+}
+
+/// Save states. Layout: WRAM, cartridge SRAM, the DSP-1 (when the board
+/// has one), the PPU, both pads, the sound side, the DMA channels, the
+/// CPU I/O registers in declaration order, then the clock (master
+/// cycle, position in the line, line, unpaid HDMA time). The cartridge
+/// ROM and the region are not stored: they come from the loaded ROM.
+impl<A: ApuPort + Snapshot> Snapshot for SnesBus<A> {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_array(&self.wram);
+        w.write_bytes(self.cart.sram());
+        w.write_bool(self.dsp1.is_some());
+        if let Some(dsp) = &self.dsp1 {
+            dsp.chip.save(w);
+        }
+        self.ppu.save(w);
+        for pad in &self.joypads {
+            pad.save(w);
+        }
+        self.apu.save(w);
+        for ch in &self.dma {
+            ch.save(w);
+        }
+
+        w.write_u8(self.mdr);
+        w.write_u32(self.wmadd);
+        w.write_u8(self.nmitimen);
+        w.write_u8(self.wrio);
+        w.write_u8(self.wrmpya);
+        w.write_u16(self.wrdiv);
+        w.write_u16(self.rddiv);
+        w.write_u16(self.rdmpy);
+        w.write_u16(self.htime);
+        w.write_u16(self.vtime);
+        w.write_u8(self.mdmaen);
+        w.write_u8(self.hdmaen);
+        w.write_u8(self.memsel);
+        w.write_bool(self.rdnmi);
+        w.write_bool(self.timeup);
+        w.write_bool(self.nmi_pending);
+        w.write_bool(self.in_vblank);
+        for &j in &self.joy_auto {
+            w.write_u16(j);
+        }
+        w.write_u64(self.auto_joy_busy_until);
+
+        w.write_u64(self.master);
+        w.write_u32(self.hm);
+        w.write_u16(self.v);
+        w.write_u32(self.stall);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        r.read_array_into(&mut self.wram[..WRAM_SIZE])?;
+        let sram = r.read_bytes()?;
+        ensure(sram.len() == self.cart.sram().len(), "SRAM size")?;
+        self.cart.load_sram(sram);
+        ensure(r.read_bool()? == self.dsp1.is_some(), "DSP-1 presence")?;
+        if let Some(dsp) = &mut self.dsp1 {
+            dsp.chip.load(r)?;
+        }
+        self.ppu.load(r)?;
+        for pad in &mut self.joypads {
+            pad.load(r)?;
+        }
+        self.apu.load(r)?;
+        for ch in &mut self.dma {
+            ch.load(r)?;
+        }
+
+        self.mdr = r.read_u8()?;
+        self.wmadd = r.read_u32()?;
+        ensure(self.wmadd < WRAM_SIZE as u32, "WRAM port address")?;
+        self.nmitimen = r.read_u8()?;
+        self.wrio = r.read_u8()?;
+        self.wrmpya = r.read_u8()?;
+        self.wrdiv = r.read_u16()?;
+        self.rddiv = r.read_u16()?;
+        self.rdmpy = r.read_u16()?;
+        self.htime = r.read_u16()?;
+        self.vtime = r.read_u16()?;
+        ensure(
+            self.htime <= 0x1FF && self.vtime <= 0x1FF,
+            "IRQ timer position",
+        )?;
+        self.mdmaen = r.read_u8()?;
+        self.hdmaen = r.read_u8()?;
+        self.memsel = r.read_u8()?;
+        self.rdnmi = r.read_bool()?;
+        self.timeup = r.read_bool()?;
+        self.nmi_pending = r.read_bool()?;
+        self.in_vblank = r.read_bool()?;
+        for j in &mut self.joy_auto {
+            *j = r.read_u16()?;
+        }
+        self.auto_joy_busy_until = r.read_u64()?;
+
+        self.master = r.read_u64()?;
+        self.hm = r.read_u32()?;
+        self.v = r.read_u16()?;
+        ensure(
+            self.hm <= MASTER_CYCLES_PER_LINE && self.v < self.lines_per_frame(),
+            "H/V position",
+        )?;
+        self.stall = r.read_u32()?;
+        // HDMA takes a few hundred cycles per line; anything near a
+        // frame is corrupt and would stall the CPU for that long.
+        ensure(
+            self.stall < MASTER_CYCLES_PER_LINE * u32::from(LINES_PAL),
+            "HDMA stall",
+        )
     }
 }

@@ -139,6 +139,16 @@ pub enum RunState {
     Stopped,
 }
 
+/// CPU state outside the registers, see [`Cpu::latches`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Latches {
+    pub run_state: RunState,
+    /// An NMI edge was seen and not yet serviced.
+    pub nmi_pending: bool,
+    /// Level of the IRQ line.
+    pub irq_line: bool,
+}
+
 /// 65C816 state.
 ///
 /// Fields are public so debuggers, tests and trace formatters can inspect
@@ -243,6 +253,24 @@ impl Cpu {
     /// Current execution state.
     pub fn run_state(&self) -> RunState {
         self.state
+    }
+
+    /// The latches that are not registers: execution state, a pending
+    /// NMI and the IRQ line level. With the public fields this is the
+    /// whole CPU state, for save states.
+    pub fn latches(&self) -> Latches {
+        Latches {
+            run_state: self.state,
+            nmi_pending: self.nmi_pending,
+            irq_line: self.irq_line,
+        }
+    }
+
+    /// Restores the latches returned by [`Cpu::latches`].
+    pub fn set_latches(&mut self, latches: Latches) {
+        self.state = latches.run_state;
+        self.nmi_pending = latches.nmi_pending;
+        self.irq_line = latches.irq_line;
     }
 
     /// Latches an NMI (edge triggered: call it on the falling edge of

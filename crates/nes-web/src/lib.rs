@@ -34,12 +34,18 @@
 //!    runs, `nes_battery_dirty()` turns 1 when the game wrote to it, then
 //!    read `nes_battery_len()` bytes at `nes_battery_ptr()`, store them
 //!    and call `nes_battery_clear_dirty()`.
+//! 6. DMG-only Game Boy cartridges: copy a [`DMG_MODES`] id (UTF-8)
+//!    into `nes_state_buffer(len)` and call `nes_set_dmg_mode()` (0 =
+//!    stored, 3 = stored and the running DMG-only game restarted with
+//!    it, 1 = unknown id). Later Game Boy loads use it.
 //!
 //! Pointers stay valid until the next call that mutates the instance.
 
 use std::cell::RefCell;
 
-use gb_core::GameBoy;
+use std::cell::Cell;
+
+use gb_core::{CgbSupport, GameBoy, Model};
 use gba_core::Gba;
 use nes_core::{Error, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 use snes_core::Snes;
@@ -137,14 +143,75 @@ pub trait Machine {
     }
     /// Marks the battery save as stored.
     fn clear_battery_dirty(&mut self) {}
+    /// Switches a DMG-only Game Boy cartridge to the hardware and boot
+    /// buttons of a [`dmg_mode`], restarting it (the cartridge RAM is
+    /// kept) when they differ from the running ones. Returns whether it
+    /// restarted; other machines and cartridges ignore it.
+    fn set_dmg_mode(&mut self, _model: Model, _buttons: u8) -> bool {
+        false
+    }
+}
+
+/// Settings ids for DMG-only Game Boy cartridges, the same as the
+/// desktop `nes` binary's: `dmg` runs them on a DMG (green shades, the
+/// default); `cgb` on a CGB, coloured with the palette its boot ROM
+/// picks from the title checksum; `cgb-<direction>[-a|-b]` on a CGB
+/// with that boot ROM button combination held, which picks one of its
+/// 12 override palettes. CGB-aware cartridges run on a CGB whatever the
+/// setting.
+pub const DMG_MODES: [&str; 14] = [
+    "dmg",
+    "cgb",
+    "cgb-up",
+    "cgb-up-a",
+    "cgb-up-b",
+    "cgb-left",
+    "cgb-left-a",
+    "cgb-left-b",
+    "cgb-down",
+    "cgb-down-a",
+    "cgb-down-b",
+    "cgb-right",
+    "cgb-right-a",
+    "cgb-right-b",
+];
+
+/// The model and boot buttons (`gb_core::buttons` mask) of a
+/// [`DMG_MODES`] id, `None` for an unknown one.
+pub fn dmg_mode(id: &str) -> Option<(Model, u8)> {
+    use gb_core::buttons::{A, B, DOWN, LEFT, RIGHT, UP};
+    match id {
+        "dmg" => return Some((Model::Dmg, 0)),
+        "cgb" => return Some((Model::Cgb, 0)),
+        _ => {}
+    }
+    let combo = id.strip_prefix("cgb-")?;
+    let (direction, extra) = match combo.split_once('-') {
+        Some((direction, "a")) => (direction, A),
+        Some((direction, "b")) => (direction, B),
+        Some(_) => return None,
+        None => (combo, 0),
+    };
+    let direction = match direction {
+        "up" => UP,
+        "left" => LEFT,
+        "down" => DOWN,
+        "right" => RIGHT,
+        _ => return None,
+    };
+    Some((Model::Cgb, direction | extra))
 }
 
 /// Builds the machine for a `SYSTEM_*` id from ROM bytes.
 pub fn load_machine(system: u32, rom: &[u8]) -> Result<Box<dyn Machine>, String> {
     match system {
         SYSTEM_NES => Ok(Box::new(WebNes::load(rom).map_err(|e| e.to_string())?)),
-        // The header picks DMG or CGB, whatever the extension says.
-        SYSTEM_GB | SYSTEM_GBC => Ok(Box::new(WebGb::load(rom)?)),
+        // The header and the DMG mode pick the model, whatever the
+        // extension says.
+        SYSTEM_GB | SYSTEM_GBC => {
+            let (model, buttons) = DMG_MODE.get();
+            Ok(Box::new(WebGb::load_with(rom, model, buttons)?))
+        }
         SYSTEM_SNES => Ok(Box::new(WebSnes::load(rom)?)),
         SYSTEM_GBA => Ok(Box::new(WebGba::load(rom)?)),
         _ => Err(format!("unknown system id {system}")),
@@ -302,7 +369,8 @@ pub fn gb_buttons(mask: u32) -> u8 {
     .fold(0, |out, &(_, gb)| out | gb)
 }
 
-/// A Game Boy (DMG or CGB, from the cartridge header) plus the page's
+/// A Game Boy (DMG or CGB: CGB-aware cartridges always run on a CGB,
+/// DMG-only ones on the model of the [`dmg_mode`]) plus the page's
 /// per-frame buffers. One joypad; DMG shades stay the core's green.
 pub struct WebGb {
     gb: GameBoy,
@@ -311,10 +379,23 @@ pub struct WebGb {
 }
 
 impl WebGb {
-    /// Parses a `.gb`/`.gbc` image and powers on (no boot ROM), with
-    /// sound off until [`Machine::set_sample_rate`].
+    /// Parses a `.gb`/`.gbc` image and powers on (no boot ROM) as the
+    /// header says (DMG for DMG-only cartridges), with sound off until
+    /// [`Machine::set_sample_rate`].
     pub fn load(rom: &[u8]) -> Result<Self, String> {
-        let mut gb = GameBoy::new(rom).map_err(|e| e.to_string())?;
+        Self::load_with(rom, Model::Dmg, 0)
+    }
+
+    /// Like [`WebGb::load`], with DMG-only cartridges on `model` with
+    /// `buttons` held at boot (a [`dmg_mode`]); a CGB `model` colours
+    /// them with the boot ROM's compatibility palettes.
+    pub fn load_with(rom: &[u8], model: Model, buttons: u8) -> Result<Self, String> {
+        let gb = if model.is_cgb() {
+            GameBoy::with_model_and_boot_buttons(rom, model, buttons)
+        } else {
+            GameBoy::new(rom)
+        };
+        let mut gb = gb.map_err(|e| e.to_string())?;
         gb.set_audio_sample_rate(0.0);
         Ok(WebGb {
             gb,
@@ -322,6 +403,16 @@ impl WebGb {
             audio: Vec::new(),
         })
     }
+
+    /// Hardware the game runs on.
+    pub fn model(&self) -> Model {
+        self.gb.model()
+    }
+}
+
+/// The player-facing name of a Game Boy model in save state messages.
+fn model_name(model: Model) -> &'static str {
+    if model.is_cgb() { "Color" } else { "DMG" }
 }
 
 impl Machine for WebGb {
@@ -373,8 +464,42 @@ impl Machine for WebGb {
         self.gb.save_state()
     }
 
+    /// A state saved on the other model (a DMG-only game as a DMG and in
+    /// colour) is refused: the core would switch the hardware with it.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
-        self.gb.load_state(data).map_err(|e| e.to_string())
+        let mut next = self.gb.clone();
+        next.load_state(data).map_err(|e| e.to_string())?;
+        let (saved, running) = (next.model(), self.gb.model());
+        if saved.is_cgb() != running.is_cgb() {
+            return Err(format!(
+                "this state was saved in {} mode; set GB (DMG) games to {} to load it",
+                model_name(saved),
+                model_name(saved),
+            ));
+        }
+        self.gb = next;
+        self.audio.clear();
+        Ok(())
+    }
+
+    fn set_dmg_mode(&mut self, model: Model, buttons: u8) -> bool {
+        let cartridge = &self.gb.bus.cartridge;
+        let model = if model.is_cgb() { model } else { Model::Dmg };
+        if cartridge.header().cgb != CgbSupport::DmgOnly
+            || (self.gb.model(), self.gb.bus.boot_buttons()) == (model, buttons)
+        {
+            return false;
+        }
+        let Ok(mut next) = WebGb::load_with(cartridge.rom(), model, buttons) else {
+            return false;
+        };
+        let ram = cartridge.ram();
+        if next.gb.bus.cartridge.ram().len() == ram.len() {
+            next.gb.bus.cartridge.ram_mut().copy_from_slice(ram);
+        }
+        next.gb.set_audio_sample_rate(self.gb.bus.apu.sample_rate());
+        *self = next;
+        true
     }
 }
 
@@ -601,6 +726,9 @@ thread_local! {
     /// Save state exchange buffer: the last `nes_save_state` snapshot, or
     /// the blob the page uploads for `nes_load_state`.
     static STATE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// Model and boot buttons for DMG-only Game Boy cartridges
+    /// ([`dmg_mode`]), set by `nes_set_dmg_mode`.
+    static DMG_MODE: Cell<(Model, u8)> = const { Cell::new((Model::Dmg, 0)) };
 }
 
 fn set_message(msg: String) -> i32 {
@@ -818,6 +946,27 @@ pub extern "C" fn nes_battery_clear_dirty() {
     with_machine((), |m| m.clear_battery_dirty());
 }
 
+/// Sets how DMG-only Game Boy cartridges run from the [`DMG_MODES`] id
+/// (UTF-8) in the state buffer (see `nes_state_buffer`). Later Game Boy
+/// loads use it; a running DMG-only game restarts with it at once,
+/// keeping its cartridge RAM. Returns 0, 3 when the running game
+/// restarted, or 1 with the reason in `nes_message_*` (an unknown id;
+/// the setting is kept).
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_set_dmg_mode() -> i32 {
+    let mode = STATE.with_borrow(|id| std::str::from_utf8(id).ok().and_then(dmg_mode));
+    let Some((model, buttons)) = mode else {
+        let id = STATE.with_borrow(|id| String::from_utf8_lossy(id).into_owned());
+        return set_message(format!("unknown Game Boy mode {id:?}"));
+    };
+    DMG_MODE.set((model, buttons));
+    if with_machine(false, |m| m.set_dmg_mode(model, buttons)) {
+        3
+    } else {
+        0
+    }
+}
+
 /// Address of the last error message (UTF-8).
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_message_ptr() -> *const u8 {
@@ -1001,6 +1150,132 @@ mod tests {
                 m.audio().len()
             );
         }
+    }
+
+    #[test]
+    fn dmg_modes_map_to_model_and_boot_buttons() {
+        use gb_core::buttons::{A, B, DOWN, LEFT, RIGHT, UP};
+        assert_eq!(dmg_mode("dmg"), Some((Model::Dmg, 0)));
+        assert_eq!(dmg_mode("cgb"), Some((Model::Cgb, 0)));
+        let combos = [
+            ("cgb-up", UP),
+            ("cgb-up-a", UP | A),
+            ("cgb-up-b", UP | B),
+            ("cgb-left", LEFT),
+            ("cgb-left-a", LEFT | A),
+            ("cgb-left-b", LEFT | B),
+            ("cgb-down", DOWN),
+            ("cgb-down-a", DOWN | A),
+            ("cgb-down-b", DOWN | B),
+            ("cgb-right", RIGHT),
+            ("cgb-right-a", RIGHT | A),
+            ("cgb-right-b", RIGHT | B),
+        ];
+        for (id, buttons) in combos {
+            assert_eq!(dmg_mode(id), Some((Model::Cgb, buttons)), "{id}");
+        }
+        assert!(DMG_MODES.iter().all(|id| dmg_mode(id).is_some()));
+        assert_eq!(DMG_MODES.len(), 2 + combos.len());
+        for bad in [
+            "",
+            "CGB",
+            "cgb-",
+            "cgb-up-ab",
+            "cgb-up-c",
+            "cgb-a",
+            "dmg-up",
+        ] {
+            assert_eq!(dmg_mode(bad), None, "{bad}");
+        }
+    }
+
+    /// [`idle_gb_rom`] flagged CGB-aware (header `$0143`).
+    fn idle_cgb_rom() -> Vec<u8> {
+        let mut rom = idle_gb_rom();
+        rom[0x143] = 0x80;
+        rom[0x14D] = rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        rom
+    }
+
+    #[test]
+    fn dmg_mode_picks_the_model_of_dmg_only_carts() {
+        let rom = idle_gb_rom();
+        let mut dmg = WebGb::load_with(&rom, Model::Dmg, 0).unwrap();
+        let mut color = WebGb::load_with(&rom, Model::Cgb, gb_core::buttons::LEFT).unwrap();
+        assert_eq!((dmg.model(), color.model()), (Model::Dmg, Model::Cgb));
+        dmg.run_frame().unwrap();
+        color.run_frame().unwrap();
+        assert_ne!(dmg.rgba(), color.rgba(), "compatibility palette");
+        // CGB-aware cartridges run on a CGB whatever the setting.
+        for model in [Model::Dmg, Model::Cgb] {
+            let gb = WebGb::load_with(&idle_cgb_rom(), model, 0).unwrap();
+            assert_eq!(gb.model(), Model::Cgb);
+        }
+    }
+
+    #[test]
+    fn dmg_mode_change_restarts_only_dmg_only_carts() {
+        let mut gb = WebGb::load_with(&idle_gb_rom(), Model::Dmg, 0).unwrap();
+        gb.set_sample_rate(48_000.0);
+        assert!(!gb.set_dmg_mode(Model::Dmg, 0), "unchanged");
+        assert!(gb.set_dmg_mode(Model::Cgb, gb_core::buttons::UP));
+        assert_eq!(gb.model(), Model::Cgb);
+        gb.run_frame().unwrap();
+        assert!(!gb.audio().is_empty(), "the sample rate is kept");
+        assert!(!gb.set_dmg_mode(Model::Cgb, gb_core::buttons::UP));
+        assert!(gb.set_dmg_mode(Model::Dmg, 0));
+        assert_eq!(gb.model(), Model::Dmg);
+        let mut cgb = WebGb::load_with(&idle_cgb_rom(), Model::Dmg, 0).unwrap();
+        assert!(!cgb.set_dmg_mode(Model::Cgb, gb_core::buttons::UP));
+        let mut nes = load_machine(SYSTEM_NES, &red_screen_rom()).unwrap();
+        assert!(!nes.set_dmg_mode(Model::Cgb, 0));
+    }
+
+    #[test]
+    fn gb_states_of_the_other_model_are_refused() {
+        let rom = idle_gb_rom();
+        let mut dmg = WebGb::load_with(&rom, Model::Dmg, 0).unwrap();
+        let mut color = WebGb::load_with(&rom, Model::Cgb, 0).unwrap();
+        dmg.run_frame().unwrap();
+        color.run_frame().unwrap();
+        let (dmg_state, color_state) = (dmg.save_state(), color.save_state());
+        let err = dmg.load_state(&color_state).unwrap_err();
+        assert!(err.contains("saved in Color mode"), "{err}");
+        let err = color.load_state(&dmg_state).unwrap_err();
+        assert!(err.contains("saved in DMG mode"), "{err}");
+        assert_eq!((dmg.model(), color.model()), (Model::Dmg, Model::Cgb));
+        assert_eq!(dmg.save_state(), dmg_state, "the game is kept");
+        // Another combination on the same model loads.
+        let mut up = WebGb::load_with(&rom, Model::Cgb, gb_core::buttons::UP).unwrap();
+        up.load_state(&color_state).unwrap();
+        dmg.load_state(&dmg_state).unwrap();
+        dmg.run_frame().unwrap();
+    }
+
+    #[test]
+    fn c_abi_dmg_mode() {
+        fn set(id: &str) -> i32 {
+            let buf = nes_state_buffer(id.len());
+            // SAFETY: `buf` points to `id.len()` writable bytes.
+            unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), buf, id.len()) };
+            nes_set_dmg_mode()
+        }
+        assert_eq!(set("cgb-down-b"), 0, "no game: stored");
+        let rom = idle_gb_rom();
+        let buf = nes_rom_buffer(rom.len());
+        // SAFETY: `buf` points to `rom.len()` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(rom.as_ptr(), buf, rom.len()) };
+        assert_eq!(nes_load_system(SYSTEM_GB), 0);
+        let state = || MACHINE.with_borrow(|m| m.as_ref().unwrap().save_state());
+        let colored = state();
+        assert_eq!(set("cgb-down-b"), 0, "already in that mode");
+        assert_eq!(set("dmg"), 3, "restarted as a DMG");
+        assert_ne!(state(), colored);
+        assert_eq!(set("nope"), 1);
+        assert!(message().contains("unknown Game Boy mode"));
+        assert_eq!(nes_run_frame(), 0);
     }
 
     #[test]

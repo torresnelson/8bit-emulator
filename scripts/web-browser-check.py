@@ -30,7 +30,9 @@ highlighted); on the first viewport DELETE (two taps) empties slot 5,
 ArrowDown wraps 9 -> 1, EXPORT downloads a .state file that
 IMPORT loads back, and a junk file shows the load error; with
 STATE_OTHER_ROM fetched, that game saves and loads its own state (a second
-record) and refuses the exported NES state. Then repeats the
+record) and refuses the exported NES state. With DMG_MODE_ROM fetched,
+check_dmg_mode sets GB (DMG) GAMES (persisted), runs the game in colour
+and refuses its colour state after switching to DMG. Then repeats the
 desktop run in dark mode, once with a
 dark color scheme preference and once with Chrome's auto dark theme forced
 on (DARK_MODES), and checks that the shell is still painted in the light
@@ -124,6 +126,7 @@ STATE_CONTROLS: dict[str, str] = {
     'BACK': '#state-close',
     'slot 1': '.state-slot:nth-child(1)',
     'slot 9': '.state-slot:nth-child(9)',
+    'GB (DMG) GAMES': '#dmg-mode',
 }
 # Number of save slots per game in the STATE menu.
 STATE_SLOTS = 9
@@ -187,6 +190,18 @@ ROM_RUNS: dict[str, RomRun] = {
     'gba-hello-desktop': RomRun('testdata/gba-tests/ppu/hello.gba', 'desktop', 240, 160,
                                 ('L', 'R')),
 }
+# A DMG-only Game Boy ROM for the GB (DMG) GAMES setting check
+# (check_dmg_mode), and the setting's localStorage key in main.js.
+DMG_MODE_ROM = 'testdata/acid2/dmg-acid2.gb'
+DMG_MODE_KEY = 'retrobox.dmgMode'
+# Distinct colours on the canvas: the DMG run shows at most 4 shades.
+CANVAS_COLORS_JS = '''() => {
+  const c = document.getElementById('screen');
+  const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  const seen = new Set();
+  for (let i = 0; i < px.length; i += 4) seen.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
+  return seen.size;
+}'''
 # A GBA test that writes its 32 KiB SRAM, for the battery save check.
 BATTERY_ROM = 'testdata/gba-tests/save/sram.gba'
 # The page's battery save database (one record per game).
@@ -724,6 +739,57 @@ def check_battery(page: Page, url: str, rom: Path) -> list[str]:
     return problems
 
 
+def canvas_colors(page: Page) -> int:
+    return int(page.evaluate(CANVAS_COLORS_JS))
+
+
+def check_dmg_mode(page: Page, url: str, rom: Path, out: Path) -> list[str]:
+    '''GB (DMG) GAMES: chosen before a load it colours a DMG-only game
+    (screenshot gb-dmg-mode-color.png) and persists across a reload
+    (gb-dmg-mode-setting.png, the open menu); switching it restarts the
+    running game as a DMG, which then refuses the colour save state.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    page.goto(url)
+    page.click('#state-open')
+    page.wait_for_selector('#state-menu', state='visible', timeout=5_000)
+    page.select_option('#dmg-mode', 'cgb-left')
+    page.reload()
+    page.click('#state-open')
+    page.wait_for_selector('#state-menu', state='visible', timeout=5_000)
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(out / 'gb-dmg-mode-setting.png'))
+    kept = page.locator('#dmg-mode').input_value()
+    if kept != 'cgb-left':
+        problems.append(f'setting after a reload is {kept!r}, want cgb-left')
+    stored = page.evaluate(f'localStorage.getItem({DMG_MODE_KEY!r})')
+    print(f'  stored setting {stored!r}')
+    page.click('#state-close')
+    page.set_input_files('#rom-input', str(rom))
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    page.wait_for_timeout(3000)
+    page.screenshot(path=str(out / 'gb-dmg-mode-color.png'))
+    color = canvas_colors(page)
+    print(f'  colour run: {color} colours')
+    if color <= 4:
+        problems.append(f'colour run shows {color} colours, want more than the 4 DMG shades')
+    # Save in colour, switch to DMG (restarts), then the state is refused.
+    page.keyboard.press('F2')
+    problems += wait_toast(page, 'SLOT 1 SAVED')
+    page.click('#state-open')
+    page.select_option('#dmg-mode', 'dmg')
+    problems += wait_toast(page, 'RESTARTED AS DMG')
+    page.click('#state-close')
+    page.wait_for_timeout(1500)
+    dmg = canvas_colors(page)
+    print(f'  DMG run: {dmg} colours')
+    if dmg > 4:
+        problems.append(f'DMG run shows {dmg} colours, want the 4 DMG shades at most')
+    page.keyboard.press('F4')
+    problems += wait_toast(page, 'LOAD FAILED: THIS STATE WAS SAVED IN COLOR MODE')
+    return problems
+
+
 def check_unsupported(page: Page, url: str) -> list[str]:
     '''Broken ROM files show the core's load error.'''
     problems: list[str] = []
@@ -826,6 +892,16 @@ def main(argv: list[str]) -> int:
                     page.close()
                 else:
                     print(f'battery save: skipped, {BATTERY_ROM} not fetched')
+                dmg_rom = root / DMG_MODE_ROM
+                if dmg_rom.is_file():
+                    page = browser.new_page(viewport={'width': 1280, 'height': 720})
+                    print(f'GB (DMG) GAMES setting: {DMG_MODE_ROM}, screenshots '
+                          f'{out}/gb-dmg-mode-*.png')
+                    problems += [f'GB (DMG) GAMES: {m}'
+                                 for m in check_dmg_mode(page, url, dmg_rom, out)]
+                    page.close()
+                else:
+                    print(f'GB (DMG) GAMES setting: skipped, {DMG_MODE_ROM} not fetched')
                 page = browser.new_page()
                 print('load errors:')
                 problems += [f'load error: {m}' for m in check_unsupported(page, url)]

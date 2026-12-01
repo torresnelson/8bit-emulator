@@ -510,6 +510,33 @@ body {
   color: #b5b9c8;
 }
 
+/* A setting row under the slots: its name, then a select in the
+   actions' pill style. Usable without a game, unlike the actions. */
+.state-setting {
+  flex: 0 0 auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8em;
+  font-size: 0.9em;
+  color: #b5b9c8;
+  white-space: nowrap;
+}
+
+.state-setting select {
+  min-width: 0;
+  flex: 1 1 auto;
+  max-width: 60%;
+  padding: 0.2em 0.4em;
+  border: 2px solid var(--pill-dark);
+  border-radius: calc(var(--canvas-h) * 0.015);
+  background: var(--pill);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
 /* One-line status (state saved, load failed) at the bottom of the
    picture for TOAST_MS (main.js). */
 .toast {

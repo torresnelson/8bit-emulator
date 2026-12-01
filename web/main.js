@@ -21,7 +21,7 @@ const KEYS = {
 };
 
 // File extension -> nes_web SYSTEM_* id. Anything else is tried as NES.
-const SYSTEMS = { nes: 0, gb: 1, gbc: 2, sfc: 3, smc: 3 };
+const SYSTEMS = { nes: 0, gb: 1, gbc: 2, sfc: 3, smc: 3, gba: 4 };
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
@@ -114,6 +114,8 @@ async function startAudio() {
 async function loadRom(file) {
   if (!file) return;
   closeStateMenu();
+  // Keep what the outgoing game saved before replacing it.
+  flushBattery();
   // Sound joins in whenever the audio graph is ready; the game does not
   // wait for it (it may never start, e.g. without an output device).
   startAudio().then(() => {
@@ -139,6 +141,9 @@ async function loadRom(file) {
   wasm.nes_set_sample_rate(audio ? audio.ctx.sampleRate : 0);
   const base = file.name.replace(/\.[^.]+$/, '');
   game = { key, name: file.name, base };
+  consoleBox.classList.toggle('has-battery', wasm.nes_battery_len() > 0);
+  // The game reads its battery save when it boots: restore it first.
+  await restoreBattery(key);
   slot = 1;
   document.title = `${base} - retrobox`;
   screenBox.classList.add('running');
@@ -303,7 +308,9 @@ addEventListener('drop', (e) => {
   e.preventDefault();
   document.body.classList.remove('dragging');
   const file = e.dataTransfer.files[0];
-  if (file?.name.toLowerCase().endsWith('.state')) importState(file);
+  const name = file?.name.toLowerCase() ?? '';
+  if (name.endsWith('.state')) importState(file);
+  else if (name.endsWith('.sav')) importBattery(file);
   else loadRom(file);
 });
 
@@ -393,6 +400,7 @@ let deleteArmed = 0;
 let slotSaved = Array(SLOT_COUNT).fill(null);
 
 // A state is 76 KB (NES) to 1.3 MB (SNES): IndexedDB, not localStorage.
+// Battery saves (SAVE_DB) use the same ROM key.
 // Key of a ROM: SHA-256 of its bytes, or FNV-1a and the length on
 // plain-http pages (a LAN address), where crypto.subtle is missing.
 async function romKey(data) {
@@ -423,23 +431,33 @@ function errorText(e) {
   return String(e?.message ?? e).toUpperCase();
 }
 
-// Runs `action(store)` in one transaction and resolves, once it commits,
-// with the result of the request `action` returned, or the results of
-// an array of requests (one bulk read instead of a transaction each).
-async function withStates(mode, action) {
-  stateDb ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(STATE_DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STATE_STORE);
+// Opens database `name` with its one object store `store`.
+function openDb(name, store) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(name, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(store);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
-  const tx = (await stateDb).transaction(STATE_STORE, mode);
-  const req = action(tx.objectStore(STATE_STORE));
+}
+
+// Runs `action(store)` in one transaction of `db` (a promise of an open
+// database) and resolves, once it commits, with the result of the
+// request `action` returned, or the results of an array of requests (one
+// bulk read instead of a transaction each).
+async function withStore(db, store, mode, action) {
+  const tx = (await db).transaction(store, mode);
+  const req = action(tx.objectStore(store));
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve(Array.isArray(req) ? req.map((r) => r.result) : req.result);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
+}
+
+function withStates(mode, action) {
+  stateDb ??= openDb(STATE_DB, STATE_STORE);
+  return withStore(stateDb, STATE_STORE, mode, action);
 }
 
 // The core's snapshot of the running game, copied out of wasm memory.
@@ -547,8 +565,105 @@ function exportState() {
 async function importState(file) {
   closeStateMenu();
   if (!file) return;
+  if (file.name.toLowerCase().endsWith('.sav')) return importBattery(file);
   if (!running) return toast('LOAD A ROM FIRST');
   restore(new Uint8Array(await file.arrayBuffer()), 'STATE LOADED');
+}
+
+// Battery saves: the cartridge's save memory (GBA SRAM, Flash or
+// EEPROM), the `.sav` file of other emulators. One record per game in
+// IndexedDB (database SAVE_DB, keyed like the states by the ROM hash),
+// restored before the game's first frame. While it runs, flushBattery
+// stores it at most every SAVE_FLUSH_MS after the game wrote to it, and
+// when the page is hidden or another ROM is loaded. EXPORT .SAV
+// downloads it; IMPORT (or a drop) of a `.sav` file replaces it and
+// restarts the game so it reads the new save.
+const SAVE_DB = 'retrobox-saves';
+const SAVE_STORE = 'saves';
+const SAVE_FLUSH_MS = 1000;
+let saveDb = null;
+
+function withSaves(mode, action) {
+  saveDb ??= openDb(SAVE_DB, SAVE_STORE);
+  return withStore(saveDb, SAVE_STORE, mode, action);
+}
+
+// The battery save of the running game, copied out of wasm memory.
+function batteryBytes() {
+  const len = wasm.nes_battery_len();
+  return new Uint8Array(wasm.memory.buffer, wasm.nes_battery_ptr(), len).slice();
+}
+
+// Uploads `data` as the running game's battery save; returns the core's
+// error message, or null.
+function uploadBattery(data) {
+  const ptr = wasm.nes_state_buffer(data.length);
+  new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
+  return wasm.nes_load_battery() === 0 ? null : wasmMessage();
+}
+
+// Restores the stored battery save of game `key` into the loaded game.
+async function restoreBattery(key) {
+  if (wasm.nes_battery_len() === 0) return;
+  let entry;
+  try {
+    entry = await withSaves('readonly', (s) => s.get(key));
+  } catch (e) {
+    console.warn('battery save not restored:', e);
+    return;
+  }
+  if (!entry) return;
+  const error = uploadBattery(entry.data);
+  if (error) toast(`SAVE FILE REJECTED: ${error.toUpperCase()}`);
+}
+
+// Stores the battery save if the game changed it. The bytes are copied
+// at once, so a game switch while IndexedDB answers cannot mix games.
+async function flushBattery() {
+  if (!running || !wasm.nes_battery_dirty()) return;
+  const { key, name } = game;
+  const data = batteryBytes();
+  wasm.nes_battery_clear_dirty();
+  try {
+    await withSaves('readwrite', (s) => s.put({ name, saved: Date.now(), data }, key));
+  } catch (e) {
+    toast(`GAME SAVE FAILED: ${errorText(e)}`);
+  }
+}
+setInterval(flushBattery, SAVE_FLUSH_MS);
+addEventListener('pagehide', flushBattery);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushBattery();
+});
+
+function exportBattery() {
+  closeStateMenu();
+  if (!running) return toast('LOAD A ROM FIRST');
+  if (wasm.nes_battery_len() === 0) return toast('THIS GAME HAS NO SAVE FILE');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([batteryBytes()], { type: 'application/octet-stream' }));
+  link.download = `${game.base}.sav`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+  toast('SAVE FILE EXPORTED');
+}
+
+async function importBattery(file) {
+  closeStateMenu();
+  if (!file) return;
+  if (!running) return toast('LOAD A ROM FIRST');
+  if (wasm.nes_battery_len() === 0) return toast('THIS GAME HAS NO SAVE FILE');
+  const error = uploadBattery(new Uint8Array(await file.arrayBuffer()));
+  if (error) return toast(`SAVE FILE REJECTED: ${error.toUpperCase()}`);
+  wasm.nes_reset();
+  audio?.node.port.postMessage('flush');
+  const { key, name } = game;
+  try {
+    await withSaves('readwrite', (s) => s.put({ name, saved: Date.now(), data: batteryBytes() }, key));
+  } catch (e) {
+    return toast(`GAME SAVE FAILED: ${errorText(e)}`);
+  }
+  toast('SAVE FILE LOADED');
 }
 
 // Save time on a slot row, local time: `2026-12-01 14:05`.
@@ -668,6 +783,7 @@ $('state-save').addEventListener('click', saveState);
 $('state-load').addEventListener('click', loadState);
 stateDelete.addEventListener('click', deleteState);
 $('state-export').addEventListener('click', exportState);
+$('save-export').addEventListener('click', exportBattery);
 $('state-close').addEventListener('click', closeStateMenu);
 $('state-input').addEventListener('change', (e) => {
   importState(e.target.files[0]);

@@ -27,10 +27,11 @@ out=$(realpath -m "${2:-$root/target/web-check}")
 echo '== wasm smoke (node)'
 "$root/scripts/dev" node "$root/scripts/web-smoke.mjs" \
   "$root/target/web/nes.wasm" "$rom" 300
-# Game Boy and SNES test ROMs from the shared testdata, when fetched
-# (scripts/fetch-gb-testdata.sh acid2, scripts/fetch-snes-testdata.sh);
-# the browser check uses them too. The SNES runs report its wasm ms per
-# frame, which must stay well under 16.6 ms.
+# Game Boy, SNES and GBA test ROMs from the shared testdata, when fetched
+# (scripts/fetch-gb-testdata.sh acid2, scripts/fetch-snes-testdata.sh,
+# scripts/fetch-gba-testdata.sh); the browser check uses them too. The
+# SNES and GBA runs report their wasm ms per frame, which must stay well
+# under 16.6 ms; the GBA save test also checks the battery save.
 for extra in \
   "$root"/testdata/acid2/dmg-acid2.gb \
   "$root"/testdata/acid2/cgb-acid2.gbc \
@@ -38,7 +39,9 @@ for extra in \
   "$root"/testdata/snes-peterlemon/PPU/Mode7/Perspective/Perspective.sfc \
   "$root"/testdata/snes-peterlemon/SPC700/Twinkle/Twinkle.sfc \
   "$root"/testdata/snes-peterlemon/PPU/HDMA/HiColor64PerTileRowPseudoHiRes/HiColor64PerTileRowPseudoHiRes.sfc \
-  "$root"/testdata/snes-peterlemon/PPU/Interlace/InterlaceMoogle/InterlaceMoogle.sfc; do
+  "$root"/testdata/snes-peterlemon/PPU/Interlace/InterlaceMoogle/InterlaceMoogle.sfc \
+  "$root"/testdata/gba-tests/ppu/hello.gba \
+  "$root"/testdata/gba-tests/save/sram.gba; do
   if [ -f "$extra" ]; then
     echo "-- $(basename "$extra")"
     "$root/scripts/dev" node "$root/scripts/web-smoke.mjs" \

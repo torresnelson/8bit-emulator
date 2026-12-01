@@ -10,9 +10,9 @@ well-tested core:
 | NES | `mos6502`, `nes-core` | CPU, PPU, APU, mappers 0/1/2/3/4/7/9/227; nestest, Klaus Dormann, SingleStepTests and blargg suites |
 | Game Boy, Game Boy Color | `sm83`, `gb-core`, `gb-apu` | CPU, PPU with exact DMG line timing, APU, MBCs; blargg, Mooneye and acid2 suites |
 | SNES | `wdc65816`, `spc700`, `snes-apu`, `snes-core`, `snes-dsp1` | CPU, PPU (hi-res and interlace), sound module, DMA/HDMA, DSP-1; SingleStepTests and krom suites |
-| Game Boy Advance | `arm7tdmi`, `gba-ppu`, `gba-apu`, `gba-save`, `gba-core` | core only (no frontend yet): CPU, PPU, sound, DMA, timers, save chips, BIOS HLE, save states; SingleStepTests and jsmolka suites |
+| Game Boy Advance | `arm7tdmi`, `gba-ppu`, `gba-apu`, `gba-save`, `gba-core` | CPU, PPU, sound, DMA, timers, save chips, BIOS HLE, save states; SingleStepTests and jsmolka suites |
 
-All three consoles run in the `nes` desktop binary and in the browser page
+All four consoles run in the `nes` desktop binary and in the browser page
 (<https://torresnelson.github.io/retrobox/>); the ROM file extension picks
 the machine. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
@@ -295,7 +295,7 @@ dummy reads are not performed; interrupt polling has no one-instruction
 delay after `CLI`/`SEI`/`PLP`. The PPU position column of the log is checked
 too (3 PPU dots per CPU cycle); see the next section for the PPU itself.
 
-## Playing games (NES, Game Boy, SNES)
+## Playing games (NES, Game Boy, SNES, Game Boy Advance)
 
 `nes-core` emulates the 2C02 PPU, OAM DMA and two standard controllers, and
 `nes-frontend` (binary `nes`) shows the picture in a window:
@@ -309,10 +309,16 @@ cargo run --release -p nes-frontend -- roms/some-game.nes
 The ROM file extension picks the machine: `.gb` and `.gbc` run the Game
 Boy (`gb-core`; DMG or CGB from the cartridge header, one player), `.sfc`
 and `.smc` the SNES (`snes-core`; two pads with X, Y, L and R; boards
-with a coprocessor are rejected with the core's message), anything else
+with a coprocessor are rejected with the core's message), `.gba` the
+Game Boy Advance (`gba-core`; one player with L and R, BIOS calls
+emulated unless `--bios <path>` names a 16 KiB BIOS image), anything else
 the NES (`System` in `crates/nes-frontend/src/system.rs`). The window
 follows the picture size (NES 256x240 at 3x, Game Boy 160x144 at 5x,
-SNES 256x224 at 3x). The window is sized once from the machine's
+SNES 256x224 at 3x, Game Boy Advance 240x160 at 4x, 59.7275 Hz). A GBA
+cartridge's battery save is read from `<rom name>.sav` next to the ROM
+at start (the raw chip contents, as other emulators write them) and
+written back atomically at most once a second while the game changes
+it, and on exit. The window is sized once from the machine's
 display size and every frame is scaled into it, so SNES overscan (239
 lines), hi-res (512 wide) and interlaced (448 or 478 lines) frames keep
 the base aspect and a mode switch mid-game does not resize the window;
@@ -345,7 +351,8 @@ prints one warning and runs silently.
 bindings generator), and `web/` is a landscape handheld-style page around
 it: `LOAD ROM` on top opens a ROM from the device (or drop one on
 the page; `.gb` and `.gbc` run the Game Boy, `.sfc` and `.smc` the
-SNES, which also shows X/Y and L/R buttons), the d-pad is on the left, B and A on the right, Select and Start
+SNES, which also shows X/Y and L/R buttons, `.gba` the Game Boy
+Advance with L/R and a 3:2 screen), the d-pad is on the left, B and A on the right, Select and Start
 at the bottom, around a screen as tall as the viewport allows (portrait
 puts the controls below it). `FULLSCREEN` hides the browser bars where
 the browser supports it. It takes touch, the keyboard (player 1 keys below) and
@@ -365,6 +372,12 @@ on the page works too). `F2` saves and `F4` loads the selected slot
 without the menu, as on the desktop. A state of another game
 is refused with `LOAD FAILED: ...` and the game keeps running. Clearing
 the site data deletes the saved states; export the ones to keep.
+
+GBA battery saves (the game's own save) are kept in IndexedDB too, one
+per ROM, restored before the game starts and stored about a second
+after the game writes them (and when the page is hidden). `EXPORT .SAV`
+in the STATE menu downloads `<rom name>.sav`; `IMPORT` (or a drop) of a
+`.sav` file replaces it and restarts the game.
 
 ```sh
 scripts/dev bash scripts/build-web.sh          # -> target/web

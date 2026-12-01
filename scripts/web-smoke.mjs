@@ -5,11 +5,12 @@
 //   node scripts/web-smoke.mjs target/web/nes.wasm <rom> [frames]
 //
 // The machine comes from the extension as in web/main.js (.gb/.gbc Game
-// Boy, .sfc/.smc SNES, anything else NES).
+// Boy, .sfc/.smc SNES, .gba Game Boy Advance, anything else NES).
 //
 // Presses Start for frames 120-129. Fails (exit 1) when the module imports
-// anything, the ROM does not load, a frame reports an error, or a save
-// state does not load back to itself.
+// anything, the ROM does not load, a frame reports an error, a save
+// state does not load back to itself, or a battery save (when the
+// cartridge has one) does not load back.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
@@ -30,7 +31,7 @@ const rom = readFileSync(romPath);
 // Get the pointer first: allocating may grow (and detach) memory.buffer.
 const romPtr = w.nes_rom_buffer(rom.length);
 new Uint8Array(w.memory.buffer, romPtr, rom.length).set(rom);
-const systems = { gb: 1, gbc: 2, sfc: 3, smc: 3 };
+const systems = { gb: 1, gbc: 2, sfc: 3, smc: 3, gba: 4 };
 const system = systems[romPath.split('.').pop().toLowerCase()] ?? 0;
 if (w.nes_load_system(system) !== 0) {
   const msg = new Uint8Array(w.memory.buffer, w.nes_message_ptr(), w.nes_message_len());
@@ -102,4 +103,34 @@ if (w.nes_save_state() !== 0) {
     process.exit(1);
   }
   console.log(`save state: ${saved.length} bytes, loads in ${loadMs.toFixed(2)} ms, junk refused (${message()})`);
+}
+
+// Battery save as web/main.js handles it: copy it out when dirty, upload
+// it back; a junk save must be refused.
+const batteryLen = w.nes_battery_len();
+if (batteryLen === 0) {
+  console.log('battery save: none');
+} else {
+  const dirty = w.nes_battery_dirty();
+  const save = new Uint8Array(w.memory.buffer, w.nes_battery_ptr(), batteryLen).slice();
+  w.nes_battery_clear_dirty();
+  const used = save.filter((b) => b !== 0xff && b !== 0).length;
+  const ptr = w.nes_state_buffer(save.length);
+  new Uint8Array(w.memory.buffer, ptr, save.length).set(save);
+  if (w.nes_load_battery() !== 0) {
+    console.error('battery save does not load back:', message());
+    process.exit(1);
+  }
+  const back = new Uint8Array(w.memory.buffer, w.nes_battery_ptr(), w.nes_battery_len());
+  if (Buffer.compare(Buffer.from(save), Buffer.from(back)) !== 0) {
+    console.error('a loaded battery save reads back different');
+    process.exit(1);
+  }
+  const junk = w.nes_state_buffer(3);
+  new Uint8Array(w.memory.buffer, junk, 3).set([1, 2, 3]);
+  if (w.nes_load_battery() !== 1) {
+    console.error('a junk battery save was accepted');
+    process.exit(1);
+  }
+  console.log(`battery save: ${batteryLen} bytes, ${dirty ? 'written' : 'untouched'} by the game, ${used} bytes in use, junk refused (${message()})`);
 }

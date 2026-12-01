@@ -3,7 +3,8 @@
 //! A [`Machine`] is what a page needs per frame: the picture as RGBA
 //! pixels ready for `ImageData`, its size, and the audio samples of that
 //! frame. [`WebNes`] is the NES machine, [`WebGb`] the Game Boy (DMG and
-//! CGB) and [`WebSnes`] the SNES, built by [`load_machine`]. The `nes_*`
+//! CGB), [`WebSnes`] the SNES and [`WebGba`] the Game Boy Advance, built
+//! by [`load_machine`]. The `nes_*`
 //! functions (the prefix is historical, they serve every machine) expose
 //! one global machine through a plain C ABI so `web/main.js` can drive the
 //! `.wasm` built for `wasm32-unknown-unknown` without bindings generators:
@@ -26,17 +27,25 @@
 //!    `nes_state_ptr()`, `nes_state_len()` bytes; to restore one, copy it
 //!    into `nes_state_buffer(len)` and call `nes_load_state()` (0 = ok,
 //!    else see `nes_message_*`: another game's state, a damaged file).
+//! 5. Battery saves (the cartridge's save memory, a `.sav` file): right
+//!    after loading the game, copy a stored save into
+//!    `nes_state_buffer(len)` and call `nes_load_battery()` (0 = ok).
+//!    `nes_battery_len()` is 0 when the cartridge has none; while it
+//!    runs, `nes_battery_dirty()` turns 1 when the game wrote to it, then
+//!    read `nes_battery_len()` bytes at `nes_battery_ptr()`, store them
+//!    and call `nes_battery_clear_dirty()`.
 //!
 //! Pointers stay valid until the next call that mutates the instance.
 
 use std::cell::RefCell;
 
 use gb_core::GameBoy;
+use gba_core::Gba;
 use nes_core::{Error, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 use snes_core::Snes;
 
-/// Generic controller buttons, the superset of the NES, Game Boy and SNES
-/// pads (the same bits as the desktop frontend). The low byte has the NES
+/// Generic controller buttons, the superset of the NES, Game Boy, SNES
+/// and Game Boy Advance pads (the same bits as the desktop frontend). The low byte has the NES
 /// report order (`nes_core::buttons`).
 pub mod pad {
     pub const A: u32 = 1 << 0;
@@ -56,11 +65,12 @@ pub mod pad {
 }
 
 /// System ids for `nes_load_system`, picked by the page from the file
-/// extension (`.nes`, `.gb`, `.gbc`, `.sfc`/`.smc`).
+/// extension (`.nes`, `.gb`, `.gbc`, `.sfc`/`.smc`, `.gba`).
 pub const SYSTEM_NES: u32 = 0;
 pub const SYSTEM_GB: u32 = 1;
 pub const SYSTEM_GBC: u32 = 2;
 pub const SYSTEM_SNES: u32 = 3;
+pub const SYSTEM_GBA: u32 = 4;
 
 /// Logical size of a `width` x `height` picture, which sets the screen
 /// aspect on the page: the SNES doubles its width in hi-res modes (512 for
@@ -76,7 +86,7 @@ pub fn display_size(width: usize, height: usize) -> (usize, usize) {
 /// A running game as the page sees it.
 pub trait Machine {
     /// Size of the last frame in pixels: NES 256x240, Game Boy 160x144,
-    /// SNES 256x224 or 256x239 (overscan; it can change between frames),
+    /// Game Boy Advance 240x160, SNES 256x224 or 256x239 (overscan; it can change between frames),
     /// 512 wide in hi-res modes and 448 or 478 lines when interlaced.
     fn frame_size(&self) -> (usize, usize);
     /// Size the picture is shown at, see [`display_size`].
@@ -110,6 +120,23 @@ pub trait Machine {
     /// reason and leaves the running game untouched. Sound the core had
     /// buffered is dropped.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
+    /// The battery save (the cartridge's save memory, a `.sav` file);
+    /// empty when the cartridge has none.
+    fn battery(&self) -> &[u8] {
+        &[]
+    }
+    /// Restores a battery save. Call it before the first frame: games
+    /// read their save when they boot.
+    fn load_battery(&mut self, _data: &[u8]) -> Result<(), String> {
+        Err("this cartridge has no battery save".to_string())
+    }
+    /// Whether the battery save changed since
+    /// [`Machine::clear_battery_dirty`].
+    fn battery_dirty(&self) -> bool {
+        false
+    }
+    /// Marks the battery save as stored.
+    fn clear_battery_dirty(&mut self) {}
 }
 
 /// Builds the machine for a `SYSTEM_*` id from ROM bytes.
@@ -119,6 +146,7 @@ pub fn load_machine(system: u32, rom: &[u8]) -> Result<Box<dyn Machine>, String>
         // The header picks DMG or CGB, whatever the extension says.
         SYSTEM_GB | SYSTEM_GBC => Ok(Box::new(WebGb::load(rom)?)),
         SYSTEM_SNES => Ok(Box::new(WebSnes::load(rom)?)),
+        SYSTEM_GBA => Ok(Box::new(WebGba::load(rom)?)),
         _ => Err(format!("unknown system id {system}")),
     }
 }
@@ -449,6 +477,123 @@ impl Machine for WebSnes {
     }
 }
 
+/// Game Boy Advance keypad bits (`gba_core::keypad`: A, B, Select,
+/// Start, Right, Left, Up, Down, R, L from bit 0) for a [`pad`] mask; X
+/// and Y are dropped.
+pub fn gba_buttons(mask: u32) -> u16 {
+    use gba_core::keypad as gba;
+    [
+        (pad::A, gba::A),
+        (pad::B, gba::B),
+        (pad::SELECT, gba::SELECT),
+        (pad::START, gba::START),
+        (pad::RIGHT, gba::RIGHT),
+        (pad::LEFT, gba::LEFT),
+        (pad::UP, gba::UP),
+        (pad::DOWN, gba::DOWN),
+        (pad::R, gba::R),
+        (pad::L, gba::L),
+    ]
+    .iter()
+    .filter(|&&(bit, _)| mask & bit != 0)
+    .fold(0, |out, &(_, gba)| out | gba)
+}
+
+/// A Game Boy Advance (BIOS calls emulated, no BIOS image) plus the
+/// page's per-frame buffers; one keypad with A, B, L and R, and the
+/// cartridge's battery save.
+pub struct WebGba {
+    gba: Gba,
+    rgba: Vec<u32>,
+    audio: Vec<f32>,
+}
+
+impl WebGba {
+    /// Parses a `.gba` image and powers on straight into the game, with
+    /// sound off until [`Machine::set_sample_rate`].
+    pub fn load(rom: &[u8]) -> Result<Self, String> {
+        let mut gba = Gba::new(rom).map_err(|e| e.to_string())?;
+        gba.set_audio_sample_rate(0.0);
+        Ok(WebGba {
+            gba,
+            rgba: vec![0xFF00_0000; Gba::WIDTH * Gba::HEIGHT],
+            audio: Vec::new(),
+        })
+    }
+}
+
+impl Machine for WebGba {
+    fn frame_size(&self) -> (usize, usize) {
+        (Gba::WIDTH, Gba::HEIGHT)
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.gba.frame_rate()
+    }
+
+    fn buttons(&self) -> u32 {
+        pad::BASIC | pad::L | pad::R
+    }
+
+    fn run_frame(&mut self) -> Result<(), String> {
+        // The core caps a frame at two frame times without VBlank and
+        // carries on; there is no error to report.
+        self.gba.run_frame();
+        for (out, &rgb) in self.rgba.iter_mut().zip(self.gba.framebuffer()) {
+            *out = rgb_to_rgba(rgb);
+        }
+        self.audio.clear();
+        self.gba.take_audio(&mut self.audio);
+        Ok(())
+    }
+
+    fn rgba(&self) -> &[u32] {
+        &self.rgba
+    }
+
+    fn audio(&self) -> &[f32] {
+        &self.audio
+    }
+
+    fn set_sample_rate(&mut self, hz: f64) {
+        self.gba.set_audio_sample_rate(hz);
+    }
+
+    fn set_buttons(&mut self, port: usize, mask: u32) {
+        if port == 0 {
+            self.gba.set_buttons(gba_buttons(mask));
+        }
+    }
+
+    fn reset(&mut self) {
+        self.gba.reset();
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.gba.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gba.load_state(data).map_err(|e| e.to_string())
+    }
+
+    fn battery(&self) -> &[u8] {
+        self.gba.save_data()
+    }
+
+    fn load_battery(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gba.load_save_data(data).map_err(|e| e.to_string())
+    }
+
+    fn battery_dirty(&self) -> bool {
+        self.gba.save_dirty()
+    }
+
+    fn clear_battery_dirty(&mut self) {
+        self.gba.clear_save_dirty();
+    }
+}
+
 thread_local! {
     static ROM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static MACHINE: RefCell<Option<Box<dyn Machine>>> = const { RefCell::new(None) };
@@ -631,6 +776,46 @@ pub extern "C" fn nes_load_state() -> i32 {
         Some(Err(e)) => set_message(e),
         None => 2,
     }
+}
+
+/// Restores the state buffer (see `nes_state_buffer`) as the game's
+/// battery save; call it right after loading the game. Returns 0, 1 with
+/// the reason in `nes_message_*` (no battery, wrong size), or 2 without a
+/// loaded game.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_load_battery() -> i32 {
+    let result = STATE.with_borrow(|data| with_machine(None, |m| Some(m.load_battery(data))));
+    match result {
+        Some(Ok(())) => 0,
+        Some(Err(e)) => set_message(e),
+        None => 2,
+    }
+}
+
+/// Size in bytes of the battery save, 0 when the cartridge has none (or
+/// without a game).
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_battery_len() -> usize {
+    with_machine(0, |m| m.battery().len())
+}
+
+/// Address of the battery save (`nes_battery_len()` bytes), or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_battery_ptr() -> *const u8 {
+    with_machine(std::ptr::null(), |m| m.battery().as_ptr())
+}
+
+/// 1 when the game wrote to its battery save since the last
+/// `nes_battery_clear_dirty()`, else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_battery_dirty() -> i32 {
+    with_machine(0, |m| i32::from(m.battery_dirty()))
+}
+
+/// Marks the battery save as stored by the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_battery_clear_dirty() {
+    with_machine((), |m| m.clear_battery_dirty());
 }
 
 /// Address of the last error message (UTF-8).
@@ -861,6 +1046,7 @@ mod tests {
             load_machine(SYSTEM_NES, &counter_rom(0)).unwrap(),
             load_machine(SYSTEM_GB, &idle_gb_rom()).unwrap(),
             load_machine(SYSTEM_SNES, &idle_snes_rom()).unwrap(),
+            load_machine(SYSTEM_GBA, &sram_gba()).unwrap(),
         ];
         let mut states = Vec::new();
         for m in &mut machines {
@@ -893,6 +1079,113 @@ mod tests {
             assert_eq!(m.save_state(), states[i]);
             m.run_frame().unwrap();
         }
+    }
+
+    /// Minimal `.gba` image: the header branch lands on ARM code at
+    /// `0xC0` that writes `0x5A` to the first byte of the 32 KiB SRAM
+    /// (picked by the `SRAM_V113` id string) and loops forever.
+    fn sram_gba() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x400];
+        let words: [(usize, u32); 5] = [
+            (0x00, 0xEA00_002E), // b 0xC0
+            (0xC0, 0xE3A0_040E), // mov r0, #0x0E000000 (SRAM)
+            (0xC4, 0xE3A0_105A), // mov r1, #0x5A
+            (0xC8, 0xE5C0_1000), // strb r1, [r0]
+            (0xCC, 0xEAFF_FFFE), // b .
+        ];
+        for (at, word) in words {
+            rom[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        rom[0x200..0x209].copy_from_slice(b"SRAM_V113");
+        rom
+    }
+
+    #[test]
+    fn gba_machine_reports_its_shape() {
+        let mut m = load_machine(SYSTEM_GBA, &sram_gba()).unwrap();
+        assert_eq!(m.frame_size(), (240, 160));
+        assert_eq!(m.display_size(), (240, 160));
+        assert!((m.frame_rate() - 59.7275).abs() < 1e-3);
+        assert_eq!(m.buttons(), pad::BASIC | pad::L | pad::R);
+        m.set_sample_rate(48_000.0);
+        m.set_buttons(0, pad::START | pad::R);
+        m.set_buttons(1, pad::A);
+        for _ in 0..3 {
+            m.run_frame().unwrap();
+        }
+        assert_eq!(m.rgba().len(), 240 * 160);
+        assert!(m.rgba().iter().all(|&p| p >> 24 == 0xFF), "opaque pixels");
+        assert!(
+            (780..=830).contains(&m.audio().len()),
+            "{}",
+            m.audio().len()
+        );
+        let err = load_machine(SYSTEM_GBA, &[0; 64]).err().unwrap();
+        assert!(err.contains("too small for a GBA header"), "{err}");
+    }
+
+    #[test]
+    fn gba_buttons_follow_keypad_bits() {
+        use gba_core::keypad as gba;
+        assert_eq!(gba_buttons(pad::B | pad::L), gba::B | gba::L);
+        assert_eq!(gba_buttons(pad::X | pad::Y), 0);
+        assert_eq!(gba_buttons(0x0FFF), gba::ALL);
+    }
+
+    #[test]
+    fn battery_saves_per_machine() {
+        let mut gba = load_machine(SYSTEM_GBA, &sram_gba()).unwrap();
+        assert_eq!(gba.battery().len(), 0x8000);
+        assert!(!gba.battery_dirty());
+        gba.run_frame().unwrap();
+        assert!(gba.battery_dirty(), "the game wrote its save");
+        assert_eq!(gba.battery()[0], 0x5A);
+        let saved = gba.battery().to_vec();
+        gba.clear_battery_dirty();
+        assert!(!gba.battery_dirty());
+        let mut next = load_machine(SYSTEM_GBA, &sram_gba()).unwrap();
+        next.load_battery(&saved).unwrap();
+        assert_eq!(next.battery(), &saved[..]);
+        assert!(next.load_battery(b"short").is_err());
+        // The other machines have none and refuse one.
+        let mut nes = load_machine(SYSTEM_NES, &red_screen_rom()).unwrap();
+        assert!(nes.battery().is_empty() && !nes.battery_dirty());
+        assert!(nes.load_battery(&saved).is_err());
+    }
+
+    #[test]
+    fn c_abi_battery_round_trip() {
+        // The page's sequence: load the game, upload the stored save,
+        // run, then copy the save out when it is dirty.
+        assert_eq!(nes_load_battery(), 2, "no game loaded yet");
+        assert_eq!((nes_battery_len(), nes_battery_dirty()), (0, 0));
+        let rom = sram_gba();
+        let buf = nes_rom_buffer(rom.len());
+        // SAFETY: `buf` points to `rom.len()` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(rom.as_ptr(), buf, rom.len()) };
+        assert_eq!(nes_load_system(SYSTEM_GBA), 0);
+        assert_eq!((nes_frame_width(), nes_frame_height()), (240, 160));
+        assert_eq!(nes_button_mask(), 0x0CFF);
+        assert_eq!(nes_battery_len(), 0x8000);
+        let stored = vec![0xA5; 0x8000];
+        let buf = nes_state_buffer(stored.len());
+        // SAFETY: `buf` points to `stored.len()` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(stored.as_ptr(), buf, stored.len()) };
+        assert_eq!(nes_load_battery(), 0);
+        assert_eq!(nes_battery_dirty(), 0);
+        assert_eq!(nes_run_frame(), 0);
+        assert_eq!(nes_battery_dirty(), 1);
+        // SAFETY: the battery holds `nes_battery_len()` bytes.
+        let save = unsafe { std::slice::from_raw_parts(nes_battery_ptr(), nes_battery_len()) };
+        assert_eq!(save[0], 0x5A, "written by the game");
+        assert_eq!(save[1], 0xA5, "restored from the upload");
+        nes_battery_clear_dirty();
+        assert_eq!(nes_battery_dirty(), 0);
+        let buf = nes_state_buffer(4);
+        // SAFETY: `buf` points to 4 writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(b"JUNK".as_ptr(), buf, 4) };
+        assert_eq!(nes_load_battery(), 1);
+        assert!(nes_message_len() > 0);
     }
 
     #[test]

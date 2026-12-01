@@ -274,6 +274,7 @@ impl GameBoy {
         match result {
             Ok(()) => {
                 next.bus.cartridge.put_rom(rom);
+                next.bus.reload_compat_palettes();
                 *self = next;
             }
             Err(_) => self.bus.cartridge.put_rom(rom),

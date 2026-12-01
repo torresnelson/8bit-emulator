@@ -4,7 +4,7 @@ use crate::*;
 
 /// Fills tile `index` (at `$8000 + 16 * index` in the current VRAM bank)
 /// with solid color `color` (0-3).
-fn solid_tile(ppu: &mut Ppu, base: u16, index: u16, color: u8) {
+pub(super) fn solid_tile(ppu: &mut Ppu, base: u16, index: u16, color: u8) {
     let lo = if color & 1 != 0 { 0xFF } else { 0x00 };
     let hi = if color & 2 != 0 { 0xFF } else { 0x00 };
     for row in 0..8 {
@@ -15,7 +15,7 @@ fn solid_tile(ppu: &mut Ppu, base: u16, index: u16, color: u8) {
 
 /// Runs from power-on (line 0, dot 3) until line `ly`
 /// has been rendered (dot [`RENDER_DOT`]).
-fn render_to_line(ppu: &mut Ppu, ly: u32) {
+pub(super) fn render_to_line(ppu: &mut Ppu, ly: u32) {
     ppu.tick(ly * DOTS_PER_LINE + RENDER_DOT - LY_DOT);
 }
 
@@ -30,7 +30,7 @@ fn advance_to(ppu: &mut Ppu, line: u8, dot: u32) {
     panic!("never reached line {line} dot {dot}");
 }
 
-fn pixel(ppu: &Ppu, x: usize, y: usize) -> u32 {
+pub(super) fn pixel(ppu: &Ppu, x: usize, y: usize) -> u32 {
     ppu.frame_buffer()[y * SCREEN_WIDTH + x]
 }
 
@@ -44,7 +44,7 @@ fn dmg() -> Ppu {
     ppu
 }
 
-fn sprite(ppu: &mut Ppu, slot: u16, y: u8, x: u8, tile: u8, attr: u8) {
+pub(super) fn sprite(ppu: &mut Ppu, slot: u16, y: u8, x: u8, tile: u8, attr: u8) {
     let base = slot * 4;
     ppu.write_oam(base, y);
     ppu.write_oam(base + 1, x);

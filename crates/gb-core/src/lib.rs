@@ -18,10 +18,12 @@
 //! [`retro_state::Snapshot`].
 //!
 //! Model: [`Model::for_cartridge`] picks CGB for CGB-aware cartridges.
-//! DMG-only cartridges on a CGB run in plain DMG mode (the CGB boot ROM's
-//! compatibility palettes are not emulated). [`GameBoy::with_model`]
-//! also starts as a DMG0, MGB, SGB, SGB2, CGB revision 0 or AGB,
-//! which only changes the post-boot state.
+//! DMG-only cartridges on a CGB run in DMG compatibility mode, colored
+//! with the CGB boot ROM's compatibility palettes for their title (the
+//! player's button-combination override is not emulated; the DMG
+//! shades set with [`Ppu::set_dmg_shades`] then do not apply).
+//! [`GameBoy::with_model`] also starts as a DMG0, MGB, SGB, SGB2, CGB
+//! revision 0 or AGB, which only changes the post-boot state.
 
 #![no_std]
 
@@ -30,6 +32,7 @@ extern crate alloc;
 mod apu;
 mod bus;
 mod cartridge;
+mod compat;
 mod joypad;
 pub mod mbc;
 mod ppu;

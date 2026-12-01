@@ -6,7 +6,9 @@
 //! [`load`]: NES, Game Boy (DMG and CGB, model from the cartridge header)
 //! and SNES. A machine's picture size may change while it runs (SNES
 //! overscan: 224 or 239 lines), so callers read [`System::screen_size`]
-//! every frame.
+//! every frame. Save states go through [`System::save_state`] and
+//! [`System::load_state`], so the window loop handles every machine the
+//! same way.
 
 use gb_core::GameBoy;
 use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
@@ -74,6 +76,14 @@ pub trait System {
     fn take_audio(&mut self, out: &mut Vec<f32>);
     /// Presses the reset button.
     fn reset(&mut self);
+    /// Snapshot of the whole machine: the core's save state blob, tagged
+    /// with the machine and a fingerprint of the ROM it belongs to.
+    fn save_state(&self) -> Vec<u8>;
+    /// Restores a [`System::save_state`] blob. A blob from another game,
+    /// another machine or a damaged file is rejected with the core's
+    /// reason and leaves the running game untouched. Sound the core had
+    /// buffered is dropped.
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
 }
 
 /// Which machine a ROM is for.
@@ -172,6 +182,14 @@ impl System for NesSystem {
     fn reset(&mut self) {
         self.nes.reset();
     }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.nes.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.nes.load_state(data).map_err(|e| e.to_string())
+    }
 }
 
 /// Game Boy joypad bits (`gb_core::buttons`: Right, Left, Up, Down, A,
@@ -254,6 +272,14 @@ impl System for GbSystem {
     fn reset(&mut self) {
         self.gb.reset();
     }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.gb.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gb.load_state(data).map_err(|e| e.to_string())
+    }
 }
 
 /// SNES joypad bits (`snes_core::buttons`) for a [`pad`] mask.
@@ -335,6 +361,14 @@ impl System for SnesSystem {
 
     fn reset(&mut self) {
         self.snes.reset();
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.snes.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.snes.load_state(data).map_err(|e| e.to_string())
     }
 }
 
@@ -487,6 +521,37 @@ mod tests {
         assert!(rgb.iter().all(|&p| p <= 0xFF_FFFF));
         sys.reset();
         sys.run_frame().unwrap();
+    }
+
+    #[test]
+    fn save_states_per_machine() {
+        let mut machines = [
+            load(Kind::Nes, &idle_rom()).unwrap(),
+            load(Kind::GameBoy, &idle_gb_rom()).unwrap(),
+            load(Kind::Snes, &idle_snes_rom()).unwrap(),
+        ];
+        let mut states = Vec::new();
+        for sys in &mut machines {
+            sys.run_frame().unwrap();
+            let saved = sys.save_state();
+            sys.run_frame().unwrap();
+            sys.load_state(&saved).unwrap();
+            assert_eq!(sys.save_state(), saved, "{}", sys.name());
+            states.push(saved);
+        }
+        // Each machine refuses the others' states with the core's reason
+        // and keeps running.
+        for (i, sys) in machines.iter_mut().enumerate() {
+            for (j, state) in states.iter().enumerate() {
+                if i != j {
+                    let err = sys.load_state(state).unwrap_err();
+                    assert!(!err.is_empty(), "{}", sys.name());
+                }
+            }
+            assert!(sys.load_state(b"junk").is_err());
+            assert_eq!(sys.save_state(), states[i]);
+            sys.run_frame().unwrap();
+        }
     }
 
     /// NROM image whose reset handler loops forever (black screen).

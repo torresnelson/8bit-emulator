@@ -1,4 +1,4 @@
-//! Mooneye Test Suite acceptance ROMs on the full [`GameBoy`].
+//! Mooneye Test Suite acceptance and misc ROMs on the full [`GameBoy`].
 //!
 //! A test ends by executing `LD B,B` (`$40`, the debugger breakpoint).
 //! It passed when the registers then hold the Fibonacci numbers
@@ -8,10 +8,12 @@
 //! release `mts-20240926-1737-443f6e1` into `testdata/mooneye/`. Missing
 //! data is skipped with a message.
 //!
-//! [`EXPECTED_PASS`] lists the acceptance tests this emulator passes; the
-//! test fails if one of them regresses. `MOONEYE_ALL=1` also runs every
-//! other acceptance ROM and prints the full pass/fail list (without
-//! failing on them). `MOONEYE_FILTER=<substring>` limits the run.
+//! [`EXPECTED_PASS`] lists the acceptance tests this emulator passes and
+//! [`EXPECTED_PASS_MISC`] the `misc/` ones (CGB and AGB boot state); a
+//! test fails if one of its ROMs regresses. `MOONEYE_ALL=1` also runs
+//! every other ROM of the folder and prints the full pass/fail list
+//! (without failing on them). `MOONEYE_FILTER=<substring>` limits the
+//! run.
 //!
 //! A ROM name's suffix names the models it was verified on
 //! ([`models_for`]); the ROM runs on each of them and passes only if
@@ -108,6 +110,9 @@ const EXPECTED_PASS: &[&str] = &[
     "timer/tma_write_reloading",
 ];
 
+/// `misc/` tests (paths relative to `misc/`) that must pass.
+const EXPECTED_PASS_MISC: &[&str] = &["boot_regs-A", "boot_regs-cgb", "ppu/vblank_stat_intr-C"];
+
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Pass,
@@ -115,19 +120,21 @@ enum Outcome {
 }
 
 /// The models a Mooneye ROM name's suffix names (`boot_div-dmg0`,
-/// `di_timing-GS`, ...): `dmg0`, `dmgABC`, `mgb`, `sgb`, `sgb2`, `S`
-/// (SGB and SGB2), `G` (DMG0, DMG-ABC and MGB), `C` (CGB) and `A`
-/// (AGB), or combinations of them. An empty list means no suffix: use
-/// the header's model.
+/// `di_timing-GS`, ...): `dmg0`, `dmgABC`, `mgb`, `sgb`, `sgb2`,
+/// `cgb`, `cgbABCDE`, `S` (SGB and SGB2), `G` (DMG0, DMG-ABC and MGB),
+/// `C` (CGB) and `A` (AGB), or combinations of them. An empty list
+/// means no suffix: use the header's model.
 fn models_for(name: &str) -> Vec<Model> {
     use Model::*;
     /// Longest tags first, so `sgb2` is not read as `sgb` + `2`.
     const TAGS: &[(&str, &[Model])] = &[
+        ("cgbABCDE", &[Cgb]),
         ("dmgABC", &[Dmg]),
         ("dmg0", &[Dmg0]),
         ("sgb2", &[Sgb2]),
         ("mgb", &[Mgb]),
         ("sgb", &[Sgb]),
+        ("cgb", &[Cgb]),
         ("G", &[Dmg0, Dmg, Mgb]),
         ("S", &[Sgb, Sgb2]),
         ("C", &[Cgb]),
@@ -217,6 +224,9 @@ fn model_suffixes() {
         models_for("ppu/vblank_stat_intr-GS"),
         [Dmg0, Dmg, Mgb, Sgb, Sgb2]
     );
+    assert_eq!(models_for("boot_regs-cgb"), [Cgb]);
+    assert_eq!(models_for("boot_div-cgbABCDE"), [Cgb]);
+    assert_eq!(models_for("bits/unused_hwio-C"), [Cgb]);
     assert_eq!(models_for("timer/tim00_div_trigger"), []);
     assert_eq!(models_for("boot_regs-A"), [Agb]);
     assert_eq!(models_for("boot_div-A"), [Agb]);
@@ -224,11 +234,23 @@ fn model_suffixes() {
 
 #[test]
 fn mooneye_acceptance() {
-    let root = common::testdata("mooneye/acceptance");
+    run_suite("acceptance", "mooneye", EXPECTED_PASS);
+}
+
+#[test]
+fn mooneye_misc() {
+    run_suite("misc", "mooneye misc", EXPECTED_PASS_MISC);
+}
+
+/// Runs the ROMs of `testdata/mooneye/<dir>` (only `expected` unless
+/// `MOONEYE_ALL` is set), prints the pass/fail lists prefixed with
+/// `label` and fails if one of `expected` fails or is missing.
+fn run_suite(dir: &str, label: &str, expected_pass: &[&str]) {
+    let root = common::testdata(&format!("mooneye/{dir}"));
     let roms: Vec<PathBuf> = common::roms_in(&root);
     if roms.is_empty() {
         common::skip(&format!(
-            "skipping mooneye: no ROMs in {} (run scripts/fetch-gb-testdata.sh mooneye)",
+            "skipping {label}: no ROMs in {} (run scripts/fetch-gb-testdata.sh mooneye)",
             root.display()
         ));
         return;
@@ -240,14 +262,14 @@ fn mooneye_acceptance() {
     let (mut passed, mut failed) = (Vec::new(), Vec::new());
     for path in &roms {
         let name = name_of(&root, path);
-        let expected = EXPECTED_PASS.contains(&name.as_str());
+        let expected = expected_pass.contains(&name.as_str());
         if !name.contains(&filter) || !(expected || all) {
             continue;
         }
         match run_rom(path, &name) {
             Outcome::Pass => passed.push(name),
             Outcome::Fail(why) => {
-                eprintln!("mooneye {name}: FAIL ({why})");
+                eprintln!("{label} {name}: FAIL ({why})");
                 if expected {
                     regressions.push(format!("{name}: {why}"));
                 }
@@ -255,9 +277,9 @@ fn mooneye_acceptance() {
             }
         }
     }
-    eprintln!("mooneye passed ({}): {}", passed.len(), passed.join(" "));
-    eprintln!("mooneye failed ({}): {}", failed.len(), failed.join(" "));
-    for name in EXPECTED_PASS {
+    eprintln!("{label} passed ({}): {}", passed.len(), passed.join(" "));
+    eprintln!("{label} failed ({}): {}", failed.len(), failed.join(" "));
+    for name in expected_pass {
         assert!(
             roms.iter().any(|p| name_of(&root, p) == *name),
             "expected ROM {name} is missing from {}",
@@ -266,7 +288,7 @@ fn mooneye_acceptance() {
     }
     assert!(
         regressions.is_empty(),
-        "mooneye regressions:\n{}",
+        "{label} regressions:\n{}",
         regressions.join("\n")
     );
 }

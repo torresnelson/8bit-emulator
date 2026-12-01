@@ -444,14 +444,6 @@ fn unix_seconds(now: f64) -> u64 {
     now as u64
 }
 
-/// Restores a clock footer taken with `rtc_footer(0)` from the same
-/// cartridge into `gb`: the same stamp on both sides adds no time.
-fn carry_clock(footer: Option<[u8; RTC_FOOTER_SIZE]>, gb: &mut GameBoy) {
-    if let Some(footer) = footer {
-        let _ = gb.load_rtc_footer(&footer, 0);
-    }
-}
-
 /// The player-facing name of a Game Boy model in save state messages.
 fn model_name(model: Model) -> &'static str {
     if model.is_cgb() { "Color" } else { "DMG" }
@@ -498,13 +490,10 @@ impl Machine for WebGb {
         }
     }
 
-    /// The core's reset rebuilds the cartridge, clock included; the
-    /// cartridge clock has its own battery and keeps running, so carry
-    /// it over.
+    /// A power cycle; the core keeps the battery RAM and the MBC3
+    /// clock.
     fn reset(&mut self) {
-        let clock = self.gb.rtc_footer(0);
         self.gb.reset();
-        carry_clock(clock, &mut self.gb);
     }
 
     fn save_state(&self) -> Vec<u8> {
@@ -540,11 +529,13 @@ impl Machine for WebGb {
         let Ok(mut next) = WebGb::load_with(cartridge.rom(), model, buttons) else {
             return false;
         };
-        let ram = cartridge.ram();
-        if next.gb.bus.cartridge.ram().len() == ram.len() {
-            next.gb.bus.cartridge.ram_mut().copy_from_slice(ram);
-        }
-        carry_clock(self.gb.rtc_footer(0), &mut next.gb);
+        // `next` is a new machine, not a reset one, so its cartridge is
+        // fresh. Insert the running cartridge and power cycle: the
+        // core's reset keeps the battery RAM and the MBC3 clock (with
+        // its sub-second phase), restarts banking, and keeps the new
+        // model and boot buttons.
+        next.gb.bus.cartridge = cartridge.clone();
+        next.gb.reset();
         next.gb.set_audio_sample_rate(self.gb.bus.apu.sample_rate());
         // Unsaved writes stay dirty across the restart.
         next.stored = std::mem::take(&mut self.stored);
@@ -1683,13 +1674,23 @@ mod tests {
         assert_eq!(next.battery(NOW)[0], 2, "booted on the restored save");
 
         // A GB (DMG) GAMES restart keeps the clock.
+        // The sub-second phase too, and the save survives with it.
+        let phase = |gb: &WebGb| gb.gb.bus.cartridge.mbc().rtc_phase();
         let mut ticking = WebGb::load(&rom).unwrap();
         ticking.load_battery(&saved, NOW + 3_661).unwrap();
+        ticking.run_frame().unwrap();
+        let before = phase(&ticking);
+        assert_ne!(before, 0, "a frame into the second");
+        let ram = ticking.battery(NOW)[..0x2000].to_vec();
         assert!(ticking.set_dmg_mode(Model::Cgb, 0));
+        assert_eq!(ticking.model(), Model::Cgb);
+        assert_eq!(phase(&ticking), before);
         let footer = ticking.battery(NOW).to_vec();
         assert_eq!(footer_time(&footer[0x2000..]), (1, 1, 1));
+        assert_eq!(footer[..0x2000], ram[..], "RAM kept");
         // So does the reset button (the page presses it after IMPORT).
         ticking.reset();
+        assert_eq!(phase(&ticking), before);
         let footer = ticking.battery(NOW).to_vec();
         assert_eq!(footer_time(&footer[0x2000..]), (1, 1, 1));
     }

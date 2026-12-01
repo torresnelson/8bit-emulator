@@ -1,7 +1,7 @@
 /* Handheld shell that fills the viewport. The screen is sized first (as
    tall as the viewport allows, at the machine aspect --ar-w:--ar-h, which
    main.js sets from the core: NES 256:240, Game Boy 160:144, SNES
-   256:224) and the controls take the space beside it (landscape) or
+   256:224, Game Boy Advance 240:160) and the controls take the space beside it (landscape) or
    below it (portrait).
    Decorative sizes are multiples of --u; control sizes use container
    query units of the column they sit in, so they grow with that space.
@@ -440,9 +440,10 @@ body {
   gap: calc(var(--canvas-h) * 0.012);
 }
 
+/* Six actions, seven with EXPORT .SAV, in rows of equal height. */
 .state-grid {
   display: grid;
-  grid-template-rows: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
   gap: calc(var(--canvas-h) * 0.02);
 }
 
@@ -495,6 +496,10 @@ body {
 }
 
 .state-action:active { background: linear-gradient(var(--pill-dark), var(--pill)); }
+/* EXPORT .SAV: only for games with a battery save (main.js sets
+   .has-battery on the console). */
+.state-action.save-file { display: none; letter-spacing: 0.04em; }
+.has-battery .state-action.save-file { display: flex; }
 .state-action.disabled { opacity: 0.45; }
 .state-action input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 /* DELETE waiting for its confirming second tap. */
@@ -746,6 +751,11 @@ body {
   text-shadow: 0 -1px 0 rgb(0 0 0 / 0.3);
 }
 .has-xy .btn.round.pressed span, .has-xy .btn.round:active span { margin-bottom: 0; }
+
+/* Two face buttons with shoulders (GBA): the tilted A/B well reaches
+   about half a button above its layout box, so it keeps that much
+   clear of the R bar. */
+.has-lr:not(.has-xy) .ab { margin-top: calc(var(--ab-size) * 0.5); }
 
 /* L and R: wide rubber shoulder bars, grey like Select and Start. */
 .has-lr .dpad {

@@ -362,7 +362,7 @@ impl Controls {
              South = A, West or East = B, Start = Start, Select/Back = Select;\n  \
              with X and Y (SNES): East = B, West = Y, North = X;\n  \
              L and R: shoulder buttons or triggers\n\
-             x, y, l and r only act on machines that have them\n\
+             x and y only act on the SNES, l and r on the SNES and GBA\n\
              save state: F2, save slot menu: F3, load state: F4,\n\
              reset: F5, quit: Esc",
         );

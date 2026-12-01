@@ -3,19 +3,22 @@
 //! The window loop only talks to [`System`]: load ROM bytes, run one
 //! frame, read the picture and the sound, set buttons, reset. The machine
 //! is picked from the ROM file extension ([`Kind::from_path`]) and built by
-//! [`load`]: NES, Game Boy (DMG and CGB, model from the cartridge header)
-//! and SNES. A machine's picture size may change while it runs (SNES
-//! overscan: 224 or 239 lines), so callers read [`System::screen_size`]
-//! every frame. Save states go through [`System::save_state`] and
-//! [`System::load_state`], so the window loop handles every machine the
-//! same way.
+//! [`load`]: NES, Game Boy (DMG and CGB, model from the cartridge header),
+//! SNES and Game Boy Advance. A machine's picture size may change while
+//! it runs (SNES overscan: 224 or 239 lines), so callers read
+//! [`System::screen_size`] every frame. Save states go through
+//! [`System::save_state`] and [`System::load_state`], so the window loop
+//! handles every machine the same way. Battery saves (the cartridge's
+//! save memory, the `.sav` file) go through [`System::battery`] and
+//! [`System::load_battery`]; machines without them keep the defaults.
 
 use gb_core::GameBoy;
+use gba_core::Gba;
 use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 use snes_core::Snes;
 
-/// Generic controller buttons, the superset of the NES, Game Boy and SNES
-/// pads. The low byte has the NES report order (`nes_core::buttons`), so
+/// Generic controller buttons, the superset of the NES, Game Boy, SNES
+/// and Game Boy Advance pads. The low byte has the NES report order (`nes_core::buttons`), so
 /// an NES mask is the low byte of a pad mask.
 pub mod pad {
     pub const A: u16 = 1 << 0;
@@ -50,7 +53,7 @@ pub trait System {
     /// Short name for the window title, e.g. `nes`.
     fn name(&self) -> &'static str;
     /// Current picture size in pixels: NES 256x240, Game Boy 160x144,
-    /// SNES 256x224 (256x239 with overscan; it can change between
+    /// Game Boy Advance 240x160, SNES 256x224 (256x239 with overscan; it can change between
     /// frames; 512 wide in hi-res modes and 448 or 478 lines when
     /// interlaced).
     fn screen_size(&self) -> (usize, usize);
@@ -84,6 +87,23 @@ pub trait System {
     /// reason and leaves the running game untouched. Sound the core had
     /// buffered is dropped.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
+    /// The battery save (the cartridge's save memory, the `.sav` file);
+    /// empty when the cartridge has none.
+    fn battery(&self) -> &[u8] {
+        &[]
+    }
+    /// Restores a battery save read from a `.sav` file. Call it before
+    /// the first frame: games read their save when they boot.
+    fn load_battery(&mut self, _data: &[u8]) -> Result<(), String> {
+        Err("this cartridge has no battery save".to_string())
+    }
+    /// Whether the battery save changed since
+    /// [`System::clear_battery_dirty`].
+    fn battery_dirty(&self) -> bool {
+        false
+    }
+    /// Marks the battery save as written to disk.
+    fn clear_battery_dirty(&mut self) {}
 }
 
 /// Which machine a ROM is for.
@@ -93,12 +113,14 @@ pub enum Kind {
     GameBoy,
     GameBoyColor,
     Snes,
+    GameBoyAdvance,
 }
 
 impl Kind {
     /// Picks the machine from the file extension (case-insensitive):
-    /// `.gb`, `.gbc`, `.sfc` or `.smc`; anything else (`.nes`, no or an
-    /// unknown extension) is tried as an NES image, as the web page does.
+    /// `.gb`, `.gbc`, `.sfc`, `.smc` or `.gba`; anything else (`.nes`, no
+    /// or an unknown extension) is tried as an NES image, as the web page
+    /// does.
     pub fn from_path(path: &str) -> Self {
         let ext = std::path::Path::new(path)
             .extension()
@@ -107,18 +129,34 @@ impl Kind {
             Some("gb") => Self::GameBoy,
             Some("gbc") => Self::GameBoyColor,
             Some("sfc" | "smc") => Self::Snes,
+            Some("gba") => Self::GameBoyAdvance,
             _ => Self::Nes,
         }
     }
 }
 
-/// Builds the machine for `kind` from ROM bytes.
+/// Builds the machine for `kind` from ROM bytes, without a BIOS image
+/// (the frontend itself goes through [`load_with_bios`]).
+#[cfg(test)]
 pub fn load(kind: Kind, rom: &[u8]) -> Result<Box<dyn System>, String> {
-    match kind {
-        Kind::Nes => Ok(Box::new(NesSystem::load(rom)?)),
+    load_with_bios(kind, rom, None)
+}
+
+/// Like [`load`], with an optional BIOS image: only the Game Boy Advance
+/// takes one (16 KiB; without it BIOS calls are emulated). A BIOS for
+/// another machine is an error rather than silently ignored.
+pub fn load_with_bios(
+    kind: Kind,
+    rom: &[u8],
+    bios: Option<&[u8]>,
+) -> Result<Box<dyn System>, String> {
+    match (kind, bios) {
+        (Kind::GameBoyAdvance, bios) => Ok(Box::new(GbaSystem::load(rom, bios)?)),
+        (_, Some(_)) => Err("--bios is only used by Game Boy Advance (.gba) games".to_string()),
+        (Kind::Nes, None) => Ok(Box::new(NesSystem::load(rom)?)),
         // The header picks DMG or CGB, whatever the extension says.
-        Kind::GameBoy | Kind::GameBoyColor => Ok(Box::new(GbSystem::load(rom)?)),
-        Kind::Snes => Ok(Box::new(SnesSystem::load(rom)?)),
+        (Kind::GameBoy | Kind::GameBoyColor, None) => Ok(Box::new(GbSystem::load(rom)?)),
+        (Kind::Snes, None) => Ok(Box::new(SnesSystem::load(rom)?)),
     }
 }
 
@@ -372,6 +410,149 @@ impl System for SnesSystem {
     }
 }
 
+/// Game Boy Advance keypad bits (`gba_core::keypad`: A, B, Select,
+/// Start, Right, Left, Up, Down, R, L from bit 0) for a [`pad`] mask; X
+/// and Y are dropped.
+pub fn gba_buttons(mask: u16) -> u16 {
+    use gba_core::keypad as gba;
+    [
+        (pad::A, gba::A),
+        (pad::B, gba::B),
+        (pad::SELECT, gba::SELECT),
+        (pad::START, gba::START),
+        (pad::RIGHT, gba::RIGHT),
+        (pad::LEFT, gba::LEFT),
+        (pad::UP, gba::UP),
+        (pad::DOWN, gba::DOWN),
+        (pad::R, gba::R),
+        (pad::L, gba::L),
+    ]
+    .iter()
+    .filter(|&&(bit, _)| mask & bit != 0)
+    .fold(0, |out, &(_, gba)| out | gba)
+}
+
+/// [`System`] over `gba_core::Gba`: one player with A, B, L and R, and
+/// the cartridge's battery save.
+pub struct GbaSystem {
+    gba: Gba,
+}
+
+impl GbaSystem {
+    /// Loads a `.gba` image and boots through `bios` (a 16 KiB BIOS image)
+    /// when given, else straight into the game with BIOS calls emulated.
+    pub fn load(rom: &[u8], bios: Option<&[u8]>) -> Result<Self, String> {
+        match bios {
+            Some(bios) => Gba::with_bios(rom, bios),
+            None => Gba::new(rom),
+        }
+        .map(|gba| Self { gba })
+        .map_err(|e| e.to_string())
+    }
+}
+
+impl System for GbaSystem {
+    fn name(&self) -> &'static str {
+        "gba"
+    }
+
+    fn screen_size(&self) -> (usize, usize) {
+        (Gba::WIDTH, Gba::HEIGHT)
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.gba.frame_rate()
+    }
+
+    fn buttons(&self) -> u16 {
+        pad::BASIC | pad::L | pad::R
+    }
+
+    fn run_frame(&mut self) -> Result<(), String> {
+        // The core caps a frame at two frame times without VBlank and
+        // carries on; there is no error to report.
+        self.gba.run_frame();
+        Ok(())
+    }
+
+    fn frame_rgb(&self, out: &mut [u32]) {
+        out.copy_from_slice(self.gba.framebuffer());
+    }
+
+    fn set_buttons(&mut self, port: usize, mask: u16) {
+        // A single keypad: player 2 has nothing to press.
+        if port == 0 {
+            self.gba.set_buttons(gba_buttons(mask));
+        }
+    }
+
+    fn set_audio_sample_rate(&mut self, hz: f64) {
+        self.gba.set_audio_sample_rate(hz);
+    }
+
+    fn take_audio(&mut self, out: &mut Vec<f32>) {
+        self.gba.take_audio(out);
+    }
+
+    fn reset(&mut self) {
+        self.gba.reset();
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.gba.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gba.load_state(data).map_err(|e| e.to_string())
+    }
+
+    fn battery(&self) -> &[u8] {
+        self.gba.save_data()
+    }
+
+    fn load_battery(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gba.load_save_data(data).map_err(|e| e.to_string())
+    }
+
+    fn battery_dirty(&self) -> bool {
+        self.gba.save_dirty()
+    }
+
+    fn clear_battery_dirty(&mut self) {
+        self.gba.clear_save_dirty();
+    }
+}
+
+/// Test images built in code, shared with the other modules' tests.
+#[cfg(test)]
+pub mod test_roms {
+    /// Minimal `.gba` image: the header branch lands on ARM code at
+    /// `0xC0` that writes `0x5A` to the first byte of the 32 KiB SRAM
+    /// (the `SRAM_V113` id string picks the chip) and loops forever. A
+    /// wrong header checksum is accepted by the core. `fill` makes the
+    /// ROM (and so its state fingerprint) differ per game.
+    pub fn sram_gba(fill: u8) -> Vec<u8> {
+        let mut rom = vec![fill; 0x400];
+        let mut put = |at: usize, words: &[u32]| {
+            for (i, w) in words.iter().enumerate() {
+                rom[at + 4 * i..at + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        };
+        put(0, &[0xEA00_002E]); // b 0xC0
+        put(
+            0xC0,
+            &[
+                0xE3A0_040E, // mov r0, #0x0E000000 (SRAM)
+                0xE3A0_105A, // mov r1, #0x5A
+                0xE5C0_1000, // strb r1, [r0]
+                0xEAFF_FFFE, // b .
+            ],
+        );
+        rom[0x200..0x209].copy_from_slice(b"SRAM_V113");
+        rom
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +598,8 @@ mod tests {
         assert_eq!(Kind::from_path("a.gb/zelda.gbc"), Kind::GameBoyColor);
         assert_eq!(Kind::from_path("mario.sfc"), Kind::Snes);
         assert_eq!(Kind::from_path("mario.SMC"), Kind::Snes);
+        assert_eq!(Kind::from_path("roms/gba/zelda.gba"), Kind::GameBoyAdvance);
+        assert_eq!(Kind::from_path("ZELDA.GBA"), Kind::GameBoyAdvance);
         assert_eq!(Kind::from_path("dump.bin"), Kind::Nes);
         assert_eq!(Kind::from_path("gb"), Kind::Nes);
     }
@@ -427,6 +610,82 @@ mod tests {
         assert!(load(Kind::GameBoy, b"junk").is_err());
         let err = load(Kind::Snes, b"junk").err().unwrap();
         assert!(err.contains("too small"), "{err}");
+        let err = load(Kind::GameBoyAdvance, b"junk").err().unwrap();
+        assert!(err.contains("too small for a GBA header"), "{err}");
+    }
+
+    #[test]
+    fn bios_is_only_for_the_gba() {
+        use test_roms::sram_gba;
+        let bios = vec![0u8; 0x4000];
+        let err = load_with_bios(Kind::Nes, &idle_rom(), Some(&bios))
+            .err()
+            .unwrap();
+        assert!(err.contains("--bios"), "{err}");
+        assert!(load_with_bios(Kind::GameBoyAdvance, &sram_gba(0), Some(&bios)).is_ok());
+        let err = load_with_bios(Kind::GameBoyAdvance, &sram_gba(0), Some(&bios[..100]))
+            .err()
+            .unwrap();
+        assert!(err.contains("BIOS image is 100 bytes"), "{err}");
+    }
+
+    #[test]
+    fn gba_buttons_follow_keypad_bits() {
+        use gba_core::keypad as gba;
+        assert_eq!(gba_buttons(0), 0);
+        assert_eq!(gba_buttons(pad::A | pad::START), gba::A | gba::START);
+        assert_eq!(gba_buttons(pad::L | pad::RIGHT), gba::L | gba::RIGHT);
+        assert_eq!(gba_buttons(pad::R | pad::DOWN), gba::R | gba::DOWN);
+        assert_eq!(gba_buttons(pad::X | pad::Y), 0);
+        assert_eq!(gba_buttons(0x0FFF), gba::ALL);
+    }
+
+    #[test]
+    fn gba_system_runs_frames_and_keeps_its_battery() {
+        let mut sys = load(Kind::GameBoyAdvance, &test_roms::sram_gba(0)).unwrap();
+        assert_eq!(sys.name(), "gba");
+        assert_eq!(sys.screen_size(), (240, 160));
+        assert_eq!(sys.display_size(), (240, 160));
+        assert!((sys.frame_rate() - 59.7275).abs() < 1e-3);
+        assert_eq!(sys.buttons(), pad::BASIC | pad::L | pad::R);
+        assert_eq!(sys.battery().len(), 0x8000, "32 KiB SRAM");
+        assert!(!sys.battery_dirty());
+        sys.set_audio_sample_rate(48_000.0);
+        sys.set_buttons(0, pad::START | pad::L);
+        sys.set_buttons(1, pad::A);
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            samples.clear();
+            sys.run_frame().unwrap();
+            sys.take_audio(&mut samples);
+        }
+        assert!((780..=830).contains(&samples.len()), "{}", samples.len());
+        let mut rgb = vec![0xDEAD_BEEF; 240 * 160];
+        sys.frame_rgb(&mut rgb);
+        assert!(rgb.iter().all(|&p| p <= 0xFF_FFFF));
+
+        // The game wrote its save: dirty until the frontend stores it.
+        assert!(sys.battery_dirty());
+        assert_eq!(sys.battery()[0], 0x5A);
+        let saved = sys.battery().to_vec();
+        sys.clear_battery_dirty();
+        assert!(!sys.battery_dirty());
+
+        // A fresh power-on gets the save back before its first frame.
+        let mut next = load(Kind::GameBoyAdvance, &test_roms::sram_gba(0)).unwrap();
+        next.load_battery(&saved).unwrap();
+        assert_eq!(next.battery(), &saved[..]);
+        assert!(next.load_battery(b"short").is_err());
+        sys.reset();
+        sys.run_frame().unwrap();
+    }
+
+    #[test]
+    fn machines_without_a_battery_refuse_a_save() {
+        let mut sys = load(Kind::Nes, &idle_rom()).unwrap();
+        assert!(sys.battery().is_empty());
+        assert!(!sys.battery_dirty());
+        assert!(sys.load_battery(&[0; 8192]).is_err());
     }
 
     #[test]
@@ -529,6 +788,7 @@ mod tests {
             load(Kind::Nes, &idle_rom()).unwrap(),
             load(Kind::GameBoy, &idle_gb_rom()).unwrap(),
             load(Kind::Snes, &idle_snes_rom()).unwrap(),
+            load(Kind::GameBoyAdvance, &test_roms::sram_gba(0)).unwrap(),
         ];
         let mut states = Vec::new();
         for sys in &mut machines {

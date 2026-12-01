@@ -1,6 +1,6 @@
 [package]
 name = "nes-frontend"
-description = "Windowed NES frontend using minifb and cpal (NROM games)"
+description = "Windowed NES, Game Boy, SNES and GBA frontend using minifb and cpal"
 version.workspace = true
 edition.workspace = true
 
@@ -12,6 +12,7 @@ path = "src/main.rs"
 nes-core = { path = "../nes-core" }
 gb-core = { path = "../gb-core" }
 snes-core = { path = "../snes-core" }
+gba-core = { path = "../gba-core" }
 minifb = "0.28"
 # Gamepads (evdev through udev on Linux); see README "Dependencies".
 gilrs = "0.11"

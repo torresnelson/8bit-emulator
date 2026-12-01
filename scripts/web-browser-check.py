@@ -15,9 +15,12 @@ and L/R buttons and shows a 256:240 picture. Prints the canvas height
 ratio per viewport. PREVIEWS then force other machines' layouts on the
 running page (picture aspect and the X/Y, L/R buttons, as main.js would
 set them) and repeat the layout checks with a screenshot each; a broken
-.sfc file must show the core's load error. Real Game Boy and SNES runs
-use ROM_RUNS from the shared testdata when present (skipped otherwise):
-the machine's canvas size, its buttons only, a screenshot each. Then
+.sfc file must show the core's load error. Real Game Boy, SNES and GBA
+runs use ROM_RUNS from the shared testdata when present (skipped
+otherwise): the machine's canvas size, its buttons only, a screenshot
+each. With BATTERY_ROM fetched, the GBA battery save is checked
+(check_battery): the game's save reaches IndexedDB, an imported .sav
+replaces it and survives a page reload (EXPORT .SAV gives it back). Then
 checks save states (STATE_VIEWPORTS): the STATE menu opens over the
 picture with 9 empty slots (screenshot <out-dir>/state-<viewport>.png),
 SAVE stores slot 1 (its row shows the save time), F4 loads it, F3 opens
@@ -105,6 +108,8 @@ PREVIEWS: dict[str, Preview] = {
     'snes-portrait': Preview('portrait', 256, 224, ('has-xy', 'has-lr')),
     'snes-desktop': Preview('desktop', 256, 224, ('has-xy', 'has-lr')),
     'gb-phone': Preview('phone', 160, 144, ()),
+    'gba-phone-short': Preview('phone-short', 240, 160, ('has-lr',)),
+    'gba-portrait': Preview('portrait', 240, 160, ('has-lr',)),
 }
 # Viewports for the save state run; the first one runs every step, the
 # others only check the open menu's layout.
@@ -175,7 +180,29 @@ ROM_RUNS: dict[str, RomRun] = {
     'snes-interlace-moogle': RomRun(
         'testdata/snes-peterlemon/PPU/Interlace/InterlaceMoogle/InterlaceMoogle.sfc',
         'phone', 512, 448, SNES_EXTRAS, (256, 224)),
+    # scripts/fetch-gba-testdata.sh: 240x160 at 3:2, L and R shown.
+    'gba-hello': RomRun('testdata/gba-tests/ppu/hello.gba', 'phone-844x390', 240, 160, ('L', 'R')),
+    'gba-hello-portrait': RomRun('testdata/gba-tests/ppu/hello.gba', 'portrait', 240, 160,
+                                 ('L', 'R')),
+    'gba-hello-desktop': RomRun('testdata/gba-tests/ppu/hello.gba', 'desktop', 240, 160,
+                                ('L', 'R')),
 }
+# A GBA test that writes its 32 KiB SRAM, for the battery save check.
+BATTERY_ROM = 'testdata/gba-tests/save/sram.gba'
+# The page's battery save database (one record per game).
+SAVE_RECORD_JS = '''() => new Promise((resolve, reject) => {
+  const req = indexedDB.open('retrobox-saves');
+  req.onsuccess = () => {
+    const db = req.result;
+    const all = db.transaction('saves').objectStore('saves').getAll();
+    all.onsuccess = () => {
+      db.close();
+      resolve(all.result.map((r) => [r.name, Array.from(r.data)]));
+    };
+    all.onerror = () => reject(all.error);
+  };
+  req.onerror = () => reject(req.error);
+})'''
 
 
 class DarkMode(NamedTuple):
@@ -642,6 +669,61 @@ def check_save_states(page: Page, url: str, rom: Path, shot: Path,
     return problems
 
 
+def export_battery(page: Page) -> bytes | None:
+    '''EXPORT .SAV from the state menu: the downloaded bytes.'''
+    page.click('#state-open')
+    with page.expect_download() as info:
+        page.click('#save-export')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / info.value.suggested_filename
+        info.value.save_as(path)
+        print(f'  export {info.value.suggested_filename}, {path.stat().st_size} bytes')
+        return path.read_bytes() if path.name.endswith('.sav') else None
+
+
+def check_battery(page: Page, url: str, rom: Path) -> list[str]:
+    '''The GBA battery save: the game's writes reach IndexedDB, an
+    imported .sav replaces them and is restored after a page reload.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    page.goto(url)
+    page.set_input_files('#rom-input', str(rom))
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    if 'has-battery' not in (page.locator('#console').get_attribute('class') or ''):
+        problems.append('the console is not marked .has-battery')
+    page.wait_for_timeout(2500)
+    records = page.evaluate(SAVE_RECORD_JS)
+    if len(records) != 1 or len(records[0][1]) != 0x8000:
+        return problems + [f'{len(records)} battery saves stored, want one of 32768 bytes']
+    written = bytes(records[0][1])
+    used = sum(1 for b in written if b not in (0, 0xFF))
+    print(f'  stored {records[0][0]!r}: {len(written)} bytes, {used} in use')
+    if used == 0:
+        problems.append('the stored battery save is blank')
+    # A save with a marker where the test does not write.
+    marked = written[:-4] + b'RBX!'
+    page.click('#state-open')
+    page.set_input_files('#state-input', {
+        'name': 'test.sav', 'mimeType': 'application/octet-stream', 'buffer': marked})
+    problems += wait_toast(page, 'SAVE FILE LOADED')
+    page.click('#state-open')
+    page.set_input_files('#state-input', {
+        'name': 'junk.sav', 'mimeType': 'application/octet-stream', 'buffer': b'junk'})
+    problems += wait_toast(page, 'SAVE FILE REJECTED: ')
+    page.reload()
+    page.set_input_files('#rom-input', str(rom))
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    page.wait_for_timeout(1500)
+    exported = export_battery(page)
+    problems += wait_toast(page, 'SAVE FILE EXPORTED')
+    if exported is None or exported[-4:] != b'RBX!':
+        tail = None if exported is None else exported[-4:]
+        problems.append(f'the imported save did not survive a reload (export ends {tail!r})')
+    if len(page.evaluate(SAVE_RECORD_JS)) != 1:
+        problems.append('a reload added a second battery save for the same game')
+    return problems
+
+
 def check_unsupported(page: Page, url: str) -> list[str]:
     '''Broken ROM files show the core's load error.'''
     problems: list[str] = []
@@ -735,6 +817,15 @@ def main(argv: list[str]) -> int:
                                               other if other.is_file() else None)
                     problems += [f'save states {name}: {m}' for m in found]
                     page.close()
+                battery_rom = root / BATTERY_ROM
+                if battery_rom.is_file():
+                    page = browser.new_page(accept_downloads=True)
+                    print(f'battery save: {BATTERY_ROM}')
+                    problems += [f'battery save: {m}'
+                                 for m in check_battery(page, url, battery_rom)]
+                    page.close()
+                else:
+                    print(f'battery save: skipped, {BATTERY_ROM} not fetched')
                 page = browser.new_page()
                 print('load errors:')
                 problems += [f'load error: {m}' for m in check_unsupported(page, url)]

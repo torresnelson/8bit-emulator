@@ -1,10 +1,12 @@
 //! Windowed emulator frontend:
-//! `nes [--mute] [--input-config <path>] [--print-controls] <rom>`.
+//! `nes [--mute] [--input-config <path>] [--bios <path>] [--print-controls] <rom>`.
 //!
 //! The ROM file extension picks the machine (see [`system`]): `.gb` and
 //! `.gbc` run the Game Boy (DMG or CGB from the cartridge header), `.sfc`
-//! and `.smc` the SNES, anything else the NES. The window follows the
-//! machine's picture size (NES 256x240, Game Boy 160x144, SNES 256x224),
+//! and `.smc` the SNES, `.gba` the Game Boy Advance (with an optional
+//! BIOS image, `--bios`), anything else the NES. The window follows the
+//! machine's picture size (NES 256x240, Game Boy 160x144, SNES 256x224,
+//! Game Boy Advance 240x160),
 //! scaled by an integer factor to about [`TARGET_HEIGHT`] pixels; SNES
 //! hi-res and interlaced frames (512 wide, 448 lines) are squeezed into
 //! that window at the base aspect (see [`system::display_size`]), and the
@@ -14,13 +16,16 @@
 //! gamepads, see [`input`]. `F2` saves the machine state to the
 //! selected slot next to the ROM, `F4` loads it back and `F3` opens the
 //! slot selector over the paused game (see [`state`] and
-//! [`slot_menu`]). Sound goes to the default output device
+//! [`slot_menu`]). A cartridge's battery save (GBA) is read from
+//! `<rom>.sav` at start and written back when the game changes it (see
+//! [`battery`]). Sound goes to the default output device
 //! through `cpal` (see [`audio`] for how it stays in sync); without a
 //! device it prints one warning and runs silently. Only the mappers listed
 //! by `nes_core::SUPPORTED_MAPPERS` are supported; other cartridges are
 //! rejected with an error message.
 
 mod audio;
+mod battery;
 mod input;
 mod slot_menu;
 mod state;
@@ -32,7 +37,7 @@ use std::time::{Duration, Instant};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 
 /// Window height the integer scale aims for: 3x for the NES and SNES,
-/// 5x for the Game Boy (minifb has no free scale mode, so the frontend
+/// 4x for the Game Boy Advance, 5x for the Game Boy (minifb has no free scale mode, so the frontend
 /// scales the buffer itself).
 const TARGET_HEIGHT: usize = 720;
 /// Upper bound on emulated time per window update, so a stalled window
@@ -43,16 +48,19 @@ const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
 const STATUS_TIME: Duration = Duration::from_secs(3);
 
 fn usage() -> String {
-    "usage: nes [--mute] [--input-config <path>] [--print-controls] <rom>\n\
-     <rom>: a .nes, .gb, .gbc, .sfc or .smc file\n\
+    "usage: nes [--mute] [--input-config <path>] [--bios <path>] [--print-controls] <rom>\n\
+     <rom>: a .nes, .gb, .gbc, .sfc, .smc or .gba file\n\
      --mute: no sound (does not open an audio device)\n\
+     --bios <path>: 16 KiB Game Boy Advance BIOS image to boot through\n  \
+     (default: none, BIOS calls are emulated)\n\
      --input-config <path>: keyboard mapping file (default:\n  \
      $XDG_CONFIG_HOME/retrobox/nes-input.conf if it exists,\n  \
      else the same file in the old 8bit-emulator directory)\n\
      --print-controls: print the effective controls and exit\n\
      F2 = save state to the selected slot (slot 1: <rom>.state next to\n  \
      the ROM, slot N: <rom>.N.state), F3 = save slot menu, F4 = load state,\n\
-     F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping"
+     F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping\n\
+     battery saves (GBA) are kept in <rom>.sav next to the ROM"
         .to_string()
 }
 
@@ -62,6 +70,7 @@ struct Options {
     rom: Option<String>,
     mute: bool,
     input_config: Option<String>,
+    bios: Option<String>,
     print_controls: bool,
 }
 
@@ -73,6 +82,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
             "-h" | "--help" => return Err(usage()),
             "--mute" => opts.mute = true,
             "--print-controls" => opts.print_controls = true,
+            "--bios" => {
+                opts.bios = Some(
+                    args.next()
+                        .ok_or_else(|| format!("--bios needs a path\n{}", usage()))?,
+                );
+            }
             "--input-config" => {
                 opts.input_config = Some(
                     args.next()
@@ -149,7 +164,20 @@ fn run() -> Result<(), String> {
     let mute = opts.mute;
     let kind = system::Kind::from_path(&path);
     let rom = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let mut machine = system::load(kind, &rom).map_err(|e| format!("cannot load {path}: {e}"))?;
+    let bios = match &opts.bios {
+        Some(bios) => Some(std::fs::read(bios).map_err(|e| format!("cannot read {bios}: {e}"))?),
+        None => None,
+    };
+    let mut machine = system::load_with_bios(kind, &rom, bios.as_deref())
+        .map_err(|e| format!("cannot load {path}: {e}"))?;
+    let rom_path = std::path::Path::new(&path);
+    // The game reads its battery save when it boots: load it first.
+    let mut saver = battery::Saver::new(battery::sav_path(rom_path));
+    if battery::load(machine.as_mut(), saver.path())? {
+        println!("battery save loaded: {}", saver.path().display());
+    } else if !machine.battery().is_empty() {
+        println!("battery save: {} (new)", saver.path().display());
+    }
 
     // The window follows the logical size, so it keeps its size when a
     // SNES game switches to hi-res or interlace mid-play.
@@ -160,7 +188,6 @@ fn run() -> Result<(), String> {
         .file_name()
         .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
     let title = format!("{} - {name}", machine.name());
-    let rom_path = std::path::Path::new(&path);
     let mut slot = state::FIRST_SLOT;
     let mut status_until: Option<Instant> = None;
     let mut window = Window::new(
@@ -203,7 +230,10 @@ fn run() -> Result<(), String> {
     // game until released, so closing the menu does not press them.
     let mut held_from_menu: Vec<Key> = Vec::new();
 
-    while window.is_open() {
+    let outcome = loop {
+        if !window.is_open() {
+            break Ok(());
+        }
         pads.poll();
         let mut status = None;
         if let Some(open) = &mut menu {
@@ -253,7 +283,7 @@ fn run() -> Result<(), String> {
             }
         } else {
             if window.is_key_pressed(Key::Escape, KeyRepeat::No) {
-                break;
+                break Ok(());
             }
             held_from_menu.retain(|&key| window.is_key_down(key));
             for port in 0..2 {
@@ -286,6 +316,10 @@ fn run() -> Result<(), String> {
                 status = Some(report(loaded.map(|()| "loaded"), slot, &slot_path));
             }
         }
+        if let Err(e) = saver.flush(machine.as_mut(), false) {
+            eprintln!("{e}");
+            status = Some(format!("battery save failed: {e}"));
+        }
         if let Some(line) = status {
             window.set_title(&format!("{title} - {line}"));
             status_until = Some(Instant::now() + STATUS_TIME);
@@ -301,11 +335,16 @@ fn run() -> Result<(), String> {
             // Paused: no emulated time builds up behind the menu.
             time_budget = 0.0;
         }
+        let mut stopped = None;
         while time_budget >= frame_period {
             time_budget -= frame_period;
-            machine
-                .run_frame()
-                .map_err(|e| format!("emulation stopped: {e}"))?;
+            if let Err(e) = machine.run_frame() {
+                stopped = Some(format!("emulation stopped: {e}"));
+                break;
+            }
+        }
+        if let Some(e) = stopped {
+            break Err(e);
         }
         if let Some(audio) = &audio {
             machine.take_audio(&mut samples);
@@ -324,11 +363,17 @@ fn run() -> Result<(), String> {
             // The paused picture stays underneath, dimmed.
             slot_menu::draw(&mut buffer, window_width, scale, open);
         }
-        window
-            .update_with_buffer(&buffer, window_width, window_height)
-            .map_err(|e| format!("cannot update window: {e}"))?;
+        if let Err(e) = window.update_with_buffer(&buffer, window_width, window_height) {
+            break Err(format!("cannot update window: {e}"));
+        }
+    };
+    // Whatever ended the loop, keep what the game saved.
+    match saver.flush(machine.as_mut(), true) {
+        Ok(true) => println!("battery save written: {}", saver.path().display()),
+        Ok(false) => {}
+        Err(e) => eprintln!("{e}"),
     }
-    Ok(())
+    outcome
 }
 
 fn main() -> ExitCode {
@@ -362,15 +407,21 @@ mod tests {
         let o = args(&["--input-config", "k.conf", "game.nes"]).unwrap();
         assert_eq!(o.input_config.as_deref(), Some("k.conf"));
         assert!(args(&["game.nes", "--input-config"]).is_err());
+        let o = args(&["--bios", "gba_bios.bin", "game.gba"]).unwrap();
+        assert_eq!(o.bios.as_deref(), Some("gba_bios.bin"));
+        assert_eq!(o.rom.as_deref(), Some("game.gba"));
+        assert!(args(&["game.gba", "--bios"]).is_err());
         let o = args(&["--print-controls"]).unwrap();
         assert!(o.print_controls && o.rom.is_none());
     }
 
     #[test]
     fn window_follows_picture_size() {
-        // NES 256x240 and SNES 256x224 at 3x, Game Boy 160x144 at 5x.
+        // NES 256x240 and SNES 256x224 at 3x, Game Boy Advance 240x160
+        // at 4x, Game Boy 160x144 at 5x.
         assert_eq!(window_scale(240), 3);
         assert_eq!(window_scale(224), 3);
+        assert_eq!(window_scale(160), 4);
         assert_eq!(window_scale(144), 5);
         assert_eq!(window_scale(1000), 1);
         assert_eq!(window_scale(0), TARGET_HEIGHT);
@@ -378,7 +429,7 @@ mod tests {
 
     #[test]
     fn scale_frame_replicates_pixels() {
-        for (width, height) in [(256, 240), (160, 144), (256, 224)] {
+        for (width, height) in [(256, 240), (160, 144), (256, 224), (240, 160)] {
             let scale = window_scale(height);
             let (out_w, out_h) = (width * scale, height * scale);
             let mut frame = vec![0x0F0F0F; width * height];

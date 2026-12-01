@@ -402,11 +402,15 @@ in IndexedDB too, one per ROM (keyed by its hash, so a Game Boy game
 keeps its save in every `GB (DMG) GAMES` mode), restored before the
 game starts and stored about a second after the game writes them (and
 when the page is hidden). Only Game Boy cartridges with a battery
-save; the save is the cartridge RAM alone, without the MBC3 clock, so
-a clock game's time is not kept across reloads (save states keep it).
+save. MBC3 clock cartridges append the usual 48-byte RTC footer of
+other emulators to the RAM (a footer alone without RAM), stamped with
+the wall clock and stored again whenever the page is hidden or another
+game loads, so the game's clock runs on by the time the page was
+closed (it pauses while the page is open in a background tab).
 `EXPORT .SAV` in the STATE menu downloads `<rom name>.sav`; `IMPORT`
-(or a drop) of a `.sav` file of exactly the RAM size replaces it and
-restarts the game.
+(or a drop) of a `.sav` file of the RAM size, or on clock cartridges
+the RAM size plus a 48- or 44-byte footer, replaces it and restarts
+the game.
 
 `GB (DMG) GAMES` at the bottom of the STATE menu is the page's version
 of `--gb-palette`, with the same ids: `DMG (GREEN SHADES)` (the

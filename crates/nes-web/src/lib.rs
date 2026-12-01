@@ -29,11 +29,15 @@
 //!    else see `nes_message_*`: another game's state, a damaged file).
 //! 5. Battery saves (GBA and battery Game Boy carts, a `.sav` file): right
 //!    after loading the game, copy a stored save into
-//!    `nes_state_buffer(len)` and call `nes_load_battery()` (0 = ok).
+//!    `nes_state_buffer(len)` and call `nes_load_battery(now)` (0 = ok).
 //!    `nes_battery_len()` is 0 when the cartridge has none; while it
 //!    runs, `nes_battery_dirty()` turns 1 when the game wrote to it, then
-//!    read `nes_battery_len()` bytes at `nes_battery_ptr()`, store them
-//!    and call `nes_battery_clear_dirty()`.
+//!    read `nes_battery_len()` bytes at `nes_battery_ptr(now)`, store
+//!    them and call `nes_battery_clear_dirty()`. `now` is the wall clock
+//!    in Unix seconds (`Date.now() / 1000`; wasm has no clock): Game Boy
+//!    MBC3 clock carts (`nes_battery_clock()` = 1) end their save with
+//!    the clock footer stamped with it, so the page stores their save
+//!    again when it is hidden, dirty or not.
 //! 6. DMG-only Game Boy cartridges: copy a [`DMG_MODES`] id (UTF-8)
 //!    into `nes_state_buffer(len)` and call `nes_set_dmg_mode()` (0 =
 //!    stored, 3 = stored and the running DMG-only game restarted with
@@ -45,6 +49,7 @@ use std::cell::RefCell;
 
 use std::cell::Cell;
 
+use gb_core::mbc::{RTC_FOOTER_SIZE, RTC_FOOTER_SIZE_32};
 use gb_core::{CgbSupport, GameBoy, Model};
 use gba_core::Gba;
 use nes_core::{Error, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
@@ -127,13 +132,24 @@ pub trait Machine {
     /// buffered is dropped.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
     /// The battery save (the cartridge's save memory, a `.sav` file);
-    /// empty when the cartridge has none.
-    fn battery(&self) -> &[u8] {
+    /// empty when the cartridge has none. A cartridge clock appends its
+    /// footer stamped with `now_unix`, the wall clock in Unix seconds.
+    fn battery(&mut self, _now_unix: u64) -> &[u8] {
         &[]
     }
+    /// Size of [`Machine::battery`] in bytes, 0 without a save.
+    fn battery_len(&self) -> usize {
+        0
+    }
+    /// Whether the battery save ends with a clock footer, whose stamp
+    /// goes stale as time passes (store it when the page is hidden).
+    fn battery_clock(&self) -> bool {
+        false
+    }
     /// Restores a battery save. Call it before the first frame: games
-    /// read their save when they boot.
-    fn load_battery(&mut self, _data: &[u8]) -> Result<(), String> {
+    /// read their save when they boot. A clock footer advances by the
+    /// time between its stamp and `now_unix`.
+    fn load_battery(&mut self, _data: &[u8], _now_unix: u64) -> Result<(), String> {
         Err("this cartridge has no battery save".to_string())
     }
     /// Whether the battery save changed since
@@ -382,6 +398,9 @@ pub struct WebGb {
     /// [`Machine::battery_dirty`] compares against this copy; the page
     /// asks once a second at most, not per frame.
     stored: Vec<u8>,
+    /// The save as [`Machine::battery`] last built it: the battery RAM
+    /// plus the MBC3 clock footer.
+    save: Vec<u8>,
 }
 
 impl WebGb {
@@ -409,12 +428,27 @@ impl WebGb {
             rgba: vec![0xFF00_0000; GameBoy::WIDTH * GameBoy::HEIGHT],
             audio: Vec::new(),
             stored,
+            save: Vec::new(),
         })
     }
 
     /// Hardware the game runs on.
     pub fn model(&self) -> Model {
         self.gb.model()
+    }
+}
+
+/// Unix seconds from the page's `Date.now() / 1000` (fractions dropped;
+/// negative or NaN times read as 0).
+fn unix_seconds(now: f64) -> u64 {
+    now as u64
+}
+
+/// Restores a clock footer taken with `rtc_footer(0)` from the same
+/// cartridge into `gb`: the same stamp on both sides adds no time.
+fn carry_clock(footer: Option<[u8; RTC_FOOTER_SIZE]>, gb: &mut GameBoy) {
+    if let Some(footer) = footer {
+        let _ = gb.load_rtc_footer(&footer, 0);
     }
 }
 
@@ -464,8 +498,13 @@ impl Machine for WebGb {
         }
     }
 
+    /// The core's reset rebuilds the cartridge, clock included; the
+    /// cartridge clock has its own battery and keeps running, so carry
+    /// it over.
     fn reset(&mut self) {
+        let clock = self.gb.rtc_footer(0);
         self.gb.reset();
+        carry_clock(clock, &mut self.gb);
     }
 
     fn save_state(&self) -> Vec<u8> {
@@ -505,6 +544,7 @@ impl Machine for WebGb {
         if next.gb.bus.cartridge.ram().len() == ram.len() {
             next.gb.bus.cartridge.ram_mut().copy_from_slice(ram);
         }
+        carry_clock(self.gb.rtc_footer(0), &mut next.gb);
         next.gb.set_audio_sample_rate(self.gb.bus.apu.sample_rate());
         // Unsaved writes stay dirty across the restart.
         next.stored = std::mem::take(&mut self.stored);
@@ -512,22 +552,76 @@ impl Machine for WebGb {
         true
     }
 
-    fn battery(&self) -> &[u8] {
-        self.gb.battery_ram().unwrap_or_default()
+    /// The battery RAM, then the clock footer on MBC3 clock carts (a
+    /// footer-only save without RAM).
+    fn battery(&mut self, now_unix: u64) -> &[u8] {
+        self.save.clear();
+        self.save
+            .extend_from_slice(self.gb.battery_ram().unwrap_or_default());
+        if let Some(footer) = self.gb.rtc_footer(now_unix) {
+            self.save.extend_from_slice(&footer);
+        }
+        &self.save
     }
 
-    fn load_battery(&mut self, data: &[u8]) -> Result<(), String> {
-        self.gb.load_battery_ram(data).map_err(|e| e.to_string())?;
-        self.stored = data.to_vec();
+    fn battery_len(&self) -> usize {
+        let ram = self.gb.battery_ram().map_or(0, <[u8]>::len);
+        ram + if self.gb.has_rtc() {
+            RTC_FOOTER_SIZE
+        } else {
+            0
+        }
+    }
+
+    fn battery_clock(&self) -> bool {
+        self.gb.has_rtc()
+    }
+
+    /// Splits `data` at the RAM size: on a clock cart a 48 or 44 byte
+    /// rest is the clock footer, and a RAM-only save (an older one)
+    /// keeps the running clock. Other sizes are refused; a refused save
+    /// changes nothing.
+    fn load_battery(&mut self, data: &[u8], now_unix: u64) -> Result<(), String> {
+        let ram_len = self.gb.battery_ram().map_or(0, <[u8]>::len);
+        let clock = self.gb.has_rtc();
+        let (ram, footer) = match data.len().checked_sub(ram_len) {
+            Some(RTC_FOOTER_SIZE | RTC_FOOTER_SIZE_32) if clock => data.split_at(ram_len),
+            _ => (data, &[][..]),
+        };
+        if footer.is_empty() {
+            if clock && ram_len == 0 {
+                return Err(format!(
+                    "save is {} bytes, the cartridge clock is {RTC_FOOTER_SIZE} (or {RTC_FOOTER_SIZE_32})",
+                    data.len()
+                ));
+            }
+            return match self.gb.load_battery_ram(data) {
+                Ok(()) => {
+                    self.stored = data.to_vec();
+                    Ok(())
+                }
+                Err(e) if clock => Err(format!(
+                    "{e}, plus {RTC_FOOTER_SIZE} (or {RTC_FOOTER_SIZE_32}) for the clock"
+                )),
+                Err(e) => Err(e.to_string()),
+            };
+        }
+        self.gb
+            .load_rtc_footer(footer, now_unix)
+            .map_err(|e| e.to_string())?;
+        if ram_len > 0 {
+            self.gb.load_battery_ram(ram).map_err(|e| e.to_string())?;
+        }
+        self.stored = ram.to_vec();
         Ok(())
     }
 
     fn battery_dirty(&self) -> bool {
-        self.battery() != self.stored.as_slice()
+        self.gb.battery_ram().unwrap_or_default() != self.stored.as_slice()
     }
 
     fn clear_battery_dirty(&mut self) {
-        self.stored = self.battery().to_vec();
+        self.stored = self.gb.battery_ram().unwrap_or_default().to_vec();
     }
 }
 
@@ -730,11 +824,15 @@ impl Machine for WebGba {
         self.gba.load_state(data).map_err(|e| e.to_string())
     }
 
-    fn battery(&self) -> &[u8] {
+    fn battery(&mut self, _now_unix: u64) -> &[u8] {
         self.gba.save_data()
     }
 
-    fn load_battery(&mut self, data: &[u8]) -> Result<(), String> {
+    fn battery_len(&self) -> usize {
+        self.gba.save_data().len()
+    }
+
+    fn load_battery(&mut self, data: &[u8], _now_unix: u64) -> Result<(), String> {
         self.gba.load_save_data(data).map_err(|e| e.to_string())
     }
 
@@ -935,12 +1033,14 @@ pub extern "C" fn nes_load_state() -> i32 {
 }
 
 /// Restores the state buffer (see `nes_state_buffer`) as the game's
-/// battery save; call it right after loading the game. Returns 0, 1 with
-/// the reason in `nes_message_*` (no battery, wrong size), or 2 without a
-/// loaded game.
+/// battery save; call it right after loading the game. `now` is the
+/// wall clock in Unix seconds: a clock footer in the save advances by
+/// the time since it was stamped. Returns 0, 1 with the reason in
+/// `nes_message_*` (no battery, wrong size), or 2 without a loaded game.
 #[unsafe(no_mangle)]
-pub extern "C" fn nes_load_battery() -> i32 {
-    let result = STATE.with_borrow(|data| with_machine(None, |m| Some(m.load_battery(data))));
+pub extern "C" fn nes_load_battery(now: f64) -> i32 {
+    let now = unix_seconds(now);
+    let result = STATE.with_borrow(|data| with_machine(None, |m| Some(m.load_battery(data, now))));
     match result {
         Some(Ok(())) => 0,
         Some(Err(e)) => set_message(e),
@@ -952,13 +1052,24 @@ pub extern "C" fn nes_load_battery() -> i32 {
 /// without a game).
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_battery_len() -> usize {
-    with_machine(0, |m| m.battery().len())
+    with_machine(0, |m| m.battery_len())
 }
 
-/// Address of the battery save (`nes_battery_len()` bytes), or null.
+/// Address of the battery save (`nes_battery_len()` bytes), or null. A
+/// clock footer at its end is stamped with `now`, the wall clock in Unix
+/// seconds. It may grow wasm memory: take views after the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn nes_battery_ptr() -> *const u8 {
-    with_machine(std::ptr::null(), |m| m.battery().as_ptr())
+pub extern "C" fn nes_battery_ptr(now: f64) -> *const u8 {
+    let now = unix_seconds(now);
+    with_machine(std::ptr::null(), |m| m.battery(now).as_ptr())
+}
+
+/// 1 when the battery save ends with a cartridge clock footer (Game Boy
+/// MBC3 clock carts), which the page stores again when it is hidden so
+/// the stamp stays current; else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_battery_clock() -> i32 {
+    with_machine(0, |m| i32::from(m.battery_clock()))
 }
 
 /// 1 when the game wrote to its battery save since the last
@@ -1438,22 +1549,22 @@ mod tests {
     #[test]
     fn battery_saves_per_machine() {
         let mut gba = load_machine(SYSTEM_GBA, &sram_gba()).unwrap();
-        assert_eq!(gba.battery().len(), 0x8000);
+        assert_eq!(gba.battery(0).len(), 0x8000);
         assert!(!gba.battery_dirty());
         gba.run_frame().unwrap();
         assert!(gba.battery_dirty(), "the game wrote its save");
-        assert_eq!(gba.battery()[0], 0x5A);
-        let saved = gba.battery().to_vec();
+        assert_eq!(gba.battery(0)[0], 0x5A);
+        let saved = gba.battery(0).to_vec();
         gba.clear_battery_dirty();
         assert!(!gba.battery_dirty());
         let mut next = load_machine(SYSTEM_GBA, &sram_gba()).unwrap();
-        next.load_battery(&saved).unwrap();
-        assert_eq!(next.battery(), &saved[..]);
-        assert!(next.load_battery(b"short").is_err());
+        next.load_battery(&saved, 0).unwrap();
+        assert_eq!(next.battery(0), &saved[..]);
+        assert!(next.load_battery(b"short", 0).is_err());
         // The other machines have none and refuse one.
         let mut nes = load_machine(SYSTEM_NES, &red_screen_rom()).unwrap();
-        assert!(nes.battery().is_empty() && !nes.battery_dirty());
-        assert!(nes.load_battery(&saved).is_err());
+        assert!(nes.battery(0).is_empty() && !nes.battery_dirty());
+        assert!(nes.load_battery(&saved, 0).is_err());
     }
 
     /// [`idle_gb_rom`] on an MBC1 with 8 KiB battery RAM (or without
@@ -1483,27 +1594,27 @@ mod tests {
     fn gb_battery_saves_survive_reloads_and_mode_changes() {
         let rom = battery_gb_rom(true);
         let mut gb = load_machine(SYSTEM_GB, &rom).unwrap();
-        assert_eq!(gb.battery().len(), 0x2000);
+        assert_eq!(gb.battery(0).len(), 0x2000);
         assert!(!gb.battery_dirty());
         gb.run_frame().unwrap();
         assert!(gb.battery_dirty(), "the game wrote its save");
-        assert_eq!(&gb.battery()[..4], b"\x01SAV");
-        let saved = gb.battery().to_vec();
+        assert_eq!(&gb.battery(0)[..4], b"\x01SAV");
+        let saved = gb.battery(0).to_vec();
         gb.clear_battery_dirty();
         assert!(!gb.battery_dirty());
         // A reload: the page uploads the stored save before frame one.
         let mut next = load_machine(SYSTEM_GB, &rom).unwrap();
-        next.load_battery(&saved).unwrap();
+        next.load_battery(&saved, 0).unwrap();
         assert!(!next.battery_dirty(), "restored, not changed");
         next.run_frame().unwrap();
-        assert_eq!(next.battery()[0], 2, "booted on the restored save");
-        assert!(next.load_battery(b"short").is_err());
+        assert_eq!(next.battery(0)[0], 2, "booted on the restored save");
+        assert!(next.load_battery(b"short", 0).is_err());
         // A mode change restarts the game on its RAM; the unsaved boot
         // count stays dirty.
         assert!(next.set_dmg_mode(Model::Cgb, 0));
         assert!(next.battery_dirty());
         next.run_frame().unwrap();
-        assert_eq!(next.battery()[0], 3);
+        assert_eq!(next.battery(0)[0], 3);
         next.clear_battery_dirty();
         assert!(next.set_dmg_mode(Model::Dmg, 0));
         assert!(!next.battery_dirty(), "the restart alone writes nothing");
@@ -1514,16 +1625,196 @@ mod tests {
         for rom in [battery_gb_rom(false), idle_gb_rom()] {
             let mut gb = load_machine(SYSTEM_GB, &rom).unwrap();
             gb.run_frame().unwrap();
-            assert!(gb.battery().is_empty() && !gb.battery_dirty());
-            assert!(gb.load_battery(&[0; 0x2000]).is_err());
+            assert!(gb.battery(0).is_empty() && !gb.battery_dirty());
+            assert!(gb.load_battery(&[0; 0x2000], 0).is_err());
         }
+    }
+
+    /// [`battery_gb_rom`] on an MBC3 with the clock: `cart` $10
+    /// (TIMER+RAM+BATTERY, 8 KiB) or $0F (TIMER+BATTERY, no RAM; the
+    /// game's writes go nowhere).
+    fn clock_gb_rom(cart: u8) -> Vec<u8> {
+        let mut rom = battery_gb_rom(true);
+        rom[0x147] = cart;
+        rom[0x149] = if cart == 0x10 { 0x02 } else { 0x00 };
+        rom[0x14D] = rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        rom
+    }
+
+    /// A fixed wall clock for the tests, in Unix seconds.
+    const NOW: u64 = 1_790_000_000;
+
+    /// Seconds, minutes and hours registers of a 48-byte clock footer
+    /// (little-endian 32-bit words: S, M, H, DL, DH, the latched copy,
+    /// then the 64-bit time stamp).
+    fn footer_time(footer: &[u8]) -> (u32, u32, u32) {
+        let word = |i: usize| u32::from_le_bytes(footer[i * 4..i * 4 + 4].try_into().unwrap());
+        (word(0), word(1), word(2))
+    }
+
+    #[test]
+    fn gb_clock_saves_append_the_footer_and_round_trip() {
+        let rom = clock_gb_rom(0x10);
+        let mut gb = WebGb::load(&rom).unwrap();
+        assert!(gb.battery_clock());
+        assert_eq!(gb.battery_len(), 0x2000 + RTC_FOOTER_SIZE);
+        gb.run_frame().unwrap();
+        assert!(gb.battery_dirty(), "the game wrote its RAM");
+        let saved = gb.battery(NOW).to_vec();
+        assert_eq!(saved.len(), gb.battery_len());
+        assert_eq!(&saved[..4], b"\x01SAV");
+        let footer = &saved[0x2000..];
+        assert_eq!(&footer[40..], &NOW.to_le_bytes(), "stamped with now");
+        gb.clear_battery_dirty();
+        assert!(!gb.battery_dirty());
+        // Only RAM writes make the save dirty, not the running clock.
+        gb.run_frame().unwrap();
+        assert!(!gb.battery_dirty());
+
+        // A reload at the same time: the same save, and the game boots
+        // on its RAM.
+        let mut next = WebGb::load(&rom).unwrap();
+        next.load_battery(&saved, NOW).unwrap();
+        assert!(!next.battery_dirty(), "restored, not changed");
+        assert_eq!(next.battery(NOW), &saved[..]);
+        next.run_frame().unwrap();
+        assert_eq!(next.battery(NOW)[0], 2, "booted on the restored save");
+
+        // A GB (DMG) GAMES restart keeps the clock.
+        let mut ticking = WebGb::load(&rom).unwrap();
+        ticking.load_battery(&saved, NOW + 3_661).unwrap();
+        assert!(ticking.set_dmg_mode(Model::Cgb, 0));
+        let footer = ticking.battery(NOW).to_vec();
+        assert_eq!(footer_time(&footer[0x2000..]), (1, 1, 1));
+        // So does the reset button (the page presses it after IMPORT).
+        ticking.reset();
+        let footer = ticking.battery(NOW).to_vec();
+        assert_eq!(footer_time(&footer[0x2000..]), (1, 1, 1));
+    }
+
+    #[test]
+    fn gb_clock_runs_on_between_loads() {
+        let rom = clock_gb_rom(0x10);
+        let mut gb = WebGb::load(&rom).unwrap();
+        let saved = gb.battery(NOW).to_vec();
+        assert_eq!(footer_time(&saved[0x2000..]), (0, 0, 0));
+        // Loaded an hour, a minute and a second later.
+        let mut next = WebGb::load(&rom).unwrap();
+        next.load_battery(&saved, NOW + 3_661).unwrap();
+        let later = next.battery(NOW + 3_661).to_vec();
+        assert_eq!(footer_time(&later[0x2000..]), (1, 1, 1));
+        assert_eq!(&later[0x2000 + 40..], &(NOW + 3_661).to_le_bytes());
+    }
+
+    #[test]
+    fn gb_clock_without_ram_saves_only_the_footer() {
+        let rom = clock_gb_rom(0x0F);
+        let mut gb = WebGb::load(&rom).unwrap();
+        assert!(gb.battery_clock());
+        assert_eq!(gb.battery_len(), RTC_FOOTER_SIZE);
+        gb.run_frame().unwrap();
+        assert!(!gb.battery_dirty(), "no RAM to write");
+        let saved = gb.battery(NOW).to_vec();
+        assert_eq!(saved.len(), RTC_FOOTER_SIZE);
+        let mut next = WebGb::load(&rom).unwrap();
+        next.load_battery(&saved, NOW + 61).unwrap();
+        assert_eq!(footer_time(next.battery(NOW + 61)), (1, 1, 0));
+        let error = next.load_battery(&[], NOW).unwrap_err();
+        assert!(error.contains("clock"), "{error}");
+        assert!(next.load_battery(&[0; 0x2000], NOW).is_err());
+    }
+
+    #[test]
+    fn gb_clock_imports_a_44_byte_footer() {
+        let rom = clock_gb_rom(0x10);
+        let mut gb = WebGb::load(&rom).unwrap();
+        let mut saved = gb.battery(NOW).to_vec();
+        // The older footer: the same registers, a 32-bit time stamp.
+        saved.truncate(0x2000 + 40);
+        saved.extend_from_slice(&(NOW as u32).to_le_bytes());
+        saved[0] = 0x42;
+        assert_eq!(saved.len(), 0x2000 + RTC_FOOTER_SIZE_32);
+        let mut next = WebGb::load(&rom).unwrap();
+        next.load_battery(&saved, NOW + 120).unwrap();
+        let back = next.battery(NOW + 120).to_vec();
+        assert_eq!(back.len(), 0x2000 + RTC_FOOTER_SIZE, "exported as 48 bytes");
+        assert_eq!(back[0], 0x42);
+        assert_eq!(footer_time(&back[0x2000..]), (0, 2, 0));
+    }
+
+    #[test]
+    fn gb_clock_saves_refuse_other_sizes() {
+        let rom = clock_gb_rom(0x10);
+        let mut gb = WebGb::load(&rom).unwrap();
+        let before = gb.battery(NOW).to_vec();
+        for len in [
+            0,
+            4,
+            0x2000 - 1,
+            0x2000 + 10,
+            0x2000 + 47,
+            0x2000 + 49,
+            0x4000,
+        ] {
+            let error = gb.load_battery(&vec![0x77; len], NOW).unwrap_err();
+            assert!(error.contains("clock"), "{len} bytes: {error}");
+        }
+        assert_eq!(gb.battery(NOW), &before[..], "refused saves change nothing");
+        // An older RAM-only save loads and keeps the running clock.
+        gb.load_battery(&[0x33; 0x2000], NOW).unwrap();
+        let back = gb.battery(NOW).to_vec();
+        assert_eq!(back[0], 0x33);
+        assert_eq!(&back[0x2000..], &before[0x2000..]);
+        // A cart without the clock refuses a footer.
+        let mut plain = WebGb::load(&battery_gb_rom(true)).unwrap();
+        assert!(!plain.battery_clock());
+        assert_eq!(plain.battery_len(), 0x2000);
+        assert!(plain.load_battery(&before, NOW).is_err());
+    }
+
+    #[test]
+    fn c_abi_gb_clock_save() {
+        let rom = clock_gb_rom(0x10);
+        let buf = nes_rom_buffer(rom.len());
+        // SAFETY: `buf` points to `rom.len()` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(rom.as_ptr(), buf, rom.len()) };
+        assert_eq!(nes_load_system(SYSTEM_GB), 0);
+        assert_eq!(nes_battery_clock(), 1);
+        let len = nes_battery_len();
+        assert_eq!(len, 0x2000 + RTC_FOOTER_SIZE);
+        let ptr = nes_battery_ptr(NOW as f64 + 0.75);
+        // SAFETY: the battery holds `nes_battery_len()` bytes.
+        let saved = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+        assert_eq!(&saved[len - 8..], &NOW.to_le_bytes(), "whole seconds");
+        let buf = nes_state_buffer(saved.len());
+        // SAFETY: `buf` points to `saved.len()` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(saved.as_ptr(), buf, saved.len()) };
+        assert_eq!(nes_load_battery(NOW as f64 + 59.0), 0);
+        let ptr = nes_battery_ptr(NOW as f64 + 59.0);
+        // SAFETY: as above.
+        let back = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert_eq!(footer_time(&back[0x2000..]), (59, 0, 0));
+        let buf = nes_state_buffer(4);
+        // SAFETY: `buf` points to 4 writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(b"JUNK".as_ptr(), buf, 4) };
+        assert_eq!(nes_load_battery(NOW as f64), 1);
+        assert!(message().contains("clock"));
+        // Other machines have no clock.
+        let rom = battery_gb_rom(true);
+        let buf = nes_rom_buffer(rom.len());
+        // SAFETY: `buf` points to `rom.len()` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(rom.as_ptr(), buf, rom.len()) };
+        assert_eq!(nes_load_system(SYSTEM_GB), 0);
+        assert_eq!((nes_battery_clock(), nes_battery_len()), (0, 0x2000));
     }
 
     #[test]
     fn c_abi_battery_round_trip() {
         // The page's sequence: load the game, upload the stored save,
         // run, then copy the save out when it is dirty.
-        assert_eq!(nes_load_battery(), 2, "no game loaded yet");
+        assert_eq!(nes_load_battery(0.0), 2, "no game loaded yet");
         assert_eq!((nes_battery_len(), nes_battery_dirty()), (0, 0));
         let rom = sram_gba();
         let buf = nes_rom_buffer(rom.len());
@@ -1537,12 +1828,12 @@ mod tests {
         let buf = nes_state_buffer(stored.len());
         // SAFETY: `buf` points to `stored.len()` writable bytes.
         unsafe { std::ptr::copy_nonoverlapping(stored.as_ptr(), buf, stored.len()) };
-        assert_eq!(nes_load_battery(), 0);
+        assert_eq!(nes_load_battery(0.0), 0);
         assert_eq!(nes_battery_dirty(), 0);
         assert_eq!(nes_run_frame(), 0);
         assert_eq!(nes_battery_dirty(), 1);
         // SAFETY: the battery holds `nes_battery_len()` bytes.
-        let save = unsafe { std::slice::from_raw_parts(nes_battery_ptr(), nes_battery_len()) };
+        let save = unsafe { std::slice::from_raw_parts(nes_battery_ptr(0.0), nes_battery_len()) };
         assert_eq!(save[0], 0x5A, "written by the game");
         assert_eq!(save[1], 0xA5, "restored from the upload");
         nes_battery_clear_dirty();
@@ -1550,7 +1841,7 @@ mod tests {
         let buf = nes_state_buffer(4);
         // SAFETY: `buf` points to 4 writable bytes.
         unsafe { std::ptr::copy_nonoverlapping(b"JUNK".as_ptr(), buf, 4) };
-        assert_eq!(nes_load_battery(), 1);
+        assert_eq!(nes_load_battery(0.0), 1);
         assert!(nes_message_len() > 0);
     }
 

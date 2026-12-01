@@ -120,31 +120,37 @@ if (w.nes_save_state() !== 0) {
 }
 
 // Battery save as web/main.js handles it: copy it out when dirty, upload
-// it back; a junk save must be refused.
+// it back; a junk save must be refused. One wall clock time for both
+// sides, so a clock footer reads back the same.
 const batteryLen = w.nes_battery_len();
+const now = Math.floor(Date.now() / 1000);
 if (batteryLen === 0) {
   console.log('battery save: none');
 } else {
   const dirty = w.nes_battery_dirty();
-  const save = new Uint8Array(w.memory.buffer, w.nes_battery_ptr(), batteryLen).slice();
+  const clock = w.nes_battery_clock();
+  const savePtr = w.nes_battery_ptr(now);
+  const save = new Uint8Array(w.memory.buffer, savePtr, batteryLen).slice();
   w.nes_battery_clear_dirty();
   const used = save.filter((b) => b !== 0xff && b !== 0).length;
   const ptr = w.nes_state_buffer(save.length);
   new Uint8Array(w.memory.buffer, ptr, save.length).set(save);
-  if (w.nes_load_battery() !== 0) {
+  if (w.nes_load_battery(now) !== 0) {
     console.error('battery save does not load back:', message());
     process.exit(1);
   }
-  const back = new Uint8Array(w.memory.buffer, w.nes_battery_ptr(), w.nes_battery_len());
+  const backPtr = w.nes_battery_ptr(now);
+  const back = new Uint8Array(w.memory.buffer, backPtr, w.nes_battery_len());
   if (Buffer.compare(Buffer.from(save), Buffer.from(back)) !== 0) {
     console.error('a loaded battery save reads back different');
     process.exit(1);
   }
   const junk = w.nes_state_buffer(3);
   new Uint8Array(w.memory.buffer, junk, 3).set([1, 2, 3]);
-  if (w.nes_load_battery() !== 1) {
+  if (w.nes_load_battery(now) !== 1) {
     console.error('a junk battery save was accepted');
     process.exit(1);
   }
-  console.log(`battery save: ${batteryLen} bytes, ${dirty ? 'written' : 'untouched'} by the game, ${used} bytes in use, junk refused (${message()})`);
+  const footer = clock ? ' (with a 48-byte clock footer)' : '';
+  console.log(`battery save: ${batteryLen} bytes${footer}, ${dirty ? 'written' : 'untouched'} by the game, ${used} bytes in use, junk refused (${message()})`);
 }

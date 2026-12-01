@@ -156,6 +156,7 @@ jobs:
           test "$(count testdata/spc700/v1 '*.json')" -eq 256
           test "$(count testdata/65816-first1000/v1 '*.json')" -eq 512
           test "$(count testdata/snes-peterlemon/CPUTest/CPU '*.sfc')" -eq 23
+          test "$(count testdata/snes-peterlemon/CHIP/GSU '*.sfc')" -eq 58
           du -sh testdata/*
       - name: Run suites
         # Integration tests only; the unit tests run in `test`.

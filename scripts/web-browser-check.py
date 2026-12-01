@@ -28,7 +28,9 @@ check_gb_clock runs that cartridge as MBC3+TIMER+RAM+BATTERY: the save
 ends with a 48-byte clock footer stamped with the wall clock, hiding the
 page stores a newer stamp, a reload restores it, an imported .sav with
 a 44-byte footer sets the clock, a wrong size is refused and EXPORT
-.SAV gives the RAM and the footer. Then
+.SAV gives the RAM and the footer, and the clock keeps time while the
+page stops running frames: an hour hidden (Date.now moved on) and ten
+minutes in the STATE menu show up in the next save. Then
 checks save states (STATE_VIEWPORTS): the STATE menu opens over the
 picture with 9 empty slots (screenshot <out-dir>/state-<viewport>.png),
 SAVE stores slot 1 (its row shows the save time), F4 loads it, F3 opens
@@ -822,6 +824,15 @@ HIDE_PAGE_JS = '''() => {
   document.dispatchEvent(new Event('visibilitychange'));
   delete document.visibilityState;
 }'''
+# Shows the page again: the real visibilityState (visible) and the event.
+SHOW_PAGE_JS = "() => document.dispatchEvent(new Event('visibilitychange'))"
+# Moves the page's wall clock (Date.now) on by `seconds`, as if that much
+# time passed while it was hidden; `null` puts the real clock back.
+SHIFT_CLOCK_JS = '''(seconds) => {
+  const real = window.realNow ??= Date.now.bind(Date);
+  window.clockShift = seconds === null ? 0 : (window.clockShift ?? 0) + seconds * 1000;
+  Date.now = () => real() + window.clockShift;
+}'''
 
 
 def footer_clock(save: bytes | list[int]) -> tuple[int, int, int, int]:
@@ -900,6 +911,47 @@ def check_gb_clock(page: Page, url: str) -> list[str]:
     if exported is None or len(exported) != size or footer_clock(exported)[1] != 5:
         length = None if exported is None else len(exported)
         problems.append(f'EXPORT .SAV gave {length} bytes, want {size} with the clock')
+    problems += check_gb_clock_stops(page, now)
+    return problems
+
+
+def wait_clock_stamp(page: Page, after: int) -> tuple[int, int, int, int]:
+    '''Hides the page (which stores the clock save) and shows it again,
+    until the stored footer is stamped at `after` or later.'''
+    clock = footer_clock(stored_save(page))
+    for _ in range(20):
+        page.evaluate(HIDE_PAGE_JS)
+        page.evaluate(SHOW_PAGE_JS)
+        clock = footer_clock(stored_save(page))
+        if clock[3] >= after:
+            break
+        page.wait_for_timeout(100)
+    return clock
+
+
+def check_gb_clock_stops(page: Page, now: int) -> list[str]:
+    '''The imported clock (0:05:00 at `now`) runs on while the page is
+    hidden for an hour and the STATE menu is open for ten minutes: the
+    page moves Date.now on in between, no frames run for it.'''
+    problems: list[str] = []
+    page.evaluate(HIDE_PAGE_JS)
+    page.evaluate(SHIFT_CLOCK_JS, 3600)
+    page.evaluate(SHOW_PAGE_JS)
+    seconds, minutes, hours, stamp = wait_clock_stamp(page, now + 3600)
+    print(f'  hidden an hour: clock {hours}:{minutes:02}:{seconds:02}, stamp {stamp}')
+    if (hours, minutes) not in ((1, 5), (1, 6)) or stamp < now + 3600:
+        problems.append(f'after an hour hidden the clock reads {hours}:{minutes:02}:{seconds:02}'
+                        f' stamped {stamp}, want 1:05:xx from {now + 3600}')
+    page.click('#state-open')
+    page.wait_for_selector('#state-menu', state='visible', timeout=5_000)
+    page.evaluate(SHIFT_CLOCK_JS, 600)
+    page.click('#state-close')
+    seconds, minutes, hours, stamp = wait_clock_stamp(page, now + 4200)
+    print(f'  ten minutes in the menu: clock {hours}:{minutes:02}:{seconds:02}, stamp {stamp}')
+    if (hours, minutes) not in ((1, 15), (1, 16)):
+        problems.append(f'after ten minutes in the menu the clock reads '
+                        f'{hours}:{minutes:02}:{seconds:02}, want 1:15:xx')
+    page.evaluate(SHIFT_CLOCK_JS, None)
     return problems
 
 

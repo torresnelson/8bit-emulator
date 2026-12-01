@@ -154,6 +154,7 @@ async function loadRom(file) {
   budget = 0;
   last = performance.now();
   running = true;
+  syncClock();
 }
 
 function gamepadMask(pad) {
@@ -481,6 +482,8 @@ function restore(data, done) {
     return;
   }
   budget = 0;
+  // The state set the cartridge clock; stop it again if paused.
+  syncClock();
   // The core dropped its buffered sound; drop the queued old moment too.
   audio?.node.port.postMessage('flush');
   toast(done);
@@ -617,7 +620,11 @@ function batteryBytes() {
 function uploadBattery(data) {
   const ptr = wasm.nes_state_buffer(data.length);
   new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
-  return wasm.nes_load_battery(unixNow()) === 0 ? null : wasmMessage();
+  const ok = wasm.nes_load_battery(unixNow()) === 0;
+  // A clock footer set the clock as of now: stop it again if frames
+  // are not running.
+  syncClock();
+  return ok ? null : wasmMessage();
 }
 
 // Restores the stored battery save of game `key` into the loaded game.
@@ -653,8 +660,24 @@ async function flushBattery(leaving = false) {
 setInterval(() => flushBattery(), SAVE_FLUSH_MS);
 addEventListener('pagehide', () => flushBattery(true));
 document.addEventListener('visibilitychange', () => {
+  // Stop first: the save then carries the stop-time clock footer.
+  syncClock();
   if (document.visibilityState === 'hidden') flushBattery(true);
 });
+
+// The cartridge clock (MBC3) is battery-backed and runs while the
+// console is on, so it keeps time whenever the page stops running
+// frames: a hidden tab (requestAnimationFrame stops) or the STATE
+// menu. The core is told when frames stop and start again and moves
+// the clock on by the whole seconds in between, without running
+// frames (the sub-second phase restarts). Call it after anything that
+// changes `paused`, the visibility, or the clock itself (a loaded
+// state or save); repeated calls are harmless.
+function syncClock() {
+  if (!wasm) return;
+  if (paused || document.visibilityState === 'hidden') wasm.nes_clock_stop(unixNow());
+  else wasm.nes_clock_start(unixNow());
+}
 
 function exportBattery() {
   closeStateMenu();
@@ -749,6 +772,7 @@ function openStateMenu() {
   paused = true;
   keyMask = 0;
   stateMenu.hidden = false;
+  syncClock();
   disarmDelete();
   for (const el of stateMenu.querySelectorAll('.state-action, .state-slot')) {
     el.classList.toggle('disabled', !running);
@@ -762,6 +786,7 @@ function closeStateMenu() {
   stateMenu.hidden = true;
   disarmDelete();
   paused = false;
+  syncClock();
   last = performance.now();
 }
 

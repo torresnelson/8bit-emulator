@@ -49,7 +49,7 @@ crates/
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
     examples/nestest.rs    run any .nes in nestest automation mode
-    examples/screenshot.rs render N frames headlessly to a PPM image
+    examples/nes-screenshot.rs render N frames headlessly to a PPM image
   nes-frontend/            `nes` binary (all machines): window, keyboard + gamepads
                            (src/input.rs), pacing (minifb), audio output (cpal,
                            src/audio.rs), machine selection (src/system.rs)
@@ -79,7 +79,7 @@ crates/
     src/ppu.rs             DMG/CGB PPU: mode timing, STAT, line renderer
     src/timer.rs           DIV/TIMA; src/joypad.rs, src/serial.rs
     tests/                 blargg, mooneye, sound and acid2 runners
-    examples/screenshot.rs render N frames headlessly to a PNG
+    examples/gb-screenshot.rs render N frames headlessly to a PNG
   spc700/                  Sony SPC700 CPU (SNES sound CPU): no_std, no dependencies
     src/lib.rs             registers, Bus trait (read/write/idle), all 256 opcodes
     src/opcodes.rs         opcode mnemonics
@@ -98,7 +98,7 @@ crates/
     src/ppu/               PPU registers and scanline renderer
     tests/system.rs        hand-assembled ROMs: timing, NMI, DMA, STP/reset, audio
     tests/peterlemon.rs    krom's CPU test ROMs (PASS/FAIL from VRAM), ROM smoke run
-    examples/screenshot.rs render N frames headlessly to a PNG
+    examples/snes-screenshot.rs render N frames headlessly to a PNG
   snes-dsp1/               SNES DSP-1 math coprocessor (HLE): no_std, no dependencies
     src/lib.rs             Dsp1: DR/SR protocol, command table, address decode
     src/ops.rs             the DSP-1 commands (projection, mode 7 raster, ...)
@@ -540,7 +540,7 @@ Headless rendering, handy for debugging and for recording test hashes:
 ```sh
 # Run 300 frames and save the last one as a PPM, holding Start on frames
 # 61-63; the hold argument is optional.
-cargo run --release -p nes-core --example screenshot -- \
+cargo run --release -p nes-core --example nes-screenshot -- \
     testdata/nestest/nestest.nes 300 out.ppm start@61-63
 ```
 
@@ -561,7 +561,7 @@ buffer holds palette indices, mapped to RGB through `nes_core::NES_PALETTE`.
 Also checked by hand with test ROMs from the
 [nes-test-roms](https://github.com/christopherpow/nes-test-roms) collection
 (not committed; put them in the gitignored `roms/` and run them with the
-`screenshot` example or the frontend). Passing: blargg's `palette_ram`,
+`nes-screenshot` example or the frontend). Passing: blargg's `palette_ram`,
 `sprite_ram`, `vram_access`, `sprite_hit_tests_2005.10.05` 01-11,
 `sprite_overflow_tests` 1-2, `vbl_nmi_timing` 1 and 4, and `oam_read`. The
 failures are listed under limitations.
@@ -767,7 +767,7 @@ and skip when the data is missing.
 scripts/fetch-gb-testdata.sh              # blargg, mooneye, acid2, sound, gambatte (or some)
 cargo test -p gb-core -- --nocapture
 MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture   # full pass/fail list
-cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.gb 60 dmg.png grey
+cargo run --release -p gb-core --example gb-screenshot -- testdata/acid2/dmg-acid2.gb 60 dmg.png grey
 ```
 
 | Suite | Source | Runner | Result |
@@ -891,7 +891,7 @@ ROMs skipped) into `testdata/snes-peterlemon/`. Then:
 
 ```sh
 cargo test --release -p snes-core --test peterlemon -- --nocapture
-cargo run --release -p snes-core --example screenshot -- rom.sfc out.png [frames] [hold]
+cargo run --release -p snes-core --example snes-screenshot -- rom.sfc out.png [frames] [hold]
 ```
 
 `cpu_tests` runs the 23 `CPUTest/CPU` ROMs and reads PASS/FAIL from the
@@ -901,7 +901,7 @@ fetched ROM for 120 frames (`SNES_SMOKE_FRAMES`, `SNES_FILTER`).
 `screenshot_hashes` renders 13 PPU ROMs (BG maps, color math, HDMA,
 windows, pseudo hi-res and Mode 5 interlace) for 120 frames and
 compares each frame's size and FNV-1a hash with a recorded golden
-value (the `screenshot` example prints the same hash; look at its PNG
+value (the `snes-screenshot` example prints the same hash; look at its PNG
 before updating an entry). `controller_latency_follows_pad` checks
 that `ControllerLatency` turns white on the frame a button is pressed.
 

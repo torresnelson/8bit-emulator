@@ -9,8 +9,9 @@
 //! verdict straight from VRAM instead of comparing pixels.
 //!
 //! The screenshot tests hash the frame buffer (FNV-1a over the
-//! little-endian pixels, as printed by the `screenshot` example) after a
-//! fixed number of frames, for ROMs whose output was checked by eye.
+//! little-endian pixels, as printed by the `snes-screenshot` example)
+//! after a fixed number of frames, for ROMs whose output was checked by
+//! eye.
 //!
 //! `SNES_FILTER=<substring>` limits the runners to matching paths.
 
@@ -181,7 +182,7 @@ fn smoke_all_roms() {
     assert!(short.is_empty(), "ROMs that missed VBlank: {short:?}");
 }
 
-/// FNV-1a over the frame, the same hash as the `screenshot` example.
+/// FNV-1a over the frame, the same hash as the `snes-screenshot` example.
 fn frame_hash(pixels: &[u32]) -> u64 {
     pixels
         .iter()
@@ -193,7 +194,7 @@ fn frame_hash(pixels: &[u32]) -> u64 {
 
 /// A ROM (path under the testdata folder), frames to run from power on
 /// and the expected frame size and hash. To update an entry, run
-/// `cargo run --release -p snes-core --example screenshot -- <rom>
+/// `cargo run --release -p snes-core --example snes-screenshot -- <rom>
 /// out.png <frames>` and look at `out.png` first.
 struct Golden {
     rom: &'static str,

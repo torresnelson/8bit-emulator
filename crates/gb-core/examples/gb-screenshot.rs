@@ -1,7 +1,7 @@
 //! Renders a Game Boy ROM headlessly and saves the last frame as a PNG.
 //!
 //! ```sh
-//! cargo run --release -p gb-core --example screenshot -- <rom.gb> <frames> <out.png> [grey]
+//! cargo run --release -p gb-core --example gb-screenshot -- <rom.gb> <frames> <out.png> [grey]
 //! ```
 //!
 //! Runs `<frames>` frames from power-on and writes the final frame

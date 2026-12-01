@@ -100,7 +100,7 @@ workspace; there is no Python code or pytest here.
 | Blargg dmg_sound / cgb_sound | `cargo test -p gb-core --test sound -- --nocapture` |
 | GB system + ROM suites | `cargo test -p gb-core -- --nocapture` |
 | Mooneye full list | `MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture` (`MOONEYE_FILTER=timer/`) |
-| GB screenshot (PNG) | `cargo run --release -p gb-core --example screenshot -- <rom.gb> <frames> <out.png> [grey]` |
+| GB screenshot (PNG) | `cargo run --release -p gb-core --example gb-screenshot -- <rom.gb> <frames> <out.png> [grey]` |
 | ARM7TDMI unit tests + SingleStepTests | `cargo test -p arm7tdmi -- --nocapture` (data: `scripts/fetch-arm7tdmi-testdata.sh [arm_mrs ...]`, about 900 MB; all 2,250,000 cases in under a second; `SST_FILE=arm_mrs,thumb_bx`, `SST_LIMIT=n`, `SST_ARM7TDMI_DIR`) |
 | SPC700 SingleStepTests | `cargo test -p spc700 --test single_step -- --nocapture` (filter: `SST_OPCODE=9e,cf`, `SST_LIMIT=<n>`) |
 | GBA test data | `scripts/fetch-gba-testdata.sh` (jsmolka gba-tests -> `testdata/gba-tests/`) |
@@ -121,13 +121,13 @@ workspace; there is no Python code or pytest here.
 | NES save states | `cargo test -p nes-core save_state -- --nocapture` (unit tests plus `tests/save_state.rs` with the NES data present) |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
-| NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
+| NES screenshot / frame hash | `cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |
 | SNES APU unit tests | `cargo test -p snes-apu` (DSP only: `cargo test -p snes-apu dsp::`) |
 | SNES APU system (SPC700 + APU) | `cargo test -p snes-apu --test system -- --nocapture` (renders `testdata/spc/*.spc` if present) |
 | SNES test data | `scripts/fetch-snes-testdata.sh` (krom's ROMs -> `testdata/snes-peterlemon/`) |
 | SNES system + ROM runners | `cargo test --release -p snes-core -- --nocapture` (`SNES_FILTER=PPU/`, `SNES_SMOKE_FRAMES=300`) |
-| SNES screenshot (PNG) | `cargo run --release -p snes-core --example screenshot -- <rom.sfc> <out.png> [frames] [start@60-65]` |
+| SNES screenshot (PNG) | `cargo run --release -p snes-core --example snes-screenshot -- <rom.sfc> <out.png> [frames] [start@60-65]` |
 | SPC to WAV | `cargo run --release -p snes-apu --example spc_play -- <file.spc> <out.wav> [seconds]` |
 | SPC700 unit tests | `cargo test -p spc700 --lib` |
 | SNES DSP-1 (HLE) unit tests | `cargo test -p snes-dsp1` |
@@ -173,7 +173,7 @@ case weekly and when `crates/mos6502` changes.
 | `scripts/fetch-apu-testdata.sh`, `scripts/fetch-nes-testdata.sh` | `bash scripts/fetch-nes-testdata.sh`, then `REQUIRE_TESTDATA=1 cargo test -p nes-core -- --nocapture` |
 | `scripts/fetch-65816-testdata.sh`, `scripts/fetch-spc700-testdata.sh` | run the script into a scratch copy of `scripts/` (see the CI suite job), then the CI suite job command; a pinned revision change refreshes the CI cache |
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
-| `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `screenshot` example and update the hashes in `tests/render.rs` |
+| `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `nes-screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `crates/snes-apu/**` | `cargo test -p snes-apu`, then `cargo test --release -p snes-core` (the APU drives `Snes`), then the full suite |
 | `crates/retro-state/**` | `cargo test -p retro-state`, then the full suite (every core's save states use it) |
@@ -272,7 +272,7 @@ case weekly and when `crates/mos6502` changes.
   27 `PlotPixel`/`PlotLine`/`FillPoly` demos, hashes checked against
   the upstream PNGs; about 15 s together).
   The ROM runners print `skipping ...` without data. A changed hash
-  prints the new value: inspect the `screenshot` example's PNG
+  prints the new value: inspect the `snes-screenshot` example's PNG
   before updating the golden.
 - `snes-superfx`: 35 unit tests (moves and prefixes, ALU flags,
   shifts, multiplies, branches with delay slot, `LINK`/`JMP`/`LJMP`/

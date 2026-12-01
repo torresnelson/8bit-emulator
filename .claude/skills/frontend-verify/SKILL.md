@@ -33,7 +33,7 @@ they showed.
 | Unit tests | `scripts/dev cargo test -p nes-frontend` | all pass |
 | Xvfb smoke | `scripts/dev bash scripts/smoke-frontend.sh target/release/nes testdata/nestest/nestest.nes 5` (after `scripts/dev cargo build --release -p nes-frontend`) | prints `ran ... for 5s`; exit 1 means load or window error |
 | Controls | `scripts/dev ./target/release/nes --print-controls [--input-config f]` | table matches the intended map |
-| Frame content | `scripts/dev cargo run --release -p nes-core --example screenshot -- <rom> <frames> out.ppm` | picture as expected (core output the frontend scales) |
+| Frame content | `scripts/dev cargo run --release -p nes-core --example nes-screenshot -- <rom> <frames> out.ppm` | picture as expected (core output the frontend scales) |
 | Real play | launch in the background for the user: `scripts/dev ./target/release/nes <rom>` | the user confirms; startup prints `player 1: <pad name>` when a gamepad is mapped |
 
 No audio device under Xvfb is fine: one `warning: no audio output` line.

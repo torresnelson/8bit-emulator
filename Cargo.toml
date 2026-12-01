@@ -14,6 +14,7 @@ members = [
     "crates/snes-apu",
     "crates/snes-core",
     "crates/snes-dsp1",
+    "crates/snes-superfx",
     "crates/spc700",
     "crates/wdc65816",
 ]

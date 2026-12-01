@@ -1,0 +1,8 @@
+[package]
+name = "snes-superfx"
+description = "SNES Super FX (GSU-1/GSU-2) coprocessor: no I/O, save states via retro-state"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+retro-state = { path = "../retro-state" }

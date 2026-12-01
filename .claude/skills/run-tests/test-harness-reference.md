@@ -117,6 +117,7 @@ workspace; there is no Python code or pytest here.
 | SPC to WAV | `cargo run --release -p snes-apu --example spc_play -- <file.spc> <out.wav> [seconds]` |
 | SPC700 unit tests | `cargo test -p spc700 --lib` |
 | SNES DSP-1 (HLE) unit tests | `cargo test -p snes-dsp1` |
+| SNES Super FX (GSU) unit tests | `cargo test -p snes-superfx` |
 | SNES save states | `cargo test -p snes-core --test save_state` (ROM cases skip without `testdata/snes-peterlemon/`); component round trips: `cargo test -p snes-apu state`, `cargo test -p snes-dsp1 state` |
 | Save-state encoding unit tests | `cargo test -p retro-state` |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
@@ -157,6 +158,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `crates/snes-apu/**` | `cargo test -p snes-apu`, then `cargo test --release -p snes-core` (the APU drives `Snes`), then the full suite |
 | `crates/retro-state/**` | `cargo test -p retro-state`, then the full suite (every core's save states use it) |
+| `crates/snes-superfx/**` | `cargo test -p snes-superfx`, then the full suite |
 | `crates/snes-dsp1/**` | `cargo test -p snes-dsp1`, then `cargo test --release -p snes-core` (its `dsp1_*` tests drive the chip through `SnesBus`), then the full suite |
 | `crates/snes-core/**`, `crates/wdc65816/**`, `scripts/fetch-snes-testdata.sh` | `cargo test --release -p snes-core -- --nocapture` with `testdata/snes-peterlemon/` present (23 CPU tests PASS), screenshots of changed PPU areas, then the full suite |
 | `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
@@ -247,6 +249,11 @@ case weekly and when `crates/mos6502` changes.
   The ROM runners print `skipping ...` without data. A changed hash
   prints the new value: inspect the `screenshot` example's PNG
   before updating the golden.
+- `snes-superfx`: 35 unit tests (moves and prefixes, ALU flags,
+  shifts, multiplies, branches with delay slot, `LINK`/`JMP`/`LJMP`/
+  `LOOP`, RAM loads/stores, ROM buffer, code cache and SNES window,
+  `STOP`/IRQ, I/O mirrors, timing, plots at every depth and height,
+  transparency/dither, random programs, save states), in milliseconds.
 - `snes-dsp1`: 28 unit tests (tables, fixed-point primitives, every
   command, the DR/SR byte protocol including continuous raster, freeze
   and a random byte stream, address decoding), in milliseconds.

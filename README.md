@@ -90,6 +90,10 @@ crates/
     src/lib.rs             Dsp1: DR/SR protocol, command table, address decode
     src/ops.rs             the DSP-1 commands (projection, mode 7 raster, ...)
     src/math.rs            fixed-point sin/cos, inverse, normalize, data ROM words
+  snes-superfx/            SNES Super FX (GSU-1/GSU-2) coprocessor: no_std, retro-state only
+    src/lib.rs             Gsu: registers, $3000-$34FF ports, code cache, run/step
+    src/ops.rs             the GSU instruction set
+    src/plot.rs            PLOT/RPIX, pixel caches, bitplane layouts
   retro-state/             save-state encoding (StateWriter/StateReader, header,
                            CRC-32 ROM fingerprint, Snapshot trait): no_std + alloc,
                            no dependencies
@@ -826,6 +830,34 @@ Results are ready immediately (no execution time) and the DSP-1/1A bug
 of command `$28` is not modeled (the DSP-1B routine is used). Tests:
 `cargo test -p snes-dsp1`, plus the `dsp1_*` tests of `snes-core`.
 
+## SNES Super FX (snes-superfx)
+
+`snes-superfx` emulates the GSU-1/GSU-2 ("Mario Chip") RISC
+coprocessor instruction by instruction: R0-R15, SFR flags, the
+`ALT1`/`ALT2`/`ALT3`, `TO`/`FROM`/`WITH` prefixes, the whole opcode
+set (multiplies, `MERGE`, `GETxx`, loads/stores, `RAMB`/`ROMB`,
+`LINK`, `LOOP`, `IBT`/`IWT`, `LM`/`SM`/`LMS`/`SMS`), the branch delay
+slot, the 512-byte code cache (`CACHE`, `LJMP`, line fills, the SNES
+window at `$3100-$32FF`), the ROM read buffer and RAM write buffer
+delays, and `PLOT`/`RPIX`/`COLOR`/`CMODE` with both pixel caches for
+2/4/8 bpp at heights 128/160/192 and the OBJ layout.
+
+- `Gsu::read_io` / `write_io` / `peek_io`: the SNES ports
+  `$3000-$34FF` with the GSU-2 mirrors; writing `$301F` starts the
+  chip, reading `$3031` clears the IRQ.
+- `Gsu::run(&mut impl GsuBus, master_cycles)`: catch-up execution in
+  21.477 MHz master cycles (`CLSR` selects 10.74 or 21.48 MHz);
+  `Gsu::step` runs one opcode byte.
+- `GsuBus`: ROM and RAM reads/writes by offset (`GamePak` wraps two
+  slices); the GSU decodes its own banks.
+- `irq_line`, `running`, `rom_owned` / `ram_owned` (`SCMR` RON/RAN
+  while `GO`), `ROM_VECTORS` (what the SNES reads from ROM meanwhile),
+  and `retro_state::Snapshot` for save states.
+
+Not modeled: the GSU waiting for the buses while the SNES owns them,
+the `IL`/`IH` flags and exact cycle counts (approximate, from fullsnes
+and bsnes). Tests: `cargo test -p snes-superfx`.
+
 ## Save states
 
 `retro-state` defines the save-state format shared by the cores: a
@@ -851,7 +883,8 @@ SNES: `Snes::save_state` / `Snes::load_state`, see "SNES system
 ## Dependencies
 
 `chip8-core`, `mos6502`, `retro-state`, `sm83`, `spc700` and
-`wdc65816` have no dependencies; `gb-apu` and `snes-dsp1` depend only
+`wdc65816` have no dependencies; `gb-apu`, `snes-dsp1` and
+`snes-superfx` depend only
 on `retro-state`, `nes-core` on `mos6502` and `retro-state`, `gb-core`
 on `sm83`, `gb-apu` and `retro-state`, `snes-apu` on `spc700` and
 `retro-state`, `snes-core` on `wdc65816`, `snes-apu`, `snes-dsp1` and

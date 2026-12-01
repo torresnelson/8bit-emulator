@@ -716,7 +716,7 @@ cargo test -p sm83 --test cpu_instrs -- --nocapture
 and skip when the data is missing.
 
 ```sh
-scripts/fetch-gb-testdata.sh              # blargg, mooneye, acid2, sound (or some)
+scripts/fetch-gb-testdata.sh              # blargg, mooneye, acid2, sound, gambatte (or some)
 cargo test -p gb-core -- --nocapture
 MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture   # full pass/fail list
 cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.gb 60 dmg.png grey
@@ -729,6 +729,7 @@ cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.
 | Mooneye misc | same release | `tests/mooneye.rs` | 8 / 8 pass, on CGB, CGB0 and AGB |
 | Blargg `dmg_sound`, `cgb_sound` (single ROMs) | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) | `tests/sound.rs` | 24 / 24 `Passed` |
 | dmg-acid2, cgb-acid2 | [mattcurrie/dmg-acid2](https://github.com/mattcurrie/dmg-acid2) v1.0, [cgb-acid2](https://github.com/mattcurrie/cgb-acid2) v1.1 | `tests/acid2.rs` | both match the reference image pixel for pixel |
+| Gambatte hwtests `display_startstate/`, `div/` (post-boot LY, STAT, IF, DIV) | [c-sp/game-boy-test-roms](https://github.com/c-sp/game-boy-test-roms) v7.0 (prebuilt) | `tests/gambatte.rs` | 22 runs: all CGB ones pass; 2 DMG STAT ones are known failures (DMG post-boot PPU position) |
 
 ## SPC700 test suite
 

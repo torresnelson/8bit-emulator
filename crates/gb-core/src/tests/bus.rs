@@ -236,6 +236,40 @@ fn agb_runs_as_a_cgb_one_mcycle_later() {
 }
 
 #[test]
+fn cgb_mode_post_boot_div_and_ppu() {
+    // Gambatte hwtests (CPU CGB C, CGB mode), counting M-cycles from
+    // `$0100` with the access in the last one: `div/start_inc_*` read
+    // DIV `$1E` in the 24th and `$1F` in the 25th;
+    // `display_startstate/ly*` reads LY = 144 in the 11th, `stat_*`
+    // read STAT `$87` (mode 3, LY = LYC = 0) in the 1162nd and `$84`
+    // (mode 0) in the 1163rd.
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x0143] = 0xC0;
+    let bus = model_bus(Model::Cgb, &rom);
+    assert_eq!(bus.timer.counter(), POST_BOOT_CGB_COUNTER);
+    assert_eq!((bus.ppu.line(), bus.ppu.dot()), (144, 167));
+    assert_eq!(bus.ppu.mode(), crate::ppu::Mode::VBlank);
+    let after = |mcycles, addr| {
+        let mut bus = model_bus(Model::Cgb, &rom);
+        bus.tick(mcycles);
+        bus.read(addr)
+    };
+    assert_eq!(after(0, 0xFF44), 144);
+    assert_eq!(after(24, 0xFF04), 0x1E);
+    assert_eq!(after(25, 0xFF04), 0x1F);
+    assert_eq!(after(11, 0xFF44), 144);
+    assert_eq!(after(1162, 0xFF41), 0x87);
+    assert_eq!(after(1163, 0xFF41), 0x84);
+    assert_eq!(after(0, 0xFF0F), 0xE1);
+    // The CGB0 hands over later but keeps the CGB's PPU position (no
+    // test says otherwise); compatibility mode keeps the DMG-ABC one.
+    let cgb0 = model_bus(Model::Cgb0, &rom);
+    assert_eq!((cgb0.ppu.line(), cgb0.ppu.dot()), (144, 167));
+    let compat = model_bus(Model::Cgb, &rom_image(0, 0, 0));
+    assert_eq!((compat.ppu.line(), compat.ppu.dot()), (0, 3));
+}
+
+#[test]
 fn cgb_mode_post_boot_sc() {
     // Pan Docs, "Power Up Sequence": SC reads `$7F` on a CGB or AGB in
     // CGB mode; bit 1 stays writable there.

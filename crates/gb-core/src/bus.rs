@@ -62,8 +62,15 @@ pub const POST_BOOT_DMG0_COUNTER: u16 = 0x182C;
 /// of zero bits is a multiple of 8; each further zero bit (modulo 8)
 /// adds one M-cycle.
 pub const POST_BOOT_SGB_COUNTER: u16 = 0xD844;
-/// The CGB's internal DIV counter at `$0100` for a CGB cartridge.
-pub const POST_BOOT_CGB_COUNTER: u16 = 0x1EA0;
+/// The CGB's internal DIV counter at `$0100` for a CGB cartridge (CGB
+/// mode, DIV = `$1E`). Gambatte's hwtests `div/start_inc_1_cgb04c_out1E`
+/// and `start_inc_2_cgb04c_out1F` (verified on a CPU CGB C) read DIV in
+/// the 24th and the 25th M-cycle from `$0100` and see it step between
+/// the two; this is the only counter value in M-cycle steps that passes
+/// both. It is Gambatte's skip-boot state (`setPostBiosState`: cycle
+/// counter `$102A0`, DIV base `-$1C00`) one M-cycle earlier, since here
+/// the M-cycle is ticked before its access.
+pub const POST_BOOT_CGB_COUNTER: u16 = 0x1E9C;
 /// The CGB's internal DIV counter at `$0100` for a DMG cartridge
 /// (compatibility mode, DIV = `$26`), fitted to Mooneye
 /// `boot_div-cgbABCDE`: the only counter value in M-cycle steps that
@@ -85,6 +92,17 @@ const POST_BOOT_DMG0_PPU_DOTS: u32 = 145 * DOTS_PER_LINE + 168;
 /// dots. Every offset is a multiple of 4 dots: the PPU's dot phase
 /// within an M-cycle is fixed by the hardware, not by the boot ROM.
 const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
+/// PPU dots from the DMG-ABC post-boot position to where the CGB boot
+/// ROM leaves the PPU for a CGB cartridge (CGB mode): line 144, dot
+/// 167, in VBlank. Gambatte's hwtests `display_startstate/` (CPU CGB C)
+/// read LY = 144 in the 11th M-cycle from `$0100`, and STAT `$87` then
+/// `$84` one M-cycle later (mode 3 -> mode 0 on line 0, with SCX 0, 2,
+/// 3 and 5) around the 1160th; this is the only offset within lines
+/// 143-145 that passes all of them. It equals Gambatte's
+/// `setPostBiosState` (`videoCycles = 144 * 456 + 164`). The
+/// compatibility-mode boot ends about 500 M-cycles later, but no test
+/// pins down its PPU, so it keeps the DMG-ABC position.
+const POST_BOOT_CGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 164;
 /// M-cycles the AGB boot ROM runs after the CGB one would hand over:
 /// its extra `INC B` (Pan Docs "Power Up Sequence"). Mooneye's
 /// `boot_div-A` reads DIV one M-cycle earlier than `boot_div-cgbABCDE`
@@ -220,15 +238,19 @@ impl GbBus {
         let counter = post_boot_counter(model, &cartridge);
         let mut ppu = Ppu::new(cgb_mode);
         // Line 0 dot 3 is where the DMG-ABC boot ROM leaves the PPU;
-        // other boot ROMs end elsewhere in the frame.
+        // other boot ROMs end elsewhere in the frame. The CGB0 gets the
+        // CGB's position: its later hand-over (`POST_BOOT_CGB0_EXTRA`)
+        // may come before the LCD is turned on, and no test tells.
+        let cgb_dots = if cgb_mode { POST_BOOT_CGB_PPU_DOTS } else { 0 };
         let ppu_dots = match model {
             Model::Dmg0 => POST_BOOT_DMG0_PPU_DOTS,
             Model::Sgb | Model::Sgb2 => {
                 POST_BOOT_SGB_PPU_DOTS + 4 * u32::from(sgb_boot_phase(&cartridge))
             }
-            Model::Dmg | Model::Mgb | Model::Cgb | Model::Cgb0 => 0,
+            Model::Dmg | Model::Mgb => 0,
+            Model::Cgb | Model::Cgb0 => cgb_dots,
             // The CGB's position plus the extra `INC B`.
-            Model::Agb => 4 * u32::from(AGB_BOOT_EXTRA_MCYCLES),
+            Model::Agb => cgb_dots + 4 * u32::from(AGB_BOOT_EXTRA_MCYCLES),
         };
         ppu.tick(ppu_dots);
         ppu.take_interrupts();

@@ -16,7 +16,11 @@
 #   sound     Blargg's dmg_sound and cgb_sound single ROMs (12 each,
 #             from the gb-test-roms collection) into
 #             testdata/gb-sound/{dmg,cgb}/.
-# With no arguments, fetches all four. Existing files are kept.
+#   gambatte  Gambatte's boot state hwtests (`display_startstate/`,
+#             `div/`; hardware-verified expected values in the names),
+#             prebuilt in c-sp/game-boy-test-roms v7.0, into
+#             testdata/gambatte/.
+# With no arguments, fetches all five. Existing files are kept.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -26,6 +30,9 @@ dmg_acid2_rev=8a98ce731f96dde032ffb22ec36dc985d78fdb18
 cgb_acid2_rev=04c6ca40cf75b6a93513fe596de4ab797efaff97
 mts=mts-20240926-1737-443f6e1
 mts_url=https://gekkio.fi/files/mooneye-test-suite/$mts/$mts.tar.gz
+csp=v7.0
+csp_url=https://github.com/c-sp/game-boy-test-roms/releases/download/$csp/game-boy-test-roms-$csp.zip
+csp_sha256=b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c
 
 # get URL FILE: downloads URL to FILE unless FILE already exists.
 get() {
@@ -89,13 +96,31 @@ fetch_sound() {
   echo "sound: $(find testdata/gb-sound -name '*.gb' | wc -l) ROMs in testdata/gb-sound"
 }
 
-[ "$#" -eq 0 ] && set -- blargg mooneye acid2 sound
+# Only the folders a runner uses: the whole Gambatte set is ~4000 ROMs.
+fetch_gambatte() {
+  local dir=testdata/gambatte
+  if [ ! -d "$dir/display_startstate" ]; then
+    local tmp
+    tmp=$(mktemp -d)
+    curl -fsSL --retry 3 --retry-delay 2 -o "$tmp/csp.zip" "$csp_url"
+    echo "$csp_sha256  $tmp/csp.zip" | sha256sum -c --quiet
+    unzip -q "$tmp/csp.zip" 'gambatte/display_startstate/*' 'gambatte/div/*' \
+      gambatte/README -d "$tmp/x"
+    mkdir -p "$dir"
+    cp -r "$tmp/x/gambatte/." "$dir/"
+    rm -rf "$tmp"
+  fi
+  echo "gambatte: $(find "$dir" -name '*.gb*' | wc -l) ROMs in $dir"
+}
+
+[ "$#" -eq 0 ] && set -- blargg mooneye acid2 sound gambatte
 for arg in "$@"; do
   case $arg in
     blargg) fetch_blargg ;;
     mooneye) fetch_mooneye ;;
     acid2) fetch_acid2 ;;
     sound) fetch_sound ;;
+    gambatte) fetch_gambatte ;;
     *)
       echo "unknown argument: $arg" >&2
       exit 2

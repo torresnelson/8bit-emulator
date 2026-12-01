@@ -52,11 +52,11 @@ workspace; there is no Python code or pytest here.
   feeds `crates/sm83/tests/single_step.rs`; `testdata/cpu_instrs/`
   (Blargg's individual ROMs) feeds `crates/sm83/tests/cpu_instrs.rs`.
 - Game Boy ROMs (README "Game Boy test ROMs"), fetched by
-  `scripts/fetch-gb-testdata.sh` (`blargg`, `mooneye`, `acid2`, `sound`):
-  `testdata/gb-blargg/`, `testdata/mooneye/`, `testdata/acid2/` and
-  `testdata/gb-sound/` feed
-  `crates/gb-core/tests/{blargg,mooneye,acid2,sound,system,save_state}.rs` (blargg also
-  runs `testdata/cpu_instrs/`).
+  `scripts/fetch-gb-testdata.sh` (`blargg`, `mooneye`, `acid2`, `sound`,
+  `gambatte`): `testdata/gb-blargg/`, `testdata/mooneye/`,
+  `testdata/acid2/`, `testdata/gb-sound/` and `testdata/gambatte/` feed
+  `crates/gb-core/tests/{blargg,mooneye,acid2,sound,gambatte,system,save_state}.rs`
+  (blargg also runs `testdata/cpu_instrs/`).
 - `testdata/gba-tests/` (jsmolka gba-tests, fetched by
   `scripts/fetch-gba-testdata.sh`) feeds
   `crates/gba-core/tests/jsmolka.rs`; `crates/gba-core/tests/games.rs`
@@ -95,7 +95,8 @@ workspace; there is no Python code or pytest here.
 | SM83 unit tests | `cargo test -p sm83 --lib` |
 | SM83 SingleStepTests | `cargo test -p sm83 --test single_step -- --nocapture` (`SST_OPCODE=3e,cb11`, `SST_LIMIT=n`, `SST_SM83_DIR`) |
 | Blargg cpu_instrs | `cargo test -p sm83 --test cpu_instrs -- --nocapture` |
-| GB test data | `scripts/fetch-gb-testdata.sh` (or `blargg`, `mooneye`, `acid2`, `sound`) |
+| GB test data | `scripts/fetch-gb-testdata.sh` (or `blargg`, `mooneye`, `acid2`, `sound`, `gambatte`) |
+| Gambatte boot state hwtests | `cargo test -p gb-core --test gambatte -- --nocapture` (`GAMBATTE_FILTER=div/`) |
 | Blargg dmg_sound / cgb_sound | `cargo test -p gb-core --test sound -- --nocapture` |
 | GB system + ROM suites | `cargo test -p gb-core -- --nocapture` |
 | Mooneye full list | `MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture` (`MOONEYE_FILTER=timer/`) |

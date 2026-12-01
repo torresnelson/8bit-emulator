@@ -44,6 +44,18 @@
 //! drain them like the NES APU: [`Apu::take_samples`] gives mono samples,
 //! [`Apu::take_stereo_samples`] interleaved left/right pairs.
 //!
+//! # Game Boy Advance
+//!
+//! [`Model::Gba`] turns the APU into the GBA's legacy PSG: the `gba-apu`
+//! crate maps the GBA's `SOUND1CNT_L..SOUNDCNT_X` registers onto the
+//! `$FF10-$FF26` addresses and mixes [`Apu::pcm12`]/[`Apu::pcm34`]
+//! itself. Differences from the CGB: wave RAM has two 16-byte banks
+//! (NR30 bit 6 selects the bank that plays, CPU accesses to
+//! `$FF30-$FF3F` reach the other one), NR30 bit 5 plays both banks as
+//! one 64-sample wave (the playing bank, and NR30 bit 6, toggle after
+//! each 32 samples), NR32 bit 7 forces 75% wave volume, and NR30/NR32
+//! read those bits back (GBATEK "GBA Sound Channel 3").
+//!
 //! # Save states
 //!
 //! [`Apu`] implements [`retro_state::Snapshot`]: registers, channels,
@@ -84,6 +96,10 @@ pub enum Model {
     /// Game Boy Color: power-off clears the length counters; PCM12 and
     /// PCM34 ($FF76/$FF77) are readable.
     Cgb,
+    /// Game Boy Advance PSG: CGB behaviour plus two wave RAM banks,
+    /// 64-sample wave mode and the 75% wave volume (see the crate
+    /// documentation).
+    Gba,
 }
 
 /// Bits that read back as 1 for $FF10-$FF26 (write-only and unused bits).
@@ -251,7 +267,16 @@ struct Wave {
     /// access window while the channel plays).
     just_read: bool,
     length: Length,
+    /// The wave RAM bank being played.
     ram: [u8; 16],
+    /// GBA only: the other wave RAM bank (the one the CPU accesses).
+    bank2: [u8; 16],
+    /// GBA only: the bank number (0 or 1) held in `ram` (NR30 bit 6).
+    bank: u8,
+    /// GBA only: play both banks as one 64-sample wave (NR30 bit 5).
+    dimension: bool,
+    /// GBA only: force 75% volume (NR32 bit 7).
+    force75: bool,
 }
 
 impl Wave {
@@ -267,6 +292,9 @@ impl Wave {
             self.timer = self.period();
             self.just_read = true;
             self.position = (self.position + 1) & 31;
+            if self.position == 0 && self.dimension {
+                self.swap_banks();
+            }
             let byte = self.ram[usize::from(self.position / 2)];
             self.sample_buffer = if self.position & 1 == 0 {
                 byte >> 4
@@ -274,6 +302,12 @@ impl Wave {
                 byte & 0x0F
             };
         }
+    }
+
+    /// GBA: the other bank becomes the playing one.
+    fn swap_banks(&mut self) {
+        core::mem::swap(&mut self.ram, &mut self.bank2);
+        self.bank ^= 1;
     }
 
     /// Restarts the channel. The first sample is read 6 T-cycles later
@@ -301,6 +335,9 @@ impl Wave {
     fn output(&self) -> u8 {
         if !self.enabled {
             return 0;
+        }
+        if self.force75 {
+            return self.sample_buffer * 3 / 4;
         }
         match self.volume_code {
             0 => 0,
@@ -609,10 +646,16 @@ impl Apu {
                 }
                 v
             }
+            // GBA: bank select and dimension (NR30), force 75% (NR32).
+            0xFF1A if self.model == Model::Gba => {
+                (self.regs[0x0A] & 0xA0) | (self.ch3.bank << 6) | 0x1F
+            }
+            0xFF1C if self.model == Model::Gba => self.regs[0x0C] | 0x1F,
             0xFF10..=0xFF25 => {
                 let i = usize::from(addr - 0xFF10);
                 self.regs[i] | READ_MASKS[i]
             }
+            0xFF30..=0xFF3F if self.model == Model::Gba => self.ch3.bank2[usize::from(addr & 0x0F)],
             0xFF30..=0xFF3F => match self.wave_index(addr) {
                 Some(i) => self.ch3.ram[i],
                 None => 0xFF,
@@ -629,6 +672,9 @@ impl Apu {
     pub fn write(&mut self, addr: u16, value: u8) {
         match addr {
             0xFF26 => self.write_nr52(value),
+            0xFF30..=0xFF3F if self.model == Model::Gba => {
+                self.ch3.bank2[usize::from(addr & 0x0F)] = value;
+            }
             0xFF30..=0xFF3F => {
                 if let Some(i) = self.wave_index(addr) {
                     self.ch3.ram[i] = value;
@@ -850,9 +896,18 @@ impl Apu {
                 if !self.ch3.dac {
                     self.ch3.enabled = false;
                 }
+                if self.model == Model::Gba {
+                    self.ch3.dimension = value & 0x20 != 0;
+                    if (value >> 6) & 1 != self.ch3.bank {
+                        self.ch3.swap_banks();
+                    }
+                }
             }
             0xFF1B => self.ch3.length.counter = 256 - u16::from(value),
-            0xFF1C => self.ch3.volume_code = (value >> 5) & 3,
+            0xFF1C => {
+                self.ch3.volume_code = (value >> 5) & 3;
+                self.ch3.force75 = self.model == Model::Gba && value & 0x80 != 0;
+            }
             0xFF1D => self.ch3.freq = (self.ch3.freq & 0x700) | u16::from(value),
             0xFF1E => {
                 self.ch3.freq = (self.ch3.freq & 0xFF) | (u16::from(value & 7) << 8);
@@ -912,7 +967,12 @@ impl Apu {
                 self.ch3.length.counter,
                 self.ch4.length.counter,
             ];
+            // GBA: NR30 resets to bank 0, so bank 0 becomes `ram`.
+            if self.ch3.bank != 0 {
+                self.ch3.swap_banks();
+            }
             let ram = self.ch3.ram;
+            let bank2 = self.ch3.bank2;
             self.powered = false;
             self.regs = [0; 0x17];
             self.ch1 = Square::default();
@@ -920,6 +980,7 @@ impl Apu {
             self.ch2 = Square::default();
             self.ch3 = Wave {
                 ram,
+                bank2,
                 ..Wave::default()
             };
             self.ch4 = Noise::default();

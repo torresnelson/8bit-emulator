@@ -182,6 +182,7 @@ impl Snapshot for Apu {
         w.write_u8(match self.model {
             Model::Dmg => 0,
             Model::Cgb => 1,
+            Model::Gba => 2,
         });
         w.write_bool(self.powered);
         w.write_array(&self.regs);
@@ -202,12 +203,20 @@ impl Snapshot for Apu {
         for hp in &rs.high_pass {
             hp.save(w);
         }
+        // GBA wave banking, appended so DMG/CGB states are unchanged.
+        if self.model == Model::Gba {
+            w.write_array(&self.ch3.bank2);
+            w.write_u8(self.ch3.bank);
+            w.write_bool(self.ch3.dimension);
+            w.write_bool(self.ch3.force75);
+        }
     }
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
         self.model = match r.read_u8()? {
             0 => Model::Dmg,
             1 => Model::Cgb,
+            2 => Model::Gba,
             _ => return Err(StateError::Invalid("APU model")),
         };
         self.powered = r.read_bool()?;
@@ -234,6 +243,19 @@ impl Snapshot for Apu {
             "APU resampler phase out of range",
         )?;
         rs.samples.clear();
+        let ch3 = &mut self.ch3;
+        if self.model == Model::Gba {
+            r.read_array_into(&mut ch3.bank2)?;
+            ch3.bank = r.read_u8()?;
+            ch3.dimension = r.read_bool()?;
+            ch3.force75 = r.read_bool()?;
+            ensure(ch3.bank <= 1, "APU wave bank out of range")?;
+        } else {
+            ch3.bank2 = [0; 16];
+            ch3.bank = 0;
+            ch3.dimension = false;
+            ch3.force75 = false;
+        }
         Ok(())
     }
 }

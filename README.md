@@ -306,7 +306,12 @@ the base aspect and a mode switch mid-game does not resize the window;
 the browser page does the same. The
 console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
 time. `F5` resets the game. Each game has 9 save slots; slot 1 is
-selected at start and `F3` selects the next one (9 wraps to 1). `F2`
+selected at start. `F3` pauses the game and opens the save slot menu
+over the dimmed picture: each slot shows when it was saved (UTC) or
+`EMPTY`; Up/Down (wrapping) or 1-9 pick a slot, Enter or `F3` selects
+it, Esc closes the menu without changing the slot (it only quits the
+game when the menu is closed), and `F2`/`F4` save to or load the
+highlighted slot from inside the menu. `F2`
 saves the whole machine state to the selected slot next to the ROM:
 slot 1 is `<rom name>.state` (`roms/smb3.nes` -> `roms/smb3.state`, the
 file of earlier single-slot builds), slot N is `<rom name>.N.state`

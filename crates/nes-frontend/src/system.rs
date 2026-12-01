@@ -360,6 +360,10 @@ pub fn gb_mode_mismatch(saved_color: bool) -> String {
 /// core's default green, which suits the handheld look).
 pub struct GbSystem {
     gb: GameBoy,
+    /// The battery RAM as last loaded or written to disk. The core has
+    /// no dirty flag, so [`System::battery_dirty`] compares against
+    /// this copy (at most 128 KiB, cheap next to a frame).
+    saved: Vec<u8>,
 }
 
 impl GbSystem {
@@ -371,9 +375,10 @@ impl GbSystem {
             .header()
             .cgb;
         let (model, buttons) = palette.model_for(cgb);
-        GameBoy::with_model_and_boot_buttons(rom, model, buttons)
-            .map(|gb| Self { gb })
-            .map_err(|e| e.to_string())
+        let gb =
+            GameBoy::with_model_and_boot_buttons(rom, model, buttons).map_err(|e| e.to_string())?;
+        let saved = gb.battery_ram().unwrap_or_default().to_vec();
+        Ok(Self { gb, saved })
     }
 }
 
@@ -445,6 +450,28 @@ impl System for GbSystem {
             return Err(gb_mode_mismatch(!color));
         }
         Ok(())
+    }
+
+    /// The cartridge RAM when the header names a battery (MBC types
+    /// with BATTERY and a RAM size, or MBC2's built-in RAM); empty
+    /// otherwise, so carts without one never get a `.sav`. The core
+    /// keeps it across [`System::reset`].
+    fn battery(&self) -> &[u8] {
+        self.gb.battery_ram().unwrap_or_default()
+    }
+
+    fn load_battery(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gb.load_battery_ram(data).map_err(|e| e.to_string())?;
+        self.saved = data.to_vec();
+        Ok(())
+    }
+
+    fn battery_dirty(&self) -> bool {
+        self.battery() != self.saved
+    }
+
+    fn clear_battery_dirty(&mut self) {
+        self.saved = self.battery().to_vec();
     }
 }
 
@@ -679,6 +706,29 @@ pub mod test_roms {
         rom[0x200..0x209].copy_from_slice(b"SRAM_V113");
         rom
     }
+
+    /// 32 KiB Game Boy image of header `cart_type` with 8 KiB of RAM
+    /// whose code enables the RAM, adds one to its first byte (a boot
+    /// counter) and loops forever. `0x03` is MBC1+RAM+BATTERY, `0x02`
+    /// the same without the battery.
+    pub fn counter_gb(cart_type: u8) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]); // NOP; JP $0150
+        rom[0x147] = cart_type;
+        rom[0x149] = 0x02; // 8 KiB RAM
+        rom[0x150..0x15B].copy_from_slice(&[
+            0x3E, 0x0A, // LD A, $0A
+            0xEA, 0x00, 0x00, // LD ($0000), A: RAM enable
+            0x21, 0x00, 0xA0, // LD HL, $A000
+            0x34, // INC (HL)
+            0x18, 0xFE, // JR -2
+        ]);
+        let checksum = rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        rom[0x14D] = checksum;
+        rom
+    }
 }
 
 #[cfg(test)]
@@ -897,6 +947,48 @@ mod tests {
             .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
         rom[0x14D] = checksum;
         rom
+    }
+
+    #[test]
+    fn gb_battery_cart_keeps_its_ram() {
+        use test_roms::counter_gb;
+        for palette in [GbPalette::DMG, GbPalette::parse("cgb-up").unwrap()] {
+            let mut sys = load_with_bios(Kind::GameBoy, &counter_gb(0x03), None, palette).unwrap();
+            assert_eq!(sys.battery().len(), 0x2000, "8 KiB battery RAM");
+            assert!(!sys.battery_dirty(), "fresh RAM is clean");
+            sys.run_frame().unwrap();
+            assert_eq!(sys.battery()[0], 1);
+            assert!(sys.battery_dirty());
+            sys.clear_battery_dirty();
+            assert!(!sys.battery_dirty());
+            // Reset keeps the RAM and boots again: the counter goes on.
+            sys.reset();
+            sys.run_frame().unwrap();
+            assert_eq!(sys.battery()[0], 2);
+            assert!(sys.battery_dirty());
+
+            // A new machine (a restart, maybe with another palette)
+            // gets the RAM back from the save and is clean until it runs.
+            let saved = sys.battery().to_vec();
+            let mut next = load(Kind::GameBoy, &counter_gb(0x03)).unwrap();
+            next.load_battery(&saved).unwrap();
+            assert!(!next.battery_dirty());
+            next.run_frame().unwrap();
+            assert_eq!(next.battery()[0], 3);
+            assert!(next.load_battery(b"short").is_err());
+        }
+    }
+
+    #[test]
+    fn gb_cart_without_battery_has_no_save() {
+        let mut sys = load(Kind::GameBoy, &test_roms::counter_gb(0x02)).unwrap();
+        sys.run_frame().unwrap();
+        assert!(sys.battery().is_empty());
+        assert!(!sys.battery_dirty());
+        assert!(sys.load_battery(&[0; 0x2000]).is_err());
+        let mut idle = load(Kind::GameBoy, &idle_gb_rom()).unwrap();
+        assert!(idle.battery().is_empty());
+        assert!(idle.load_battery(&[0; 0x2000]).is_err());
     }
 
     #[test]

@@ -314,11 +314,14 @@ Game Boy Advance (`gba-core`; one player with L and R, BIOS calls
 emulated unless `--bios <path>` names a 16 KiB BIOS image), anything else
 the NES (`System` in `crates/nes-frontend/src/system.rs`). The window
 follows the picture size (NES 256x240 at 3x, Game Boy 160x144 at 5x,
-SNES 256x224 at 3x, Game Boy Advance 240x160 at 4x, 59.7275 Hz). A GBA
-cartridge's battery save is read from `<rom name>.sav` next to the ROM
-at start (the raw chip contents, as other emulators write them) and
-written back atomically at most once a second while the game changes
-it, and on exit. The window is sized once from the machine's
+SNES 256x224 at 3x, Game Boy Advance 240x160 at 4x, 59.7275 Hz). A
+GBA, Game Boy or Game Boy Color cartridge's battery save is read from
+`<rom name>.sav` next to the ROM at start (the raw RAM or chip
+contents, as other emulators write them) and written back atomically
+at most once a second while the game changes it, and on exit. Game
+Boy carts save only when the header names a battery; the RAM survives
+`F5`, and the MBC3 clock is not saved (the file has no RTC footer).
+The window is sized once from the machine's
 display size and every frame is scaled into it, so SNES overscan (239
 lines), hi-res (512 wide) and interlaced (448 or 478 lines) frames keep
 the base aspect and a mode switch mid-game does not resize the window;

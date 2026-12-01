@@ -19,7 +19,7 @@
 //! gamepads, see [`input`]. `F2` saves the machine state to the
 //! selected slot next to the ROM, `F4` loads it back and `F3` opens the
 //! slot selector over the paused game (see [`state`] and
-//! [`slot_menu`]). A cartridge's battery save (GBA) is read from
+//! [`slot_menu`]). A cartridge's battery save (GBA, Game Boy) is read from
 //! `<rom>.sav` at start and written back when the game changes it (see
 //! [`battery`]). Sound goes to the default output device
 //! through `cpal` (see [`audio`] for how it stays in sync); without a
@@ -69,7 +69,7 @@ fn usage() -> String {
      F2 = save state to the selected slot (slot 1: <rom>.state next to\n  \
      the ROM, slot N: <rom>.N.state), F3 = save slot menu, F4 = load state,\n\
      F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping\n\
-     battery saves (GBA) are kept in <rom>.sav next to the ROM"
+     battery saves (GB, GBC, GBA) are kept in <rom>.sav next to the ROM"
         .to_string()
 }
 

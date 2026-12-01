@@ -21,6 +21,7 @@ mod axrom;
 mod cnrom;
 mod m227;
 mod mmc1;
+mod mmc2;
 mod mmc3;
 mod nrom;
 mod uxrom;
@@ -29,6 +30,7 @@ pub use axrom::Axrom;
 pub use cnrom::Cnrom;
 pub use m227::M227;
 pub use mmc1::Mmc1;
+pub use mmc2::Mmc2;
 pub use mmc3::{A12_LOW_FILTER_DOTS, IrqBehavior, Mmc3};
 pub use nrom::Nrom;
 pub use uxrom::Uxrom;
@@ -42,6 +44,7 @@ pub const SUPPORTED_MAPPERS: &[(u16, &str)] = &[
     (3, "CNROM"),
     (4, "MMC3"),
     (7, "AxROM"),
+    (9, "MMC2"),
     (227, "multicart 227"),
 ];
 
@@ -55,6 +58,7 @@ pub fn create(header: &Header, mem: &CartMemory) -> Result<Box<dyn Mapper>, Erro
         3 => Box::new(Cnrom::new(header, mem)?),
         4 => Box::new(Mmc3::new(header, mem)?),
         7 => Box::new(Axrom::new(header, mem)?),
+        9 => Box::new(Mmc2::new(header, mem)?),
         227 => Box::new(M227::new(header, mem)?),
         mapper => return Err(Error::UnsupportedMapper { mapper }),
     })

@@ -73,7 +73,7 @@ workspace; there is no Python code or pytest here.
 | Full suite | `cargo test --workspace` |
 | One crate | `cargo test -p chip8-core` (or `mos6502`, `nes-core`, `spc700`) |
 | Filter by name | `cargo test -p mos6502 <substring>` |
-| NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mmc3 m227 mapper a12` |
+| NES mapper unit tests | `cargo test -p nes-core -- uxrom cnrom axrom mmc2 mmc3 m227 mapper a12` |
 | nestest golden log | `cargo test -p nes-core --test nestest -- --nocapture` |
 | nestest by hand | `cargo run -p nes-core --example nestest -- testdata/nestest/nestest.nes [testdata/nestest/nestest.log]` |
 | Ignored suite runners | `cargo test -p <crate> -- --ignored` |
@@ -202,7 +202,7 @@ case weekly and when `crates/mos6502` changes.
   passing. With the data present it passes 256,000 / 256,000 cases (all
   256 opcodes: registers, RAM, cycle count and every bus cycle) in about
   0.5 s; without it, it prints `skipping SingleStepTests spc700: ...`.
-- `nes-core`: 162 unit tests (including the mapper tests, the A12/IRQ
+- `nes-core`: 169 unit tests (including the mapper tests, the A12/IRQ
   wiring checks with a probe mapper, 34 APU tests in
   `src/apu/tests.rs` and 7 save-state tests in
   `src/tests/save_state.rs`) plus 2 integration tests in

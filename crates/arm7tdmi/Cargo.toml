@@ -1,0 +1,7 @@
+[package]
+name = "arm7tdmi"
+description = "ARM7TDMI (ARMv4T) CPU core (Game Boy Advance): no I/O, no dependencies"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

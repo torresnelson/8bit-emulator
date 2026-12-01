@@ -58,6 +58,9 @@ crates/
     src/exec.rs            decoder and execution, base and CB opcodes
     tests/single_step.rs   SingleStepTests sm83 runner
     tests/cpu_instrs.rs    blargg cpu_instrs runner on a minimal bus
+  arm7tdmi/                ARM7TDMI CPU (Game Boy Advance): no_std, no dependencies;
+                           ARM + Thumb, pipeline, banked modes; tests/single_step.rs
+                           runs SingleStepTests ARM7TDMI (fetch-arm7tdmi-testdata.sh)
   gb-apu/                  Game Boy / CGB sound: no_std + alloc, no dependencies
   gb-core/                 Game Boy and Game Boy Color: no_std + alloc, depends on sm83, gb-apu
     src/system.rs          GameBoy: CPU + bus, frame stepping, audio

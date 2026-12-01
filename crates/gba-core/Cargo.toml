@@ -1,0 +1,7 @@
+[package]
+name = "gba-core"
+description = "Game Boy Advance hardware except the CPU: cartridge, memory map, waitstates, interrupts, timers, DMA, keypad; no I/O"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

@@ -134,14 +134,22 @@ fn joypad_interrupt_on_selected_press_only() {
 
 // ---- Serial ----
 
+/// Clocks `s` one M-cycle from `counter` (advancing it by 4 T-cycles).
+fn serial_tick(s: &mut Serial, counter: &mut u16) -> bool {
+    let before = *counter;
+    *counter = counter.wrapping_add(4);
+    s.clock(before, *counter)
+}
+
 #[test]
 fn serial_internal_transfer_captures_byte_and_interrupts() {
     let mut s = Serial::new(false);
+    let mut counter = 0u16;
     s.write(0xFF01, b'O');
     s.write(0xFF02, 0x81);
     assert_eq!(s.read(0xFF02), 0xFF);
     let mut cycles = 0;
-    while !s.tick_mcycle() {
+    while !serial_tick(&mut s, &mut counter) {
         cycles += 1;
         assert!(cycles < 2000);
     }
@@ -156,11 +164,41 @@ fn serial_internal_transfer_captures_byte_and_interrupts() {
 }
 
 #[test]
+fn serial_clock_aligns_to_counter_not_sc_write() {
+    // Started 4 T-cycles before counter bit 8 falls, the first bit
+    // shifts at once and the transfer ends after 7 more 512-cycle
+    // periods, not 8 periods after the SC write.
+    let mut s = Serial::new(false);
+    let mut counter = 0x01FCu16;
+    s.write(0xFF02, 0x81);
+    let mut cycles = 1;
+    while !serial_tick(&mut s, &mut counter) {
+        cycles += 1;
+        assert!(cycles < 2000);
+    }
+    assert_eq!(cycles, 1 + 7 * 512 / 4);
+    assert_eq!(counter, 0x0200 + 7 * 512);
+}
+
+#[test]
+fn serial_div_reset_can_clock_a_bit() {
+    let mut s = Serial::new(false);
+    s.write(0xFF02, 0x81);
+    // A DIV write while bit 8 is set is a falling edge.
+    for _ in 0..7 {
+        assert!(!s.clock(0x0100, 0));
+    }
+    assert!(s.clock(0x0100, 0));
+    assert!(!s.clock(0x0000, 0), "no edge while bit 8 is low");
+}
+
+#[test]
 fn serial_external_clock_never_finishes() {
     let mut s = Serial::new(false);
+    let mut counter = 0u16;
     s.write(0xFF02, 0x80);
     for _ in 0..10_000 {
-        assert!(!s.tick_mcycle());
+        assert!(!serial_tick(&mut s, &mut counter));
     }
     assert!(s.output().is_empty());
 }
@@ -168,10 +206,11 @@ fn serial_external_clock_never_finishes() {
 #[test]
 fn serial_cgb_fast_clock() {
     let mut s = Serial::new(true);
+    let mut counter = 0u16;
     s.write(0xFF02, 0x83);
     assert_eq!(s.read(0xFF02), 0xFF);
     let mut cycles = 1;
-    while !s.tick_mcycle() {
+    while !serial_tick(&mut s, &mut counter) {
         cycles += 1;
     }
     assert_eq!(cycles, 8 * 16 / 4);

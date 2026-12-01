@@ -5,16 +5,25 @@
 //! (nothing connected) after 8 bit times and requests the serial
 //! interrupt. External-clock transfers never finish, as with no cable.
 //!
-//! Reference: Pan Docs, "Serial Data Transfer (Link Cable)".
+//! The internal shift clock is not a divider started by the SC write:
+//! it is taken from the system counter that also drives DIV, so one bit
+//! shifts on each falling edge of counter bit 8 (8192 Hz, every 512
+//! T-cycles) or bit 3 on the CGB fast clock. A transfer therefore ends
+//! on a counter edge aligned to reset, not 8 bit times after SC was
+//! written (Mooneye `boot_sclk_align-dmgABCmgb`).
+//!
+//! References: Pan Docs, "Serial Data Transfer (Link Cable)"; Mooneye
+//! `acceptance/serial/boot_sclk_align-dmgABCmgb.s`.
 
 use alloc::vec::Vec;
 
 use retro_state::{Snapshot, StateError, StateReader, StateWriter};
 
-/// CPU T-cycles per bit at 8192 Hz (the CGB fast clock is 32 times
-/// faster). Doubled CPU speed doubles the serial clock too, so this is
-/// in CPU cycles.
-pub const CYCLES_PER_BIT: u32 = 512;
+/// System counter bit whose falling edge shifts one bit at 8192 Hz.
+/// The counter counts CPU T-cycles, so double speed doubles the clock.
+pub const CLOCK_BIT: u32 = 8;
+/// The same for the CGB fast clock (262144 Hz, 32 times faster).
+pub const FAST_CLOCK_BIT: u32 = 3;
 /// Output bytes kept before the oldest half is dropped.
 pub const OUTPUT_LIMIT: usize = 64 * 1024;
 
@@ -22,7 +31,7 @@ pub const OUTPUT_LIMIT: usize = 64 * 1024;
 pub struct Serial {
     sb: u8,
     sc: u8,
-    /// CPU T-cycles left in the running internal-clock transfer.
+    /// Bits left to shift in the running internal-clock transfer.
     remaining: u32,
     cgb: bool,
     output: Vec<u8>,
@@ -59,24 +68,28 @@ impl Serial {
                 self.output.drain(..OUTPUT_LIMIT / 2);
             }
             self.output.push(self.sb);
-            let per_bit = if self.sc & 0x02 != 0 {
-                CYCLES_PER_BIT / 32
-            } else {
-                CYCLES_PER_BIT
-            };
-            self.remaining = 8 * per_bit;
+            self.remaining = 8;
         } else {
             self.remaining = 0;
         }
     }
 
-    /// Advances one M-cycle (4 CPU T-cycles). Returns `true` when a
-    /// transfer finishes (interrupt).
-    pub fn tick_mcycle(&mut self) -> bool {
+    /// Follows the system counter from `before` to `after` (one M-cycle
+    /// of counting, or a DIV reset) and shifts a bit if the clock bit
+    /// fell. Returns `true` when a transfer finishes (interrupt).
+    pub fn clock(&mut self, before: u16, after: u16) -> bool {
         if self.remaining == 0 {
             return false;
         }
-        self.remaining = self.remaining.saturating_sub(4);
+        let bit = if self.cgb && self.sc & 0x02 != 0 {
+            FAST_CLOCK_BIT
+        } else {
+            CLOCK_BIT
+        };
+        if before & (1 << bit) == 0 || after & (1 << bit) != 0 {
+            return false;
+        }
+        self.remaining -= 1;
         if self.remaining == 0 {
             self.sb = 0xFF;
             self.sc &= 0x7F;
@@ -109,7 +122,9 @@ impl Snapshot for Serial {
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
         self.sb = r.read_u8()?;
         self.sc = r.read_u8()?;
-        self.remaining = r.read_u32()?;
+        // States from before the counter-driven clock stored T-cycles
+        // here; a bit count never exceeds 8.
+        self.remaining = r.read_u32()?.min(8);
         self.cgb = r.read_bool()?;
         Ok(())
     }

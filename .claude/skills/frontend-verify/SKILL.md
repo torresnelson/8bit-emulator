@@ -31,7 +31,7 @@ they showed.
 | Check | Command | Pass |
 |-------|---------|------|
 | Unit tests | `scripts/dev cargo test -p nes-frontend` | all pass |
-| Xvfb smoke | `scripts/dev nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY bash scripts/smoke-frontend.sh target/release/nes testdata/nestest/nestest.nes 5` (after `scripts/dev cargo build --release -p nes-frontend`) | prints `ran ... for 5s`; exit 1 means load or window error |
+| Xvfb smoke | `scripts/dev bash scripts/smoke-frontend.sh target/release/nes testdata/nestest/nestest.nes 5` (after `scripts/dev cargo build --release -p nes-frontend`) | prints `ran ... for 5s`; exit 1 means load or window error |
 | Controls | `scripts/dev ./target/release/nes --print-controls [--input-config f]` | table matches the intended map |
 | Frame content | `scripts/dev cargo run --release -p nes-core --example screenshot -- <rom> <frames> out.ppm` | picture as expected (core output the frontend scales) |
 | Real play | launch in the background for the user: `scripts/dev ./target/release/nes <rom>` | the user confirms; startup prints `player 1: <pad name>` when a gamepad is mapped |
@@ -44,7 +44,9 @@ No audio device under Xvfb is fine: one `warning: no audio output` line.
 fails on the first problem:
 
 1. `scripts/build-web.sh` -> `target/web`.
-2. `scripts/web-smoke.mjs` in Node: the wasm has no imports, the ROM
+2. `scripts/web-smoke.mjs` in Node (from the dev shell; run it alone
+   with `scripts/dev node scripts/web-smoke.mjs target/web/nes.wasm
+   <rom> 300`): the wasm has no imports, the ROM
    loads, 300 frames run (Start pressed on 120-129); prints ms per frame
    (SMB3 is about 2.2 ms, 7x real time), audio samples (about 799 per
    frame at 48 kHz) and the last frame's color count and hash.

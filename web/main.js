@@ -669,10 +669,10 @@ document.addEventListener('visibilitychange', () => {
 // console is on, so it keeps time whenever the page stops running
 // frames: a hidden tab (requestAnimationFrame stops) or the STATE
 // menu. The core is told when frames stop and start again and moves
-// the clock on by the whole seconds in between, without running
-// frames (the sub-second phase restarts). Call it after anything that
-// changes `paused`, the visibility, or the clock itself (a loaded
-// state or save); repeated calls are harmless.
+// the clock on by the time in between (to the microsecond, keeping
+// its sub-second phase), without running frames. Call it after
+// anything that changes `paused`, the visibility, or the clock itself
+// (a loaded state or save); repeated calls are harmless.
 function syncClock() {
   if (!wasm) return;
   if (paused || document.visibilityState === 'hidden') wasm.nes_clock_stop(unixNow());

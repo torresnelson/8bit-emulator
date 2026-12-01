@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use gilrs::{Axis, Button, GamepadId, Gilrs, MappingSource};
 use minifb::Key;
 
+use crate::slot_menu::MenuKey;
 use crate::system::pad;
 
 /// Stick travel (0.0 to 1.0) above which a direction counts as pressed.
@@ -42,19 +43,58 @@ pub const RESET_KEY: Key = Key::F5;
 /// ROM; reserved like [`RESET_KEY`].
 pub const SAVE_STATE_KEY: Key = Key::F2;
 
-/// Hotkey that selects the next save slot (1..=9, wrapping); reserved.
-pub const SELECT_SLOT_KEY: Key = Key::F3;
+/// Hotkey that opens and closes the save slot menu; reserved.
+pub const SLOT_MENU_KEY: Key = Key::F3;
 
 /// Hotkey that loads the selected slot saved by [`SAVE_STATE_KEY`];
 /// reserved.
 pub const LOAD_STATE_KEY: Key = Key::F4;
+
+/// Number keys (top row, then keypad) that jump to slots 1-9 in the menu.
+const SLOT_KEYS: [[Key; 2]; 9] = [
+    [Key::Key1, Key::NumPad1],
+    [Key::Key2, Key::NumPad2],
+    [Key::Key3, Key::NumPad3],
+    [Key::Key4, Key::NumPad4],
+    [Key::Key5, Key::NumPad5],
+    [Key::Key6, Key::NumPad6],
+    [Key::Key7, Key::NumPad7],
+    [Key::Key8, Key::NumPad8],
+    [Key::Key9, Key::NumPad9],
+];
+
+/// The save slot menu key pressed this update, if any; `pressed` tells
+/// whether a key went down (edge, not held). The menu keys are fixed, not
+/// the remappable gameplay keys: arrows move, 1-9 jump, Enter or
+/// [`SLOT_MENU_KEY`] confirm, Esc goes back, F2/F4 save/load.
+pub fn menu_key(pressed: impl Fn(Key) -> bool) -> Option<MenuKey> {
+    let any = |keys: &[Key]| keys.iter().any(|&k| pressed(k));
+    if any(&[Key::Escape]) {
+        Some(MenuKey::Back)
+    } else if any(&[Key::Enter, Key::NumPadEnter, SLOT_MENU_KEY]) {
+        Some(MenuKey::Confirm)
+    } else if any(&[SAVE_STATE_KEY]) {
+        Some(MenuKey::Save)
+    } else if any(&[LOAD_STATE_KEY]) {
+        Some(MenuKey::Load)
+    } else if any(&[Key::Up]) {
+        Some(MenuKey::Up)
+    } else if any(&[Key::Down]) {
+        Some(MenuKey::Down)
+    } else {
+        (1..)
+            .zip(SLOT_KEYS)
+            .find(|(_, keys)| any(keys))
+            .map(|(slot, _)| MenuKey::Slot(slot))
+    }
+}
 
 /// Keys that cannot be bound to a button, with what they do.
 const RESERVED_KEYS: &[(&str, &str)] = &[
     ("Escape", "quitting"),
     ("Esc", "quitting"),
     ("F2", "saving the state"),
-    ("F3", "selecting the save slot"),
+    ("F3", "the save slot menu"),
     ("F4", "loading the state"),
     ("F5", "reset"),
 ];
@@ -323,7 +363,7 @@ impl Controls {
              with X and Y (SNES): East = B, West = Y, North = X;\n  \
              L and R: shoulder buttons or triggers\n\
              x, y, l and r only act on machines that have them\n\
-             save state: F2, next save slot (1-9): F3, load state: F4,\n\
+             save state: F2, save slot menu: F3, load state: F4,\n\
              reset: F5, quit: Esc",
         );
         out
@@ -622,7 +662,7 @@ mod tests {
         assert!(err.contains("F2 is reserved for saving the state"), "{err}");
         let err = Controls::from_config("p1.start = F3").unwrap_err();
         assert!(
-            err.contains("F3 is reserved for selecting the save slot"),
+            err.contains("F3 is reserved for the save slot menu"),
             "{err}"
         );
         let err = Controls::from_config("p2.b = F4").unwrap_err();
@@ -631,15 +671,33 @@ mod tests {
             "{err}"
         );
         let defaults = Controls::default();
-        for key in [RESET_KEY, SAVE_STATE_KEY, SELECT_SLOT_KEY, LOAD_STATE_KEY] {
+        for key in [RESET_KEY, SAVE_STATE_KEY, SLOT_MENU_KEY, LOAD_STATE_KEY] {
             assert_eq!(defaults.keyboard_mask(0, |k| k == key), 0);
             assert_eq!(defaults.keyboard_mask(1, |k| k == key), 0);
         }
         let text = defaults.describe();
         assert!(
-            text.contains("save state: F2, next save slot (1-9): F3, load state: F4"),
+            text.contains("save state: F2, save slot menu: F3, load state: F4"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn menu_keys() {
+        let only = |key: Key| menu_key(move |k| k == key);
+        assert_eq!(only(Key::Escape), Some(MenuKey::Back));
+        assert_eq!(only(Key::Enter), Some(MenuKey::Confirm));
+        assert_eq!(only(SLOT_MENU_KEY), Some(MenuKey::Confirm));
+        assert_eq!(only(SAVE_STATE_KEY), Some(MenuKey::Save));
+        assert_eq!(only(LOAD_STATE_KEY), Some(MenuKey::Load));
+        assert_eq!(only(Key::Up), Some(MenuKey::Up));
+        assert_eq!(only(Key::Down), Some(MenuKey::Down));
+        assert_eq!(only(Key::Key1), Some(MenuKey::Slot(1)));
+        assert_eq!(only(Key::NumPad9), Some(MenuKey::Slot(9)));
+        assert_eq!(only(Key::Key0), None);
+        assert_eq!(only(Key::X), None);
+        // Esc wins over anything else pressed in the same update.
+        assert_eq!(menu_key(|_| true), Some(MenuKey::Back));
     }
 
     #[test]

@@ -19,6 +19,11 @@
 //! handed to the CPU before every instruction, so interrupts are taken
 //! at instruction boundaries as on hardware.
 //!
+//! Super FX: the GSU is caught up to the master clock before each
+//! instruction (so its IRQ is seen at the next instruction boundary)
+//! and before each SNES access to its registers or the Game Pak
+//! ([`SnesBus::sync_gsu`]).
+//!
 //! Sound: [`SnesApuPort`] puts the SPC700 behind [`ApuPort`]; it catches
 //! the sound module up to the master clock before each `$2140-$2143`
 //! access and once per frame. The SPC700 runs from its own 24.576 MHz
@@ -184,9 +189,11 @@ impl Snes {
     pub const WIDTH: usize = SCREEN_WIDTH;
 
     /// Parses a ROM image (`.sfc` / `.smc`, with or without a copier
-    /// header) and powers on. Boards with a coprocessor (Super FX, SA-1,
-    /// DSP-2/3/4, ...) are rejected with [`Error::UnsupportedCoprocessor`];
-    /// DSP-1 boards run with the `snes-dsp1` high-level emulation.
+    /// header) and powers on. Boards with a coprocessor other than DSP-1
+    /// and Super FX (SA-1, DSP-2/3/4, ...) are rejected with
+    /// [`Error::UnsupportedCoprocessor`]; DSP-1 boards run with the
+    /// `snes-dsp1` high-level emulation, Super FX boards with the
+    /// `snes-superfx` GSU.
     pub fn new(rom: &[u8]) -> Result<Self, Error> {
         let cart = Cartridge::from_bytes(rom)?;
         cart.require_supported()?;
@@ -237,6 +244,7 @@ impl Snes {
         if self.bus.take_nmi() {
             self.cpu.trigger_nmi();
         }
+        self.bus.sync_gsu();
         self.cpu.set_irq(self.bus.irq_line());
         self.cpu.step(&mut CpuBus { bus: &mut self.bus });
         self.bus.master_clock() - start
@@ -262,6 +270,7 @@ impl Snes {
         }
         let now = self.bus.master_clock();
         self.bus.apu.sync(now);
+        self.bus.sync_gsu();
         done
     }
 

@@ -30,6 +30,11 @@
 //! Banks `$7E-$7F` are the full 128K WRAM; the rest is cartridge space
 //! decoded by [`Cartridge::decode`] per [`MapMode`]. Anything unmapped
 //! reads the last data bus value (open bus).
+//!
+//! Super FX boards ([`SuperFxBoard`], the `snes-superfx` GSU) add the
+//! GSU registers and cache RAM at `$3000-$34FF`, put the first 8K of
+//! the Game Pak RAM at `$6000-$7FFF` and all of it at banks `$70-$71`,
+//! and map the ROM both LoROM style and linearly at `$40-$5F`.
 
 #![no_std]
 
@@ -52,12 +57,12 @@ use core::fmt;
 pub use apu_port::{ApuLatches, ApuPort};
 pub use bus::{
     AUTO_JOYPAD_CYCLES, DOTS_PER_LINE, Dsp1Board, LINES_NTSC, LINES_PAL, MASTER_CLOCK_NTSC,
-    MASTER_CLOCK_PAL, MASTER_CYCLES_PER_LINE, SnesBus, WRAM_SIZE, dot_at, nmitimen,
+    MASTER_CLOCK_PAL, MASTER_CYCLES_PER_LINE, SnesBus, SuperFxBoard, WRAM_SIZE, dot_at, nmitimen,
 };
 pub use cartridge::{
-    COPIER_HEADER_SIZE, CartAddr, Cartridge, Coprocessor, EXHIROM_HEADER, HIROM_HEADER, Header,
-    LOROM_HEADER, MAX_SRAM_SIZE, MapMode, Region, detect_header, mirror, score_header,
-    strip_copier_header,
+    COPIER_HEADER_SIZE, CartAddr, Cartridge, Coprocessor, DEFAULT_SUPERFX_RAM_SIZE, EXHIROM_HEADER,
+    HIROM_HEADER, Header, LOROM_HEADER, MAX_SRAM_SIZE, MAX_SUPERFX_RAM_SIZE, MapMode, Region,
+    detect_header, mirror, score_header, strip_copier_header, superfx_ram_size,
 };
 pub use dma::{DmaChannel, TRANSFER_PATTERNS, dmap};
 pub use joypad::{Joypad, buttons};
@@ -68,6 +73,7 @@ pub use ppu::{
 pub use retro_state::StateError;
 pub use snes_apu::SnesApu;
 pub use snes_dsp1::{Dsp1, Dsp1Map, Dsp1Port};
+pub use snes_superfx::Gsu;
 pub use state::STATE_VERSION;
 pub use system::{FRAME_RATE_NTSC, FRAME_RATE_PAL, IDLE_CYCLE, Snes, SnesApuPort};
 pub use wdc65816::{Cpu, RunState};

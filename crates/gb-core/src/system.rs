@@ -21,8 +21,16 @@
 //! given to [`GameBoy::with_model`]. Sound: [`GameBoy::take_audio`]
 //! drains mono samples at [`GameBoy::set_audio_sample_rate`], like
 //! `nes_core::Nes`.
+//!
+//! Save states: [`GameBoy::save_state`] writes the CPU and the whole bus
+//! (model, cartridge RAM, MBC and RTC, VRAM, OAM, palettes, PPU timing,
+//! timer, serial, joypad, APU, WRAM, HRAM, DMA, speed) after a
+//! [`retro_state`] header with the ROM's CRC-32. The ROM, the serial
+//! output log and buffered audio are not saved.
 
 use alloc::vec::Vec;
+
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure, system};
 
 use crate::bus::{GbBus, SPEED_SWITCH_MCYCLES};
 use crate::cartridge::Cartridge;
@@ -231,6 +239,95 @@ impl GameBoy {
     pub fn take_serial_output(&mut self, out: &mut Vec<u8>) {
         self.bus.serial.take_output(out);
     }
+
+    /// Encodes the whole machine state (CPU, memories, devices,
+    /// cartridge RAM, MBC and RTC, the current frame) as a save state.
+    /// The ROM is not included; the header holds its CRC-32 instead.
+    pub fn save_state(&self) -> Vec<u8> {
+        let mut w =
+            StateWriter::with_header(system::GB, STATE_VERSION, self.bus.cartridge.fingerprint());
+        save_cpu(&self.cpu, &mut w);
+        self.bus.save(&mut w);
+        w.finish()
+    }
+
+    /// Restores a state from [`GameBoy::save_state`]. Fails, leaving the
+    /// machine untouched, when the data is not a Game Boy state of this
+    /// layout version, was saved with another ROM, or is truncated or
+    /// corrupt. Host settings (audio sample rate, DMG shades) and the
+    /// serial output log are kept; buffered audio is dropped.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), StateError> {
+        let (mut r, _) = StateReader::open(
+            data,
+            system::GB,
+            STATE_VERSION,
+            self.bus.cartridge.fingerprint(),
+        )?;
+        // Decode into a copy (without the ROM, which can be megabytes)
+        // and swap it in only when everything parsed.
+        let rom = self.bus.cartridge.take_rom();
+        let mut next = self.clone();
+        let result = load_cpu(&mut next.cpu, &mut r)
+            .and_then(|()| next.bus.load(&mut r))
+            .and_then(|()| r.finish());
+        match result {
+            Ok(()) => {
+                next.bus.cartridge.put_rom(rom);
+                *self = next;
+            }
+            Err(_) => self.bus.cartridge.put_rom(rom),
+        }
+        result
+    }
+}
+
+/// Save-state layout version for [`GameBoy::save_state`]; bump it when
+/// the layout changes.
+pub const STATE_VERSION: u16 = 1;
+
+fn save_cpu(cpu: &sm83::Cpu, w: &mut StateWriter) {
+    for v in [cpu.a, cpu.f, cpu.b, cpu.c, cpu.d, cpu.e, cpu.h, cpu.l] {
+        w.write_u8(v);
+    }
+    w.write_u16(cpu.sp);
+    w.write_u16(cpu.pc);
+    for v in [
+        cpu.ime,
+        cpu.ei_pending,
+        cpu.halted,
+        cpu.halt_bug,
+        cpu.stopped,
+    ] {
+        w.write_bool(v);
+    }
+    w.write_u8(cpu.halt_cycles);
+    w.write_u64(cpu.mcycles);
+}
+
+fn load_cpu(cpu: &mut sm83::Cpu, r: &mut StateReader<'_>) -> Result<(), StateError> {
+    for v in [
+        &mut cpu.a, &mut cpu.f, &mut cpu.b, &mut cpu.c, &mut cpu.d, &mut cpu.e, &mut cpu.h,
+        &mut cpu.l,
+    ] {
+        *v = r.read_u8()?;
+    }
+    cpu.sp = r.read_u16()?;
+    cpu.pc = r.read_u16()?;
+    for v in [
+        &mut cpu.ime,
+        &mut cpu.ei_pending,
+        &mut cpu.halted,
+        &mut cpu.halt_bug,
+        &mut cpu.stopped,
+    ] {
+        *v = r.read_bool()?;
+    }
+    cpu.halt_cycles = r.read_u8()?;
+    cpu.mcycles = r.read_u64()?;
+    ensure(
+        cpu.f & 0x0F == 0 && cpu.halt_cycles <= 2,
+        "CPU flags out of range",
+    )
 }
 
 /// Frames per second (4194304 / 70224).

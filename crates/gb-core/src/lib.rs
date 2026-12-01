@@ -12,7 +12,10 @@
 //! `STOP`. Sound comes from the [`gb_apu`] crate ([`GbBus::apu`]).
 //!
 //! [`GameBoy`] wires the [`sm83`] CPU to the bus: load a ROM, run frames,
-//! read the frame buffer, press buttons.
+//! read the frame buffer, press buttons. [`GameBoy::save_state`] and
+//! [`GameBoy::load_state`] snapshot the whole machine (without the ROM)
+//! in the shared [`retro_state`] format; every device implements
+//! [`retro_state::Snapshot`].
 //!
 //! Model: [`Model::for_cartridge`] picks CGB for CGB-aware cartridges.
 //! DMG-only cartridges on a CGB run in plain DMG mode (the CGB boot ROM's
@@ -54,10 +57,12 @@ pub use ppu::{
     MODE2_DOT, MODE3_DOT, MODE3_MIN_DOTS, Mode, OAM_SCAN_DOTS, OAM_SIZE, Ppu, RENDER_DOT,
     SCREEN_HEIGHT, SCREEN_WIDTH, VRAM_SIZE, lcdc, rgb555_to_rgb888, stat,
 };
+/// Save-state errors ([`GameBoy::load_state`]).
+pub use retro_state::StateError;
 pub use serial::Serial;
 /// The CPU crate, re-exported for frontends and debuggers.
 pub use sm83;
-pub use system::{FRAME_RATE, GameBoy};
+pub use system::{FRAME_RATE, GameBoy, STATE_VERSION};
 pub use timer::Timer;
 
 /// CPU clock in Hz at normal speed (dots per second).

@@ -575,3 +575,78 @@ fn unmapped_addresses_are_ignored() {
     assert_eq!(apu.read(0xFF27), 0xFF);
     assert_eq!(apu.read(0x0000), 0xFF);
 }
+
+// ---- Save states ----
+
+/// An APU playing all four channels with samples on.
+fn playing() -> Apu {
+    let mut apu = Apu::new(Model::Cgb);
+    apu.write(0xFF26, 0x80);
+    apu.write(0xFF24, 0x77);
+    apu.write(0xFF25, 0xFF);
+    apu.write(0xFF10, 0x15); // sweep
+    for (base, trigger) in [(0xFF11, 0x86), (0xFF16, 0xC5), (0xFF20, 0xC0)] {
+        apu.write(base, 0x90);
+        apu.write(base + 1, 0xF3);
+        apu.write(base + 2, 0x5A);
+        apu.write(base + 3, trigger);
+    }
+    for addr in 0xFF30..=0xFF3F {
+        apu.write(addr, (addr as u8).wrapping_mul(37));
+    }
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1C, 0x20);
+    apu.write(0xFF1E, 0x87);
+    apu.tick(10_000);
+    apu
+}
+
+fn render(apu: &mut Apu) -> Vec<f32> {
+    let mut out = Vec::new();
+    for _ in 0..40 {
+        apu.tick(1000);
+        apu.div_event();
+    }
+    apu.take_stereo_samples(&mut out);
+    out
+}
+
+#[test]
+fn snapshot_round_trip_continues_identically() {
+    use retro_state::{Snapshot, StateReader, StateWriter};
+    let mut apu = playing();
+    apu.take_stereo_samples(&mut Vec::new());
+    let mut w = StateWriter::new();
+    apu.save(&mut w);
+    let state = w.finish();
+    let expected = render(&mut apu);
+    assert!(expected.iter().any(|&s| s != 0.0));
+
+    // A DMG APU takes the saved CGB model; pending samples are dropped.
+    let mut other = Apu::new(Model::Dmg);
+    other.tick(5000);
+    let mut r = StateReader::new(&state);
+    other.load(&mut r).unwrap();
+    assert_eq!(r.remaining(), 0);
+    assert_eq!(other.model(), Model::Cgb);
+    assert_eq!(other.buffered_samples(), 0);
+    assert_eq!(render(&mut other), expected);
+}
+
+#[test]
+fn snapshot_rejects_out_of_range_values() {
+    use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+    let apu = playing();
+    let mut w = StateWriter::new();
+    apu.save(&mut w);
+    let state = w.finish();
+    // Model, powered, 23 registers, then channel 1: enabled, dac, duty.
+    let mut bad = state.clone();
+    bad[27] = 4;
+    let err = Apu::default().load(&mut StateReader::new(&bad));
+    assert!(matches!(err, Err(StateError::Invalid(_))));
+    let mut bad = state;
+    bad[0] = 2;
+    let err = Apu::default().load(&mut StateReader::new(&bad));
+    assert!(matches!(err, Err(StateError::Invalid(_))));
+}

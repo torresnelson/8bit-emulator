@@ -30,6 +30,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use gb_apu::Apu;
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
 
 use crate::apu;
 use crate::cartridge::{Cartridge, CgbSupport};
@@ -560,5 +561,103 @@ impl GbBus {
         if self.hdma.remaining == 0 {
             self.hdma.hblank_active = false;
         }
+    }
+}
+
+/// The whole bus: every device, memory and DMA state, including the
+/// model (so a state restores CGB or DMG mode as saved).
+impl Snapshot for GbBus {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(match self.model {
+            Model::Dmg => 0,
+            Model::Cgb => 1,
+        });
+        w.write_bool(self.cgb_mode);
+        self.cartridge.save(w);
+        self.ppu.save(w);
+        self.timer.save(w);
+        self.joypad.save(w);
+        self.serial.save(w);
+        self.apu.save(w);
+        w.write_bytes(&self.wram);
+        w.write_array(&self.hram);
+        w.write_u8(self.interrupt_flag);
+        w.write_u8(self.interrupt_enable);
+        w.write_u8(self.wram_bank);
+        w.write_bool(self.key1_prepare);
+        w.write_bool(self.double_speed);
+        let dma = &self.dma;
+        w.write_u8(dma.reg);
+        w.write_u16(dma.source);
+        w.write_u8(dma.index);
+        w.write_bool(dma.active);
+        w.write_u8(dma.delay);
+        w.write_bool(dma.blocking);
+        let hdma = &self.hdma;
+        w.write_u16(hdma.source);
+        w.write_u16(hdma.dest);
+        w.write_u8(hdma.remaining);
+        w.write_bool(hdma.hblank_active);
+        w.write_u32(self.stall);
+        w.write_u64(self.mcycles);
+        w.write_u8(self.halt_sampled_if);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.model = match r.read_u8()? {
+            0 => Model::Dmg,
+            1 => Model::Cgb,
+            _ => return Err(StateError::Invalid("model")),
+        };
+        self.cgb_mode = r.read_bool()?;
+        self.cartridge.load(r)?;
+        self.ppu.load(r)?;
+        self.timer.load(r)?;
+        self.joypad.load(r)?;
+        self.serial.load(r)?;
+        self.apu.load(r)?;
+        r.read_bytes_into(&mut self.wram)?;
+        r.read_array_into(&mut self.hram)?;
+        self.interrupt_flag = r.read_u8()? & interrupt::ALL;
+        self.interrupt_enable = r.read_u8()?;
+        self.wram_bank = r.read_u8()? & 0x07;
+        self.key1_prepare = r.read_bool()?;
+        self.double_speed = r.read_bool()?;
+        self.dma = OamDma {
+            reg: r.read_u8()?,
+            source: r.read_u16()?,
+            index: r.read_u8()?,
+            active: r.read_bool()?,
+            delay: r.read_u8()?,
+            blocking: r.read_bool()?,
+        };
+        self.hdma = Hdma {
+            source: r.read_u16()?,
+            dest: r.read_u16()?,
+            remaining: r.read_u8()?,
+            hblank_active: r.read_bool()?,
+        };
+        self.stall = r.read_u32()?;
+        self.mcycles = r.read_u64()?;
+        self.halt_sampled_if = r.read_u8()? & interrupt::ALL;
+        let cgb = self.model == Model::Cgb;
+        ensure(
+            (cgb || !self.cgb_mode)
+                && self.ppu.is_cgb() == self.cgb_mode
+                && (self.apu.model() == gb_apu::Model::Cgb) == cgb,
+            "model flags disagree",
+        )?;
+        ensure(
+            usize::from(self.dma.index) <= OAM_SIZE
+                && self.dma.source & 0xFF == 0
+                && self.dma.source <= 0xDF00,
+            "OAM DMA out of range",
+        )?;
+        ensure(
+            self.hdma.dest <= 0x1FFF
+                && self.hdma.remaining <= 0x80
+                && (self.hdma.remaining > 0 || !self.hdma.hblank_active),
+            "HDMA out of range",
+        )
     }
 }

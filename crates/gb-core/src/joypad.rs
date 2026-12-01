@@ -6,6 +6,8 @@
 //!
 //! Reference: Pan Docs, "Joypad Input".
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 /// Button bits for [`Joypad::set_buttons`] (1 = pressed).
 pub mod buttons {
     pub const RIGHT: u8 = 0x01;
@@ -75,5 +77,18 @@ impl Joypad {
 
     pub fn buttons(&self) -> u8 {
         self.pressed
+    }
+}
+
+impl Snapshot for Joypad {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.select);
+        w.write_u8(self.pressed);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.select = r.read_u8()? & 0x30;
+        self.pressed = r.read_u8()?;
+        Ok(())
     }
 }

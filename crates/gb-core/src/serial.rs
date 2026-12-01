@@ -9,6 +9,8 @@
 
 use alloc::vec::Vec;
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 /// CPU T-cycles per bit at 8192 Hz (the CGB fast clock is 32 times
 /// faster). Doubled CPU speed doubles the serial clock too, so this is
 /// in CPU cycles.
@@ -91,5 +93,24 @@ impl Serial {
     /// Moves the bytes sent so far to the end of `out`.
     pub fn take_output(&mut self, out: &mut Vec<u8>) {
         out.append(&mut self.output);
+    }
+}
+
+/// The port registers and transfer progress; the output log is the
+/// host's and is not saved.
+impl Snapshot for Serial {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.sb);
+        w.write_u8(self.sc);
+        w.write_u32(self.remaining);
+        w.write_bool(self.cgb);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.sb = r.read_u8()?;
+        self.sc = r.read_u8()?;
+        self.remaining = r.read_u32()?;
+        self.cgb = r.read_bool()?;
+        Ok(())
     }
 }

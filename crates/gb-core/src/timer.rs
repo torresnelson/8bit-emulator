@@ -15,6 +15,8 @@
 //! Reference: Pan Docs, "Timer and Divider Registers" and "Timer
 //! obscure behaviour"; Gekkio, "Game Boy: Complete Technical Reference".
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
+
 /// Timer state.
 #[derive(Debug, Clone)]
 pub struct Timer {
@@ -141,5 +143,26 @@ impl Timer {
     /// but without the falling-edge increment.
     pub fn reset_counter(&mut self) {
         self.counter = 0;
+    }
+}
+
+impl Snapshot for Timer {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u16(self.counter);
+        w.write_u8(self.tima);
+        w.write_u8(self.tma);
+        w.write_u8(self.tac);
+        w.write_bool(self.overflow);
+        w.write_bool(self.reloading);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.counter = r.read_u16()?;
+        self.tima = r.read_u8()?;
+        self.tma = r.read_u8()?;
+        self.tac = r.read_u8()?;
+        self.overflow = r.read_bool()?;
+        self.reloading = r.read_bool()?;
+        ensure(self.tac <= 0x07, "TAC out of range")
     }
 }

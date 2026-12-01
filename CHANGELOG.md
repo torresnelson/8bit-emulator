@@ -76,6 +76,9 @@ Save states
 - NES: `Nes::save_state` / `Nes::load_state` covering CPU, RAM, PPU,
   APU, controllers, cartridge RAM and every mapper; failed loads leave
   the machine untouched.
+- SNES: `Snes::save_state` / `Snes::load_state` cover the 65816, WRAM,
+  SRAM, PPU (with the frame buffer), DMA/HDMA, timing, the whole sound
+  module (SPC700, ARAM, timers, S-DSP voices and echo) and the DSP-1.
 
 Tooling
 

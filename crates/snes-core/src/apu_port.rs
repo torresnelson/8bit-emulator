@@ -9,6 +9,8 @@
 //! plain latches with an APU-side API, preloaded with the `$AA $BB`
 //! signature the IPL boot ROM writes so games waiting for it proceed.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 /// Sound side of `$2140-$2143`, as seen by the main CPU.
 pub trait ApuPort {
     /// Main CPU read of port `port` (0-3) at master clock `clock`.
@@ -59,5 +61,18 @@ impl ApuPort for ApuLatches {
 
     fn cpu_write(&mut self, port: u8, value: u8, _clock: u64) {
         self.to_apu[usize::from(port & 3)] = value;
+    }
+}
+
+impl Snapshot for ApuLatches {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_array(&self.to_apu);
+        w.write_array(&self.to_cpu);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.to_apu = r.read_array()?;
+        self.to_cpu = r.read_array()?;
+        Ok(())
     }
 }

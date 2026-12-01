@@ -11,6 +11,8 @@
 //! [`SnesBus::take_stall_cycles`]. The DMA clock alignment cycles are
 //! not modeled.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use crate::apu_port::ApuPort;
 use crate::bus::SnesBus;
 
@@ -294,5 +296,36 @@ impl<A: ApuPort> SnesBus<A> {
                 self.hdma_reload(ch);
             }
         }
+    }
+}
+
+impl Snapshot for DmaChannel {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.dmap);
+        w.write_u8(self.bbad);
+        w.write_u16(self.a1t);
+        w.write_u8(self.a1b);
+        w.write_u16(self.das);
+        w.write_u8(self.dasb);
+        w.write_u16(self.a2a);
+        w.write_u8(self.ntrl);
+        w.write_u8(self.unused);
+        w.write_bool(self.hdma_do_transfer);
+        w.write_bool(self.hdma_terminated);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.dmap = r.read_u8()?;
+        self.bbad = r.read_u8()?;
+        self.a1t = r.read_u16()?;
+        self.a1b = r.read_u8()?;
+        self.das = r.read_u16()?;
+        self.dasb = r.read_u8()?;
+        self.a2a = r.read_u16()?;
+        self.ntrl = r.read_u8()?;
+        self.unused = r.read_u8()?;
+        self.hdma_do_transfer = r.read_bool()?;
+        self.hdma_terminated = r.read_bool()?;
+        Ok(())
     }
 }

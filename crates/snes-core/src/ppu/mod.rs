@@ -28,6 +28,7 @@
 //! the size after every frame.
 
 mod render;
+mod state;
 
 use alloc::vec;
 use alloc::vec::Vec;

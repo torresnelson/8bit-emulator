@@ -41,6 +41,7 @@ mod cartridge;
 mod dma;
 mod joypad;
 mod ppu;
+mod state;
 mod system;
 
 #[cfg(test)]
@@ -64,8 +65,10 @@ pub use ppu::{
     MAX_HEIGHT, MAX_WIDTH, OAM_SIZE, Ppu, SCREEN_HEIGHT, SCREEN_HEIGHT_OVERSCAN, SCREEN_WIDTH,
     VRAM_WORDS, bgr555_to_rgb, inidisp,
 };
+pub use retro_state::StateError;
 pub use snes_apu::SnesApu;
 pub use snes_dsp1::{Dsp1, Dsp1Map, Dsp1Port};
+pub use state::STATE_VERSION;
 pub use system::{FRAME_RATE_NTSC, FRAME_RATE_PAL, IDLE_CYCLE, Snes, SnesApuPort};
 pub use wdc65816::{Cpu, RunState};
 

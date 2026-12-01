@@ -22,7 +22,7 @@ New worktrees copy `target/` from a seed build of origin/master in
 `~/.cache/retrobox/seed` (refreshed in the background when
 `Cargo.lock` or the flake changed; see the top of `scripts/dev`).
 
-`.claude/skills/run-tests/test-harness-reference.md` has the full command
+`.ai/run-tests/test-harness-reference.md` has the full command
 table and the change-to-test mapping. Run the targeted tests first, then
 the full suite.
 
@@ -75,7 +75,11 @@ General workflow skills (commit-msg, commit-plan, git-mgmt, gish,
 code-review, pr-msg, run-tests, ...) come from the `ai.skillz` submodule
 at `.ai/ai.skillz` (https://github.com/baudco/ai.skillz) and are linked
 into `.claude/skills/` with relative symlinks. The `emu-*` skills and
-`run-tests/test-harness-reference.md` are this repo's own files.
+`.ai/run-tests/test-harness-reference.md` (upstream's runtime path) are
+this repo's own files. Fresh clones and worktrees do not initialize the
+submodule, so `scripts/dev` and a SessionStart hook in
+`.claude/settings.json` run `git submodule update --init .ai/ai.skillz`
+when it is missing; the links then resolve everywhere.
 
 ```sh
 git submodule update --init                 # after cloning

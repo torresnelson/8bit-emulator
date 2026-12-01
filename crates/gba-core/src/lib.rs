@@ -1,9 +1,9 @@
-//! Game Boy Advance core, minus the CPU: cartridge loading, the 32-bit
-//! memory map, waitstates, interrupts, timers, DMA and the keypad.
+//! Game Boy Advance core: cartridge loading, the 32-bit memory map,
+//! waitstates, interrupts, timers, DMA, the keypad, and the wiring of
+//! the PPU (`gba-ppu`), APU (`gba-apu`) and save chip (`gba-save`).
 //!
 //! This crate performs no I/O and is `no_std` (it needs `alloc` for the
-//! ROM and RAM buffers). The ARM7TDMI CPU, the PPU and the APU live in
-//! their own crates; a later system type wires them to [`Bus`]:
+//! ROM and RAM buffers). [`Bus`] owns the memories and devices:
 //!
 //! - the CPU calls [`Bus::read8`]/[`Bus::read16`]/[`Bus::read32`] and the
 //!   matching writes (addresses are force-aligned here; the CPU rotates
@@ -11,13 +11,12 @@
 //!   reports its PC with [`Bus::set_pc`] (BIOS read protection) and the
 //!   last prefetched opcode with [`Bus::set_open_bus`];
 //! - after each instruction the system calls [`Bus::step_timers`] with
-//!   the elapsed cycles (it returns the timer overflows the sound FIFOs
-//!   need), [`Bus::run_pending_dma`], and checks [`Bus::irq_pending`],
-//!   [`Bus::take_halt`] and [`Bus::halt_wakeup`];
-//! - the PPU and APU report events with [`Bus::request_irq`] and
-//!   [`Bus::dma_trigger`], read VRAM, palette and OAM through
-//!   [`Bus::vram`], [`Bus::palette`] and [`Bus::oam`], and their I/O
-//!   registers through [`Bus::display_regs`] and [`Bus::sound_regs`].
+//!   the elapsed cycles (timer 0/1 overflows feed the sound FIFOs and
+//!   trigger their DMA), [`Bus::run_pending_dma`], and checks
+//!   [`Bus::irq_pending`], [`Bus::take_halt`] and [`Bus::halt_wakeup`];
+//! - display and sound registers go to [`Bus::ppu`] and [`Bus::apu`];
+//!   PPU events come back through [`Bus::request_irq`] and
+//!   [`Bus::dma_trigger`].
 //!
 //! Memory map (GBATEK "GBA Memory Map"):
 //!
@@ -39,11 +38,14 @@
 
 extern crate alloc;
 
+mod bios;
 mod bus;
 mod cartridge;
 mod dma;
 pub mod irq;
 pub mod keypad;
+mod state;
+mod system;
 mod timer;
 mod waitstate;
 
@@ -57,10 +59,11 @@ pub use bus::{
     IWRAM_SIZE, OAM_SIZE, PALETTE_SIZE, SOUND_REGS_END, SOUND_REGS_START, VRAM_SIZE, vram_offset,
 };
 pub use cartridge::{
-    Cartridge, HEADER_SIZE, Header, MAX_ROM_SIZE, SRAM_SIZE, SaveType, detect_save_type,
-    header_checksum,
+    Cartridge, HEADER_SIZE, Header, MAX_ROM_SIZE, SaveType, detect_save_type, header_checksum,
 };
 pub use dma::{DmaChannel, DmaTrigger};
+pub use state::{STATE_TAG, STATE_VERSION};
+pub use system::{CLOCK_HZ, FRAME_RATE, Gba, bgr555_to_rgb};
 pub use timer::{Timer, Timers};
 pub use waitstate::{Width, access_cycles};
 

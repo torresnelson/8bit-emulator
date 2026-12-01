@@ -3,7 +3,8 @@
 //! FIFOs, the mixer with `SOUNDBIAS`, and a resampler to the host rate.
 //!
 //! This crate performs no I/O and is `no_std` (it needs `alloc` for the
-//! sample buffer). It never panics on register writes or bad input.
+//! sample buffer; its dependencies are `gb-apu` and `retro-state`). It
+//! never panics on register writes or bad input.
 //!
 //! References: GBATEK "GBA Sound Controller" (register layout, FIFO and
 //! DMA behaviour, `SOUNDBIAS`), Pan Docs for the legacy channels.
@@ -34,6 +35,7 @@
 //! - Audio: [`Apu::take_samples_i16`] drains interleaved stereo `i16`
 //!   frames; [`Apu::take_stereo_samples`] and [`Apu::take_samples`]
 //!   give interleaved and mono `f32` like `gb-apu` and the NES APU.
+//! - Save states: [`Apu`] implements [`retro_state::Snapshot`].
 //!
 //! # Mixing
 //!
@@ -71,6 +73,7 @@ use alloc::vec::Vec;
 
 use gb_apu::{Apu as Psg, Model};
 
+mod state;
 #[cfg(test)]
 mod tests;
 

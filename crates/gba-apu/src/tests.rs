@@ -417,3 +417,56 @@ fn sample_rate_zero_stops_output_and_buffer_is_capped() {
     apu.tick(MAX_BUFFERED_FRAMES as u32 + 100);
     assert_eq!(apu.buffered_frames(), MAX_BUFFERED_FRAMES);
 }
+
+// ---- Save states ----
+
+#[test]
+fn snapshot_round_trip_continues_identically() {
+    use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
+    let mut apu = apu();
+    apu.set_sample_rate(32768);
+    apu.write_io(reg::SOUNDCNT_L, 0xFF77);
+    apu.write_io(reg::SOUND1CNT_H, 0xF080);
+    apu.write_io(reg::SOUND1CNT_X, 0x8400);
+    apu.write_io(reg::SOUNDCNT_H, 0x0B0E);
+    for i in 0..5u32 {
+        apu.fifo_write(FifoChannel::A, 0x1020_3040u32.wrapping_mul(i + 1));
+    }
+    apu.tick(10_000);
+    apu.timer_overflow(0);
+    let mut w = StateWriter::new();
+    apu.save(&mut w);
+    let state = w.finish();
+
+    let mut copy = Apu::new();
+    copy.set_sample_rate(32768);
+    let mut r = StateReader::new(&state);
+    copy.load(&mut r).unwrap();
+    r.finish().unwrap();
+    assert_eq!(copy.buffered_frames(), 0, "buffered audio is dropped");
+    apu.take_samples_i16(&mut [0; 4096]);
+    for _ in 0..3 {
+        apu.timer_overflow(0);
+        copy.timer_overflow(0);
+        apu.tick(5_000);
+        copy.tick(5_000);
+    }
+    assert_eq!(copy.fifo_len(FifoChannel::A), apu.fifo_len(FifoChannel::A));
+    let (mut a, mut b) = ([0i16; 1024], [0i16; 1024]);
+    let n = apu.take_samples_i16(&mut a);
+    assert_eq!(copy.take_samples_i16(&mut b), n);
+    assert_eq!(a[..n], b[..n]);
+
+    // A FIFO position past the ring buffer is rejected.
+    let mut bad = state.clone();
+    let mut w = StateWriter::new();
+    Apu::new().psg.save(&mut w);
+    let fifo_read = w.len() + 4 + 2 + 2 + FIFO_BYTES;
+    bad[fifo_read] = FIFO_BYTES as u8;
+    let mut r = StateReader::new(&bad);
+    assert_eq!(
+        Apu::new().load(&mut r),
+        Err(StateError::Invalid("sound FIFO position out of range"))
+    );
+}

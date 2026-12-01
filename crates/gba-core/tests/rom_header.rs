@@ -18,14 +18,14 @@ const KNOWN: [(&str, &str, &str, &str, SaveType); 2] = [
         "GBAZELDA MC",
         "BZME",
         "01",
-        SaveType::Eeprom,
+        SaveType::EepromUnknownSize,
     ),
     (
         "dragon-ball-aa.gba",
         "DRAGONBALLAA",
         "BDVE",
         "70",
-        SaveType::Eeprom,
+        SaveType::EepromUnknownSize,
     ),
 ];
 

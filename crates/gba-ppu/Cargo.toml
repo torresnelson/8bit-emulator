@@ -5,3 +5,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# Save states (`Snapshot` for `Ppu`); no_std, no dependencies of its own.
+retro-state = { path = "../retro-state" }

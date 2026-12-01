@@ -1,7 +1,14 @@
 [package]
 name = "gba-core"
-description = "Game Boy Advance hardware except the CPU: cartridge, memory map, waitstates, interrupts, timers, DMA, keypad; no I/O"
+description = "Game Boy Advance system: memory map, waitstates, interrupts, timers, DMA, keypad, BIOS HLE and save states around the CPU, PPU, APU and save chip crates; no I/O"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# The CPU, video, sound and save chip crates of the GBA slices.
+arm7tdmi = { path = "../arm7tdmi" }
+gba-apu = { path = "../gba-apu" }
+gba-ppu = { path = "../gba-ppu" }
+gba-save = { path = "../gba-save" }
+# Save states (`StateWriter`/`StateReader`), as in the other cores.
+retro-state = { path = "../retro-state" }

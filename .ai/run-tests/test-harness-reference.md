@@ -57,6 +57,12 @@ workspace; there is no Python code or pytest here.
   `testdata/gb-sound/` feed
   `crates/gb-core/tests/{blargg,mooneye,acid2,sound,system,save_state}.rs` (blargg also
   runs `testdata/cpu_instrs/`).
+- `testdata/gba-tests/` (jsmolka gba-tests, fetched by
+  `scripts/fetch-gba-testdata.sh`) feeds
+  `crates/gba-core/tests/jsmolka.rs`; `crates/gba-core/tests/games.rs`
+  and `tests/rom_header.rs` use commercial dumps from the gitignored
+  `roms/gba/` (this checkout, then the main checkout) and skip without
+  them. GBA frames go to `target/gba-shots/`.
 - `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB, fetched
   by `scripts/fetch-spc700-testdata.sh`) feeds
   `crates/spc700/tests/single_step.rs`.
@@ -96,6 +102,10 @@ workspace; there is no Python code or pytest here.
 | GB screenshot (PNG) | `cargo run --release -p gb-core --example screenshot -- <rom.gb> <frames> <out.png> [grey]` |
 | ARM7TDMI unit tests + SingleStepTests | `cargo test -p arm7tdmi -- --nocapture` (data: `scripts/fetch-arm7tdmi-testdata.sh [arm_mrs ...]`, about 900 MB; all 2,250,000 cases in under a second; `SST_FILE=arm_mrs,thumb_bx`, `SST_LIMIT=n`, `SST_ARM7TDMI_DIR`) |
 | SPC700 SingleStepTests | `cargo test -p spc700 --test single_step -- --nocapture` (filter: `SST_OPCODE=9e,cf`, `SST_LIMIT=<n>`) |
+| GBA test data | `scripts/fetch-gba-testdata.sh` (jsmolka gba-tests -> `testdata/gba-tests/`) |
+| GBA unit tests (PPU, APU, save chips, core) | `cargo test -p gba-ppu`, `cargo test -p gba-apu`, `cargo test -p gba-save`, `cargo test -p gba-core --lib` |
+| GBA jsmolka suite | `cargo test -p gba-core --test jsmolka -- --nocapture` (arm, thumb, memory, bios, nes, save x4 pass/fail; ppu pictures to `target/gba-shots/`) |
+| GBA game smoke runs | `cargo test --release -p gba-core --test games -- --nocapture` (`GBA_GAME_FRAMES=n`, default 1200; ROMs in `roms/gba/`; frames to `target/gba-shots/`, never commit them) |
 | Refresh the worktree build seed | `scripts/dev --refresh-seed` (builds origin/master into `~/.cache/retrobox/seed`; new worktrees copy their `target/` from it) |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
@@ -155,6 +165,7 @@ case weekly and when `crates/mos6502` changes.
 | `scripts/fetch-sm83-testdata.sh` | `bash scripts/fetch-sm83-testdata.sh 3e cb11 cpu_instrs`, then `cargo test -p sm83 -- --nocapture` |
 | `crates/gb-core/**`, `scripts/fetch-gb-testdata.sh` | `cargo test -p gb-core -- --nocapture` with the GB data present, then the full suite |
 | `crates/arm7tdmi/**` | `cargo test -p arm7tdmi -- --nocapture` with `testdata/arm7tdmi/v1` present (all 45 files must pass), then the full suite |
+| `crates/gba-ppu/**`, `crates/gba-apu/**`, `crates/gba-save/**`, `crates/gba-core/**`, `scripts/fetch-gba-testdata.sh` | the crate's `cargo test -p <crate>`, then `cargo test -p gba-core -- --nocapture` with `testdata/gba-tests/` present (all jsmolka ROMs pass) and, if `roms/gba/` exists, the release game smoke run with a look at the screenshots, then the full suite |
 | `crates/spc700/**` | `cargo test -p spc700` with `testdata/spc700/v1` present (all 256,000 cases), then the full suite |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |

@@ -13,13 +13,17 @@
 //! inside the CPU (rotated words, rotated or sign-extended halfwords), as
 //! on hardware.
 //!
-//! Three provided methods let a system see more detail; their defaults
+//! Five provided methods let a system see more detail; their defaults
 //! make a flat-RAM bus work without them:
 //!
 //! - [`Bus::fetch16`] and [`Bus::fetch32`] are instruction fetches
 //!   (default: `read16`/`read32`). A GBA bus uses them for BIOS read
 //!   protection, open bus (the last fetched opcode) and the prefetch
 //!   buffer.
+//! - [`Bus::store16`] and [`Bus::store32`] are the stores of store
+//!   instructions with the address as computed, possibly misaligned
+//!   (default: aligned `write16`/`write32`), for memory that decodes
+//!   the low address bits.
 //! - [`Bus::idle`] reports internal (I) cycles, for example the extra
 //!   cycle of a load or the multiplier cycles.
 //!
@@ -101,6 +105,22 @@ pub trait Bus {
     /// Fetches one ARM opcode. Default: [`Bus::read32`].
     fn fetch32(&mut self, addr: u32) -> u32 {
         self.read32(addr)
+    }
+
+    /// Stores a halfword for a store instruction; `addr` is the address
+    /// the instruction computed, possibly misaligned. Default:
+    /// [`Bus::write16`] at `addr & !1`. A bus whose memory sees the low
+    /// address bits (the GBA's 8-bit SRAM stores the byte lane they
+    /// select) overrides it.
+    fn store16(&mut self, addr: u32, v: u16) {
+        self.write16(addr & !1, v);
+    }
+
+    /// Stores a word for a store instruction (`STR`, `STM`, `SWP`);
+    /// `addr` may be misaligned. Default: [`Bus::write32`] at
+    /// `addr & !3`.
+    fn store32(&mut self, addr: u32, v: u32) {
+        self.write32(addr & !3, v);
     }
 
     /// Reports `cycles` internal cycles (no bus access). Default: nothing.
@@ -700,12 +720,12 @@ impl Cpu {
 
     fn write16(&mut self, bus: &mut impl Bus, addr: u32, v: u16) {
         self.cycles += 1;
-        bus.write16(addr & !1, v);
+        bus.store16(addr, v);
     }
 
     fn write32(&mut self, bus: &mut impl Bus, addr: u32, v: u32) {
         self.cycles += 1;
-        bus.write32(addr & !3, v);
+        bus.store32(addr, v);
     }
 
     fn idle(&mut self, bus: &mut impl Bus, n: u32) {

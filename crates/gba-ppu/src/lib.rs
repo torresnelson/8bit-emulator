@@ -1,8 +1,10 @@
 //! Game Boy Advance PPU: the display registers `0x0400_0000-0x0400_0055`,
 //! LCD timing (HBlank, VBlank, VCount match) and a scanline renderer.
 //!
-//! This crate is `no_std`, performs no I/O, has no dependencies and
-//! never panics on any register value or memory contents.
+//! This crate is `no_std`, performs no I/O, depends only on
+//! `retro-state` (save states: [`Ppu`] implements
+//! [`retro_state::Snapshot`]) and never panics on any register value or
+//! memory contents.
 //!
 //! References: GBATEK ("LCD I/O ..." chapters, "LCD OBJ ...", "LCD
 //! Color Palettes"), the TONC tutorials, and mGBA / NanoBoyAdvance for
@@ -75,6 +77,7 @@
 extern crate std;
 
 mod render;
+mod state;
 #[cfg(test)]
 mod tests;
 

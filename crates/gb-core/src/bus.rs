@@ -129,21 +129,28 @@ const POST_BOOT_CGB_SC: u8 = 0x03;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
-/// Writes the VRAM the boot ROM of `model` leaves behind. The DMG and
-/// MGB boot ROMs (the MGB's differs only in the A value it hands
-/// over, Pan Docs "Power Up Sequence") decompress the cartridge's
-/// header logo, not a built-in copy. The DMG0, SGB, SGB2 and CGB-family
-/// boot ROMs keep zeroed VRAM here: no hardware-verified reference
-/// for their final VRAM was confirmed.
+/// Writes the VRAM the boot ROM of `model` leaves behind. The DMG,
+/// MGB, DMG0, SGB and SGB2 boot ROMs decompress the cartridge's header
+/// logo, not a built-in copy, and map it the same way (Pan Docs "Power
+/// Up Sequence": the SGB ones "set up the Nintendo logo in VRAM from
+/// the header just like the monochrome boot ROMs", only skipping the
+/// scroll and the logo check). Only the DMG0 boot ROM lacks the (R)
+/// tile and its map entry (ISSOtm's `gb-bootroms` `src/dmg.asm` and
+/// `src/sgb.asm`, disassemblies that rebuild the dumps byte for byte;
+/// SameBoy `BootROMs/sgb_boot.asm`). The CGB-family boot ROMs keep
+/// zeroed VRAM here: no hardware-verified reference for their final
+/// VRAM was confirmed.
 fn load_boot_vram(ppu: &mut Ppu, model: Model, cartridge: &Cartridge) {
-    if !matches!(model, Model::Dmg | Model::Mgb) {
-        return;
-    }
+    let trademark = match model {
+        Model::Dmg | Model::Mgb | Model::Sgb | Model::Sgb2 => true,
+        Model::Dmg0 => false,
+        _ => return,
+    };
     let mut logo = [0; 48];
     if let Some(header) = cartridge.rom().get(0x0104..0x0134) {
         logo.copy_from_slice(header);
     }
-    ppu.load_dmg_boot_vram(&logo);
+    ppu.load_dmg_boot_vram(&logo, trademark);
 }
 
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`.

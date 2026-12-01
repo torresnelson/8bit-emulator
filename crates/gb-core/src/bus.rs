@@ -129,6 +129,23 @@ const POST_BOOT_CGB_SC: u8 = 0x03;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
+/// Writes the VRAM the boot ROM of `model` leaves behind. The DMG and
+/// MGB boot ROMs (the MGB's differs only in the A value it hands
+/// over, Pan Docs "Power Up Sequence") decompress the cartridge's
+/// header logo, not a built-in copy. The DMG0, SGB, SGB2 and CGB-family
+/// boot ROMs keep zeroed VRAM here: no hardware-verified reference
+/// for their final VRAM was confirmed.
+fn load_boot_vram(ppu: &mut Ppu, model: Model, cartridge: &Cartridge) {
+    if !matches!(model, Model::Dmg | Model::Mgb) {
+        return;
+    }
+    let mut logo = [0; 48];
+    if let Some(header) = cartridge.rom().get(0x0104..0x0134) {
+        logo.copy_from_slice(header);
+    }
+    ppu.load_dmg_boot_vram(&logo);
+}
+
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`.
 fn post_boot_counter(model: Model, cartridge: &Cartridge) -> u16 {
     let cgb_counter = || {
@@ -270,6 +287,7 @@ impl GbBus {
             ppu.set_compat_palette_index(0xFF68, POST_BOOT_COMPAT_BCPS);
             ppu.set_compat_palette_index(0xFF6A, POST_BOOT_COMPAT_OCPS);
         }
+        load_boot_vram(&mut ppu, model, &cartridge);
         let mut joypad = Joypad::new();
         if matches!(model, Model::Dmg0 | Model::Dmg | Model::Mgb) {
             // These boot ROMs never write P1, so both lines stay

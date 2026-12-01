@@ -188,9 +188,15 @@ case weekly and when `crates/mos6502` changes.
 
 ## Known Outcomes
 
-- `chip8-core`: 46 unit tests, all passing.
-- `mos6502`: 73 unit tests plus 3 tests in `tests/klaus.rs` and 2 in
-  `tests/single_step.rs`, all passing. With the data present (check with
+Every test in the workspace passes; `cargo test` prints the per-binary
+counts, which change with each slice and are not listed here. The
+counts below are fixed by the suite data. Without data every runner
+prints `skipping ...` and passes (`REQUIRE_TESTDATA=1` turns the skip
+into a failure).
+
+- `chip8-core`: unit tests only.
+- `mos6502`: unit tests plus `tests/klaus.rs` and
+  `tests/single_step.rs`. With the data present (check with
   `--nocapture`): the functional test reaches the success trap `$3469`
   after 30,646,177 instructions (about 1.5 s), the decimal test ends with
   `ERROR = 0` (about 0.9 s), and SingleStepTests pass every case of all
@@ -198,42 +204,45 @@ case weekly and when `crates/mos6502` changes.
   per file: about 7 s per variant on 4 cores; `SST_LIMIT=0`: 2,440,000
   cases per variant, about 5 s each on 12 cores). The `JAM` opcodes are
   skipped by design. Without data each prints `skipping ...` and passes.
-- `wdc65816`: 34 unit tests plus 1 test in `tests/single_step.rs`, all
-  passing. With the data present, SingleStepTests pass all 512 files
+- `wdc65816`: unit tests plus `tests/single_step.rs`. With the data present, SingleStepTests pass all 512 files
   (5,080,400 cases with `SST_LIMIT=0`, about 2.5 s on 12 cores; default
   1000 per file about 1.2 s), comparing registers, RAM and every bus
   cycle; the `--cases 1000` data set gives 508,400 / 508,400 (about
   0.6 s). Without data it prints `skipping SingleStepTests 65816: ...`.
-- `sm83`: 37 unit tests plus 1 test in `tests/single_step.rs` and 1 in
-  `tests/cpu_instrs.rs`, all passing. With the data present:
+- `sm83`: unit tests plus `tests/single_step.rs` and
+  `tests/cpu_instrs.rs`. With the data present:
   SingleStepTests pass 498,000 / 498,000 cases in 498 files (about
   0.2 s; `10` STOP and `76` HALT are skipped by design, the suite
   models them as one-byte no-ops), and all 11 `cpu_instrs` ROMs print
   `Passed` (about 0.9 s). Without data each prints `skipping ...` and
   passes.
-- `gb-core`: 83 unit tests plus `tests/system.rs` (13), `blargg.rs` (2),
-  `mooneye.rs` (1), `sound.rs` (1) and `acid2.rs` (2), all passing.
-  With the data present: Blargg `cpu_instrs`, `instr_timing`,
-  `mem_timing`, `mem_timing-2` and the 11 individual `cpu_instrs` pass
-  (about 4 s); Mooneye passes the 50 tests in `EXPECTED_PASS` (25 known
-  failures listed in the runner); `dmg_sound`/`cgb_sound` pass 20 of
-  24 single ROMs (the 4 known failures are listed in `tests/sound.rs`);
-  both acid2 images match pixel for pixel; the smoke run plays 156 ROMs
-  for 60 frames each without a CPU error (about 13 s).
-- `spc700`: 36 unit tests plus 1 test in `tests/single_step.rs`, all
-  passing. With the data present it passes 256,000 / 256,000 cases (all
+- `gb-core`: unit tests in `src/` plus the integration tests in
+  `tests/` (`system.rs`, `blargg.rs`, `mooneye.rs`, `sound.rs`,
+  `acid2.rs`, `gambatte.rs`, `save_state.rs`). With the
+  data present every ROM suite passes in full, with no expected
+  failures left: Blargg `cpu_instrs`, `instr_timing`, `mem_timing`,
+  `mem_timing-2` and the 11 individual `cpu_instrs`; Mooneye
+  acceptance 75 / 75 and misc 8 / 8 (also with `MOONEYE_ALL=1`, which
+  prints `failed (0)` for both); `dmg_sound`/`cgb_sound` 24 / 24
+  single ROMs; Gambatte 22 / 22 runs (`KNOWN_FAIL` is empty); both
+  acid2 images match pixel for pixel; the smoke run plays every
+  downloaded ROM (156) for 60 frames without a CPU error.
+- `spc700`: unit tests plus `tests/single_step.rs`. With the data present it passes 256,000 / 256,000 cases (all
   256 opcodes: registers, RAM, cycle count and every bus cycle) in about
   0.5 s; without it, it prints `skipping SingleStepTests spc700: ...`.
-- `nes-core`: 169 unit tests (including the mapper tests, the A12/IRQ
-  wiring checks with a probe mapper, 34 APU tests in
-  `src/apu/tests.rs` and 7 save-state tests in
-  `src/tests/save_state.rs`) plus 2 integration tests in
-  `tests/nestest.rs`, 1 in `tests/render.rs`, 1 in
-  `tests/apu_test.rs` and 2 in `tests/save_state.rs` (replay of
-  nestest, `mmc3_test_2/4-scanline_timing` and `apu_test/4-jitter`,
-  about 1 s), all passing. With the data present,
-  `blargg_apu_test` passes all 8 `apu_test` ROMs (about 0.5 s in debug);
-  without it, it prints `skipping apu_test: ...`. With the data present,
+- `nes-core`: unit tests (including the mapper tests, the A12/IRQ
+  wiring checks with a probe mapper, the APU tests in
+  `src/apu/tests.rs` and the save-state tests in
+  `src/tests/save_state.rs`) plus `tests/nestest.rs`,
+  `tests/render.rs`, `tests/apu_test.rs`, `tests/mmc3_test.rs` and
+  `tests/save_state.rs` (replay of nestest,
+  `mmc3_test_2/4-scanline_timing` and `apu_test/4-jitter`, about 1 s).
+  With the data present, `blargg_apu_test` passes all 8 `apu_test`
+  ROMs (about 0.5 s in debug); without it, it prints
+  `skipping apu_test: ...`. `mmc3_test_2` passes 5 of 6 ROMs:
+  `4-scanline_timing` is the one expected failure (`Failed #2`, it
+  needs the IRQ on the exact PPU dot) and the runner fails if it
+  starts passing. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles
   and the PPU scanline/dot column) and ends with `$02 = $03 = $00` (about
   0.02 s); without it, it prints `skipping nestest: ...` and passes.
@@ -241,25 +250,25 @@ case weekly and when `crates/mos6502` changes.
   2 s in debug) and compares two recorded frame hashes; without the ROM it
   prints `skipping render test: ...`. Run with `--nocapture` to tell the
   cases apart.
-- `nes-frontend`: 19 unit tests (input mapping, config parsing, gamepad slots, 3x scaling, argument
-  parsing, audio rate control, underrun fade, latency). The Xvfb smoke run
+- `nes-frontend`: unit tests (input mapping, config parsing, gamepad
+  slots, 3x scaling, argument parsing, audio rate control, underrun
+  fade, latency). The Xvfb smoke run
   exits 124 (still running after the timeout) when the window opens and
   frames run; exit 1 with a message means a load or window error. Without
   an audio device it prints one `warning: no audio output (...)` line
   (plus any ALSA library messages) and still exits 124.
-- `nes-web`: 3 unit tests (RGBA palette byte order, rendering and audio
-  of a generated NROM image, C ABI round trip). `scripts/web-check.sh`
+- `nes-web`: unit tests (among them RGBA palette byte order, rendering
+  and audio of a generated NROM image, C ABI round trip). `scripts/web-check.sh`
   with SMB3: about 2.2 ms per frame, about 799 samples per frame at
   48 kHz, then five viewport screenshots with the title screen and
   the canvas at about 89% of the height on landscape phones.
-- `snes-apu`: 45 unit tests (31 S-DSP tests in `src/dsp/tests.rs`, 14
-  memory map, timer, port and audio output tests in `src/tests.rs`) plus
-  9 tests in `tests/system.rs` (IPL boot and upload protocol, BRR voice,
-  catch-up conversion, SPC load/save/errors), all passing in well under
-  a second. `spc_files_in_testdata_render` prints `skipping ...` without
+- `snes-apu`: unit tests (S-DSP tests in `src/dsp/tests.rs`; memory
+  map, timer, port and audio output tests in `src/tests.rs`) plus
+  `tests/system.rs` (IPL boot and upload protocol, BRR voice, catch-up
+  conversion, SPC load/save/errors), in well under a second. `spc_files_in_testdata_render` prints `skipping ...` without
   `testdata/spc/`. The round-trip test leaves a generated
   `target/tmp/square.spc` for trying `spc_play`.
-- `snes-core`: `tests/system.rs` (10 hand-assembled ROM tests: cycle
+- `snes-core`: `tests/system.rs` (hand-assembled ROM tests: cycle
   costs, NMI, DMA, STP/reset, APU ports, audio, frame size) and
   `tests/peterlemon.rs` (`cpu_tests`: all 23 krom CPU ROMs PASS in
   about 1 s release; `smoke_all_roms`: 155 ROMs (58 Super FX) x 120
@@ -267,21 +276,32 @@ case weekly and when `crates/mos6502` changes.
   size and FNV-1a hash after 120 frames, including 512x224 pseudo
   hi-res and 512x448 interlace; `controller_latency_follows_pad`)
   and `tests/gsu_suite.rs` (`gsu_tests`: the 31 krom Super FX
-  `GSUTest` ROMs, PASS/FAIL read from VRAM like `cpu_tests`, with a
-  `KNOWN_FAILURES` list that must stay exact; `gsu_demo_hashes`: the
+  `GSUTest` ROMs, PASS/FAIL read from VRAM like `cpu_tests`, all 31
+  PASS with an empty `KNOWN_FAILURES` list that must stay exact;
+  `gsu_demo_hashes`: the
   27 `PlotPixel`/`PlotLine`/`FillPoly` demos, hashes checked against
   the upstream PNGs; about 15 s together).
   The ROM runners print `skipping ...` without data. A changed hash
   prints the new value: inspect the `snes-screenshot` example's PNG
   before updating the golden.
-- `snes-superfx`: 35 unit tests (moves and prefixes, ALU flags,
+- `snes-superfx`: unit tests (moves and prefixes, ALU flags,
   shifts, multiplies, branches with delay slot, `LINK`/`JMP`/`LJMP`/
   `LOOP`, RAM loads/stores, ROM buffer, code cache and SNES window,
   `STOP`/IRQ, I/O mirrors, timing, plots at every depth and height,
   transparency/dither, random programs, save states), in milliseconds.
-- `snes-dsp1`: 28 unit tests (tables, fixed-point primitives, every
+- `snes-dsp1`: unit tests (tables, fixed-point primitives, every
   command, the DR/SR byte protocol including continuous raster, freeze
   and a random byte stream, address decoding), in milliseconds.
+- `arm7tdmi`: unit tests plus `tests/single_step.rs`. With
+  `testdata/arm7tdmi/v1` present it passes all 45 files, 2,250,000 /
+  2,250,000 cases, in under a second.
+- `gba-core`: unit tests plus `tests/jsmolka.rs`, `tests/games.rs`
+  and `tests/rom_header.rs`. With `testdata/gba-tests/` present all 10
+  jsmolka tests pass (arm, thumb, memory, bios, nes, the 4 save types
+  and the 3 PPU pictures in `target/gba-shots/`); the game runners
+  skip without `roms/gba/`.
+- `gb-apu`, `gba-ppu`, `gba-apu`, `gba-save`, `retro-state`: unit
+  tests only.
 - `chip8-frontend`: no tests. Running it needs a display and the dev shell
   (`LD_LIBRARY_PATH`), so it is not part of automated runs.
 

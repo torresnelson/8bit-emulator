@@ -898,7 +898,7 @@ cargo run --release -p snes-core --example snes-screenshot -- rom.sfc out.png [f
 BG1 text map in VRAM (all 23 pass; `CPUMSC` gets a reset press after
 its `STP` case, as its screen asks). `smoke_all_roms` runs every
 fetched ROM for 120 frames (`SNES_SMOKE_FRAMES`, `SNES_FILTER`).
-`screenshot_hashes` renders 13 PPU ROMs (BG maps, color math, HDMA,
+`screenshot_hashes` renders 12 PPU ROMs (BG maps, color math, HDMA,
 windows, pseudo hi-res and Mode 5 interlace) for 120 frames and
 compares each frame's size and FNV-1a hash with a recorded golden
 value (the `snes-screenshot` example prints the same hash; look at its PNG

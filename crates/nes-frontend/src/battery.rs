@@ -1,5 +1,6 @@
 //! Battery saves on disk: the cartridge's save memory
-//! ([`System::battery`]) lives in `<rom>.sav` next to the ROM
+//! ([`System::battery`]: GBA save chips, Game Boy and Game Boy Color
+//! battery RAM) lives in `<rom>.sav` next to the ROM
 //! (`roms/gba/zelda.gba` -> `roms/gba/zelda.sav`), the raw chip contents
 //! other emulators read and write too.
 //!
@@ -89,7 +90,10 @@ impl Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::{self, Kind, test_roms::sram_gba};
+    use crate::system::{
+        self, Kind,
+        test_roms::{counter_gb, sram_gba},
+    };
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nes-sav-{}-{name}", std::process::id()));
@@ -144,6 +148,38 @@ mod tests {
         // Machines without a battery ignore the file.
         let mut nes = system::load(Kind::Nes, &nes_rom()).unwrap();
         assert_eq!(load(nes.as_mut(), &path), Ok(false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gb_save_survives_a_restart() {
+        let dir = temp_dir("gb");
+        let rom_path = dir.join("game.gbc");
+        let path = sav_path(&rom_path);
+        assert_eq!(path, dir.join("game.sav"));
+        let rom = counter_gb(0x03);
+        // Three sessions: each boot adds one to the saved counter.
+        for boot in 1..=3u8 {
+            let mut machine = system::load(Kind::from_path("game.gbc"), &rom).unwrap();
+            assert_eq!(load(machine.as_mut(), &path), Ok(boot > 1));
+            let mut saver = Saver::new(path.clone());
+            machine.run_frame().unwrap();
+            assert_eq!(saver.flush(machine.as_mut(), true), Ok(true));
+            assert_eq!(saver.flush(machine.as_mut(), true), Ok(false), "clean");
+            let data = std::fs::read(&path).unwrap();
+            assert_eq!(data.len(), 0x2000);
+            assert_eq!(data[0], boot);
+        }
+        // A cartridge without a battery neither reads nor writes one.
+        let mut plain = system::load(Kind::GameBoy, &counter_gb(0x02)).unwrap();
+        assert_eq!(load(plain.as_mut(), &path), Ok(false));
+        plain.run_frame().unwrap();
+        let other = dir.join("plain.sav");
+        assert_eq!(
+            Saver::new(other.clone()).flush(plain.as_mut(), true),
+            Ok(false)
+        );
+        assert!(!other.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

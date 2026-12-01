@@ -138,7 +138,8 @@ impl GameBoy {
     }
 
     /// Power cycle: a fresh machine with the same cartridge. External
-    /// RAM (the save) is kept; MBC banking and the RTC start over.
+    /// RAM (the save) and the MBC3 clock, which has its own battery,
+    /// are kept; MBC banking starts over.
     pub fn reset(&mut self) {
         let old = &self.bus.cartridge;
         let mut cartridge = match Cartridge::from_rom(old.rom()) {
@@ -147,9 +148,7 @@ impl GameBoy {
             // that somehow changed.
             Err(_) => old.clone(),
         };
-        if cartridge.ram().len() == old.ram().len() {
-            cartridge.ram_mut().copy_from_slice(old.ram());
-        }
+        cartridge.keep_battery_state(old);
         let rate = self.bus.apu.sample_rate();
         let buttons = self.bus.boot_buttons();
         *self = Self::from_bus(GbBus::with_model_and_boot_buttons(

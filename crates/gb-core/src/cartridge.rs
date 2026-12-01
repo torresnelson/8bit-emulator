@@ -260,6 +260,20 @@ impl Cartridge {
         &self.header
     }
 
+    /// Copies what survives a power cycle from `old`: external RAM
+    /// (when the sizes match) and the MBC3 clock, which has its own
+    /// battery and keeps running (live and latched registers, halt,
+    /// carry and the sub-second phase). No-op parts on other boards.
+    pub(crate) fn keep_battery_state(&mut self, old: &Cartridge) {
+        if self.mem.ram.len() == old.mem.ram.len() {
+            self.mem.ram.copy_from_slice(&old.mem.ram);
+        }
+        if let (Some(live), Some(latched)) = (old.mbc.rtc(), old.mbc.rtc_latched()) {
+            self.mbc.set_rtc_registers(live, latched);
+            self.mbc.set_rtc_phase(old.mbc.rtc_phase());
+        }
+    }
+
     /// The MBC's registers (for debuggers and tests).
     pub fn mbc(&self) -> &dyn Mbc {
         self.mbc.as_ref()

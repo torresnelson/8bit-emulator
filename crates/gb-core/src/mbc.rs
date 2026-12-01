@@ -139,6 +139,16 @@ pub trait Mbc: fmt::Debug + MbcClone + Snapshot {
     fn set_rtc_registers(&mut self, live: Rtc, latched: Rtc) {
         let _ = (live, latched);
     }
+
+    /// Base-clock cycles into the current RTC second. Default: 0.
+    fn rtc_phase(&self) -> u32 {
+        0
+    }
+
+    /// Restores the sub-second phase (ignored without a clock).
+    fn set_rtc_phase(&mut self, cycles: u32) {
+        let _ = cycles;
+    }
 }
 
 /// Size of the RTC footer appended to a `.sav` (64-bit timestamp).
@@ -608,6 +618,14 @@ impl Mbc for Mbc3 {
         self.rtc = live;
         self.latched = latched;
         self.subsecond = 0;
+    }
+
+    fn rtc_phase(&self) -> u32 {
+        self.subsecond
+    }
+
+    fn set_rtc_phase(&mut self, cycles: u32) {
+        self.subsecond = cycles % CLOCK_HZ;
     }
 }
 

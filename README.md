@@ -1,18 +1,19 @@
 # retrobox
 
 A multi-system retro console emulator (NES, Game Boy, Game Boy Color,
-SNES) written in Rust. The plan is to grow it one machine at a time, each
-with its own well-tested core:
+SNES) written in Rust. It grows one machine at a time, each with its own
+well-tested core:
 
-1. **CHIP-8** (done): the interpreter core and a windowed frontend.
-2. **NES CPU** (in progress): an NMOS 6502 core (`mos6502`) and the CPU side
-   of the NES (`nes-core`: iNES loader, mapper 0, memory map) that runs
-   `nestest.nes` in automation mode and matches its golden log on every
-   line. Milestone 3 added the PPU, controllers and the `nes` frontend, so
-   mapper 0 (NROM) games are playable (see "NES: playing NROM games"), with
-   sound from the 2A03 APU.
-3. Next: Klaus Dormann's functional tests and Tom Harte's SingleStepTests
-   for the 6502, then the PPU.
+| Machine | Cores | Status |
+|---------|-------|--------|
+| CHIP-8 | `chip8-core` | complete, own `chip8` frontend |
+| NES | `mos6502`, `nes-core` | CPU, PPU, APU, mappers 0/1/2/3/4/7/227; nestest, Klaus Dormann, SingleStepTests and blargg suites |
+| Game Boy, Game Boy Color | `sm83`, `gb-core`, `gb-apu` | CPU, PPU with exact DMG line timing, APU, MBCs; blargg, Mooneye and acid2 suites |
+| SNES | `wdc65816`, `spc700`, `snes-apu`, `snes-core`, `snes-dsp1` | CPU, PPU (hi-res and interlace), sound module, DMA/HDMA, DSP-1; SingleStepTests and krom suites |
+
+All three consoles run in the `nes` desktop binary and in the browser page
+(<https://torresnelson.github.io/retrobox/>); the ROM file extension picks
+the machine. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## Layout
 
@@ -43,18 +44,32 @@ crates/
     src/controller.rs      standard controller shift register
     tests/nestest.rs       nestest golden-log runner
     tests/render.rs        headless nestest menu rendering (frame hashes)
-  nes-web/                 nes-core as a wasm32 C ABI for the browser page
-  spc700/                  Sony SPC700 CPU (SNES sound CPU): no_std, no dependencies
-    src/lib.rs             registers, Bus trait (read/write/idle), all 256 opcodes
-    src/opcodes.rs         opcode mnemonics
-    tests/single_step.rs   SingleStepTests spc700 runner
-web/                       browser frontend (HTML, CSS, JS, audio worklet)
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     examples/nestest.rs    run any .nes in nestest automation mode
     examples/screenshot.rs render N frames headlessly to a PPM image
-  nes-frontend/            `nes` binary: window, keyboard + gamepads (src/input.rs), pacing (minifb),
-                           audio output (cpal, src/audio.rs)
+  nes-frontend/            `nes` binary (all machines): window, keyboard + gamepads
+                           (src/input.rs), pacing (minifb), audio output (cpal,
+                           src/audio.rs), machine selection (src/system.rs)
+  nes-web/                 the cores as a wasm32 C ABI for the browser page
+  sm83/                    Sharp SM83 CPU (Game Boy): no_std, no dependencies
+    src/lib.rs             registers, Bus trait (M-cycle ticks), interrupts, HALT/STOP
+    src/exec.rs            decoder and execution, base and CB opcodes
+    tests/single_step.rs   SingleStepTests sm83 runner
+    tests/cpu_instrs.rs    blargg cpu_instrs runner on a minimal bus
+  gb-apu/                  Game Boy / CGB sound: no_std + alloc, no dependencies
+  gb-core/                 Game Boy and Game Boy Color: no_std + alloc, depends on sm83, gb-apu
+    src/system.rs          GameBoy: CPU + bus, frame stepping, audio
+    src/bus.rs             GbBus: memory map, interrupts, OAM DMA, HDMA, speed switch
+    src/cartridge.rs       header parsing; src/mbc.rs: MBC1/2/3/5
+    src/ppu.rs             DMG/CGB PPU: mode timing, STAT, line renderer
+    src/timer.rs           DIV/TIMA; src/joypad.rs, src/serial.rs
+    tests/                 blargg, mooneye, sound and acid2 runners
+    examples/screenshot.rs render N frames headlessly to a PNG
+  spc700/                  Sony SPC700 CPU (SNES sound CPU): no_std, no dependencies
+    src/lib.rs             registers, Bus trait (read/write/idle), all 256 opcodes
+    src/opcodes.rs         opcode mnemonics
+    tests/single_step.rs   SingleStepTests spc700 runner
   snes-apu/                SNES audio unit (SnesApu = SPC700 + Apu): no_std + alloc
     src/lib.rs             Apu: ARAM, $F0-$FF registers, timers, ports, IPL ROM
     src/dsp.rs             S-DSP: BRR, Gaussian, ADSR/GAIN, noise, echo + FIR
@@ -74,6 +89,7 @@ web/                       browser frontend (HTML, CSS, JS, audio worklet)
     src/lib.rs             Dsp1: DR/SR protocol, command table, address decode
     src/ops.rs             the DSP-1 commands (projection, mode 7 raster, ...)
     src/math.rs            fixed-point sin/cos, inverse, normalize, data ROM words
+web/                       browser frontend (HTML, CSS, JS, audio worklet)
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
 ```
@@ -258,7 +274,7 @@ dummy reads are not performed; interrupt polling has no one-instruction
 delay after `CLI`/`SEI`/`PLP`. The PPU position column of the log is checked
 too (3 PPU dots per CPU cycle); see the next section for the PPU itself.
 
-## NES: playing NROM games
+## Playing games (NES, Game Boy, SNES)
 
 `nes-core` emulates the 2C02 PPU, OAM DMA and two standard controllers, and
 `nes-frontend` (binary `nes`) shows the picture in a window:
@@ -275,8 +291,11 @@ and `.smc` the SNES (`snes-core`; two pads with X, Y, L and R; boards
 with a coprocessor are rejected with the core's message), anything else
 the NES (`System` in `crates/nes-frontend/src/system.rs`). The window
 follows the picture size (NES 256x240 at 3x, Game Boy 160x144 at 5x,
-SNES 256x224 at 3x; SNES overscan frames, 239 lines, are stretched to
-the window). The
+SNES 256x224 at 3x). The window is sized once from the machine's
+display size and every frame is scaled into it, so SNES overscan (239
+lines), hi-res (512 wide) and interlaced (448 or 478 lines) frames keep
+the base aspect and a mode switch mid-game does not resize the window;
+the browser page does the same. The
 console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
 time. `F5` resets the game. Sound plays on the default output
 device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
@@ -311,7 +330,7 @@ and hides the FULLSCREEN button.
 Pushes to `master` publish it at
 <https://torresnelson.github.io/retrobox/>.
 
-### NES controls
+### Controls
 
 Both controllers work from the keyboard and from gamepads at the same time
 (the masks are OR-ed). `Esc` or closing the window quits.
@@ -715,8 +734,10 @@ joypads). It mirrors `Nes` and `GameBoy`:
   `Error::UnsupportedCoprocessor`. DSP-1 boards run with `snes-dsp1`
   (see below).
 - `run_frame()` runs to the next VBlank (capped at two frame times),
-  `framebuffer()` is `width()` x `height()` (256 x 224, or 239 with
-  overscan) `0x00RRGGBB` pixels, `frame_rate()` is 60.0988 (NTSC) or
+  `framebuffer()` is `width()` x `height()` `0x00RRGGBB` pixels: 256
+  wide, or 512 when a line of the frame is hi-res (BG modes 5/6 or
+  pseudo hi-res); 224 lines, or 239 with overscan, doubled to 448/478
+  when the frame is interlaced (both fields woven), `frame_rate()` is 60.0988 (NTSC) or
   50.007 (PAL).
 - `set_buttons(port, mask)` with `snes_core::buttons`, `reset()` (the
   reset button: WRAM/VRAM kept), `power_cycle()`, `sram()`/`load_sram()`.
@@ -744,8 +765,14 @@ cargo run --release -p snes-core --example screenshot -- rom.sfc out.png [frames
 `cpu_tests` runs the 23 `CPUTest/CPU` ROMs and reads PASS/FAIL from the
 BG1 text map in VRAM (all 23 pass; `CPUMSC` gets a reset press after
 its `STP` case, as its screen asks). `smoke_all_roms` runs every
-fetched ROM for 120 frames (`SNES_SMOKE_FRAMES`, `SNES_FILTER`). Both
-skip when the data is missing.
+fetched ROM for 120 frames (`SNES_SMOKE_FRAMES`, `SNES_FILTER`).
+`screenshot_hashes` renders 13 PPU ROMs (BG maps, color math, HDMA,
+windows, pseudo hi-res and Mode 5 interlace) for 120 frames and
+compares each frame's size and FNV-1a hash with a recorded golden
+value (the `screenshot` example prints the same hash; look at its PNG
+before updating an entry). `controller_latency_follows_pad` checks
+that `ControllerLatency` turns white on the frame a button is pressed.
+All of them skip when the data is missing.
 
 ## SNES DSP-1 (snes-dsp1)
 
@@ -775,9 +802,12 @@ of command `$28` is not modeled (the DSP-1B routine is used). Tests:
 
 ## Dependencies
 
-`chip8-core`, `mos6502`, `snes-dsp1`, `spc700` and `wdc65816` have no dependencies; `nes-core` depends only on
-`mos6502`, `snes-apu` only on `spc700`, `snes-core` on `wdc65816`,
-`snes-apu` and `snes-dsp1`. Both frontends use
+`chip8-core`, `gb-apu`, `mos6502`, `sm83`, `snes-dsp1`, `spc700` and
+`wdc65816` have no dependencies; `nes-core` depends only on `mos6502`,
+`gb-core` on `sm83` and `gb-apu`, `snes-apu` only on `spc700`,
+`snes-core` on `wdc65816`, `snes-apu` and `snes-dsp1`. `nes-frontend`
+and `nes-web` use `nes-core`, `gb-core` and `snes-core`. Both desktop
+frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`
 framebuffer with integer scaling, and reports key state, which is everything a
 64x32 monochrome display needs. It is much lighter than a `winit` + `pixels`

@@ -43,6 +43,10 @@
               pkg-config
               # wasm32 linker for the browser build (scripts/build-web.sh).
               lld
+              # Frontend checks: the Xvfb smoke run (scripts/smoke-frontend.sh)
+              # and the Node wasm smoke test (scripts/web-check.sh).
+              xvfb-run
+              nodejs
             ];
             buildInputs = runtimeLibs;
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;

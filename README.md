@@ -725,7 +725,8 @@ cargo run --release -p gb-core --example screenshot -- testdata/acid2/dmg-acid2.
 | Suite | Source | Runner | Result |
 |-------|--------|--------|--------|
 | Blargg `cpu_instrs` (combined), `instr_timing`, `mem_timing`, `mem_timing-2` | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) | `tests/blargg.rs` | 4 / 4 `Passed`, plus the 11 individual `cpu_instrs` ROMs |
-| Mooneye acceptance | [mts-20240926-1737-443f6e1](https://gekkio.fi/files/mooneye-test-suite/) | `tests/mooneye.rs` | 65 / 75 pass (all CPU, timer, interrupt, HALT, OAM DMA and `ppu/*` tests, `boot_div-dmgABCmgb`); `boot_hwio-dmgABCmgb`, `serial/boot_sclk_align-dmgABCmgb` and the other models' `boot_*` fail |
+| Mooneye acceptance | [mts-20240926-1737-443f6e1](https://gekkio.fi/files/mooneye-test-suite/) | `tests/mooneye.rs` | 75 / 75 pass, each on every model its suffix names (DMG0, DMG, MGB, SGB, SGB2, CGB, CGB0, AGB) |
+| Mooneye misc | same release | `tests/mooneye.rs` | 8 / 8 pass, on CGB, CGB0 and AGB |
 | Blargg `dmg_sound`, `cgb_sound` (single ROMs) | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) | `tests/sound.rs` | 24 / 24 `Passed` |
 | dmg-acid2, cgb-acid2 | [mattcurrie/dmg-acid2](https://github.com/mattcurrie/dmg-acid2) v1.0, [cgb-acid2](https://github.com/mattcurrie/cgb-acid2) v1.1 | `tests/acid2.rs` | both match the reference image pixel for pixel |
 

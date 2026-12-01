@@ -99,7 +99,8 @@ impl GameBoy {
     }
 
     /// Like [`GameBoy::new`] but on the given hardware. A DMG-only
-    /// cartridge on [`Model::Cgb`] runs in compatibility mode (CGB CPU
+    /// cartridge on [`Model::Cgb`] or [`Model::Cgb0`] runs in
+    /// compatibility mode (CGB CPU
     /// and APU, DMG video); a CGB cartridge on [`Model::Dmg`] runs as on
     /// a DMG.
     pub fn with_model(rom: &[u8], model: Model) -> Result<Self, Error> {
@@ -253,11 +254,11 @@ impl GameBoy {
 
     /// Restores a state from [`GameBoy::save_state`]. Fails, leaving the
     /// machine untouched, when the data is not a Game Boy state of this
-    /// layout version, was saved with another ROM, or is truncated or
+    /// or an older layout version, was saved with another ROM, or is truncated or
     /// corrupt. Host settings (audio sample rate, DMG shades) and the
     /// serial output log are kept; buffered audio is dropped.
     pub fn load_state(&mut self, data: &[u8]) -> Result<(), StateError> {
-        let (mut r, _) = StateReader::open(
+        let (mut r, header) = StateReader::open(
             data,
             system::GB,
             STATE_VERSION,
@@ -268,7 +269,7 @@ impl GameBoy {
         let rom = self.bus.cartridge.take_rom();
         let mut next = self.clone();
         let result = load_cpu(&mut next.cpu, &mut r)
-            .and_then(|()| next.bus.load(&mut r))
+            .and_then(|()| next.bus.load_version(&mut r, header.version))
             .and_then(|()| r.finish());
         match result {
             Ok(()) => {
@@ -282,8 +283,9 @@ impl GameBoy {
 }
 
 /// Save-state layout version for [`GameBoy::save_state`]; bump it when
-/// the layout changes.
-pub const STATE_VERSION: u16 = 1;
+/// the layout changes. Version 2 added the CGB registers `$FF72-$FF75`;
+/// version 1 states still load.
+pub const STATE_VERSION: u16 = 2;
 
 fn save_cpu(cpu: &sm83::Cpu, w: &mut StateWriter) {
     for v in [cpu.a, cpu.f, cpu.b, cpu.c, cpu.d, cpu.e, cpu.h, cpu.l] {
@@ -330,6 +332,22 @@ fn load_cpu(cpu: &mut sm83::Cpu, r: &mut StateReader<'_>) -> Result<(), StateErr
     )
 }
 
+/// `B` after the CGB boot ROM set up a DMG cartridge: the sum of the
+/// 16 title bytes for a Nintendo cartridge (old licensee `$01`, or `$33`
+/// with new licensee `"01"`), else 0 (Pan Docs "Power Up Sequence").
+fn compat_b(rom: &[u8]) -> u8 {
+    let byte = |addr: usize| rom.get(addr).copied().unwrap_or(0);
+    let nintendo = match byte(0x014B) {
+        0x01 => true,
+        0x33 => byte(0x0144) == b'0' && byte(0x0145) == b'1',
+        _ => false,
+    };
+    if !nintendo {
+        return 0;
+    }
+    (0x0134..0x0144).fold(0u8, |sum, addr| sum.wrapping_add(byte(addr)))
+}
+
 /// Frames per second (4194304 / 70224).
 pub const FRAME_RATE: f64 = crate::CLOCK_HZ as f64 / DOTS_PER_FRAME as f64;
 
@@ -349,10 +367,11 @@ fn post_boot_cpu_for(bus: &GbBus, model: Model) -> sm83::Cpu {
             cpu.a = 0xFF;
             return cpu;
         }
-        Model::Cgb if bus.cgb_mode() => return sm83::Cpu::post_boot_cgb(),
-        // A DMG cartridge forced onto a CGB (not reachable through
-        // `GbBus::new`); the licensee-based `B` value is not computed.
-        Model::Cgb => return sm83::Cpu::post_boot_cgb_dmg_mode(0),
+        Model::Cgb | Model::Cgb0 if bus.cgb_mode() => return sm83::Cpu::post_boot_cgb(),
+        // A DMG cartridge on a CGB (compatibility mode).
+        Model::Cgb | Model::Cgb0 => {
+            return sm83::Cpu::post_boot_cgb_dmg_mode(compat_b(bus.cartridge.rom()));
+        }
         Model::Dmg0 => [0x01, 0x00, 0xFF, 0x13, 0x00, 0xC1, 0x84, 0x03],
         Model::Sgb => [0x01, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
         Model::Sgb2 => [0xFF, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],

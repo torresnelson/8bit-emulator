@@ -147,7 +147,32 @@ fn post_boot_div_phase() {
     assert_eq!(bus.read(0xFF04), 0xAB);
     bus.tick(1);
     assert_eq!(bus.read(0xFF04), 0xAC);
-    assert_eq!(cgb_bus().timer.counter(), 0x1EA0);
+    assert_eq!(cgb_bus().timer.counter(), POST_BOOT_CGB_COUNTER);
+}
+
+#[test]
+fn cgb_post_boot_div_per_revision_and_mode() {
+    let dmg_cart = rom_image(0, 0, 0);
+    let mut cgb_cart = dmg_cart.clone();
+    cgb_cart[0x0143] = 0x80;
+    fix_checksum(&mut cgb_cart);
+    let counter = |model, rom: &[u8]| model_bus(model, rom).timer.counter();
+    // Compatibility mode: DIV $26 (Mooneye `boot_div-cgbABCDE`), and
+    // the CGB0 boot ROM ends 131 M-cycles later (`boot_div-cgb0`).
+    assert_eq!(counter(Model::Cgb, &dmg_cart), POST_BOOT_CGB_COMPAT_COUNTER);
+    assert_eq!(model_bus(Model::Cgb, &dmg_cart).read(0xFF04), 0x26);
+    assert_eq!(
+        counter(Model::Cgb0, &dmg_cart),
+        POST_BOOT_CGB_COMPAT_COUNTER + POST_BOOT_CGB0_EXTRA
+    );
+    assert_eq!(POST_BOOT_CGB0_EXTRA % 4, 0, "whole M-cycles");
+    assert_eq!(counter(Model::Cgb, &cgb_cart), POST_BOOT_CGB_COUNTER);
+    assert_eq!(
+        counter(Model::Cgb0, &cgb_cart),
+        POST_BOOT_CGB_COUNTER + POST_BOOT_CGB0_EXTRA
+    );
+    let cgb0 = model_bus(Model::Cgb0, &cgb_cart);
+    assert!(Model::Cgb0.is_cgb() && cgb0.cgb_mode());
 }
 
 fn model_bus(model: Model, rom: &[u8]) -> GbBus {
@@ -208,6 +233,66 @@ fn agb_runs_as_a_cgb_one_mcycle_later() {
         assert_eq!(agb.ppu.dot(), cgb.ppu.dot() + 4);
         assert_eq!(agb.apu.model(), gb_apu::Model::Cgb);
     }
+}
+
+#[test]
+fn cgb_compatibility_mode_io() {
+    // Mooneye `boot_hwio-C` and `bits/unused_hwio-C`: a CGB running a
+    // DMG cartridge.
+    let mut bus = model_bus(Model::Cgb, &rom_image(0, 0, 0));
+    assert!(!bus.cgb_mode());
+    let post_boot = [
+        (0xFF02, 0x7E),
+        (0xFF26, 0xF1),
+        (0xFF4D, 0xFF),
+        (0xFF4F, 0xFE),
+        (0xFF68, 0xC8),
+        (0xFF69, 0xFF),
+        (0xFF6A, 0xD0),
+        (0xFF6B, 0xFF),
+        (0xFF6C, 0xFF),
+        (0xFF70, 0xFF),
+        (0xFF72, 0x00),
+        (0xFF73, 0x00),
+        (0xFF74, 0xFF),
+        (0xFF75, 0x8F),
+        (0xFF76, 0x00),
+        (0xFF77, 0x00),
+    ];
+    for (addr, value) in post_boot {
+        assert_eq!(bus.read(addr), value, "${addr:04X}");
+    }
+    // SC bit 1 (fast clock) and VBK are CGB mode only; the palette
+    // index registers and `$FF72/$FF73/$FF75` work in both modes.
+    let writes = [
+        (0xFF02, 0x00, 0x7E),
+        (0xFF4F, 0x01, 0xFE),
+        (0xFF68, 0x00, 0x40),
+        (0xFF6A, 0xBF, 0xFF),
+        (0xFF72, 0xA5, 0xA5),
+        (0xFF73, 0x5A, 0x5A),
+        (0xFF74, 0x00, 0xFF),
+        (0xFF75, 0x00, 0x8F),
+        (0xFF75, 0xFF, 0xFF),
+    ];
+    for (addr, value, read) in writes {
+        bus.write(addr, value);
+        assert_eq!(
+            bus.read(addr),
+            read,
+            "${addr:04X} after writing ${value:02X}"
+        );
+    }
+    // A DMG has none of them.
+    let mut dmg = dmg_bus();
+    for addr in [0xFF4F, 0xFF68, 0xFF6A, 0xFF72, 0xFF73, 0xFF74, 0xFF75] {
+        dmg.write(addr, 0x00);
+        assert_eq!(dmg.read(addr), 0xFF, "${addr:04X}");
+    }
+    // In CGB mode `$FF74` is a plain register too.
+    let mut cgb = cgb_bus();
+    cgb.write(0xFF74, 0x00);
+    assert_eq!(cgb.read(0xFF74), 0x00);
 }
 
 #[test]

@@ -38,6 +38,7 @@ use crate::interrupt;
 use crate::joypad::Joypad;
 use crate::ppu::{DOTS_PER_LINE, OAM_SIZE, Ppu};
 use crate::serial::Serial;
+use crate::system::STATE_VERSION;
 use crate::timer::Timer;
 use crate::{Error, Model};
 
@@ -61,6 +62,18 @@ pub const POST_BOOT_DMG0_COUNTER: u16 = 0x182C;
 /// of zero bits is a multiple of 8; each further zero bit (modulo 8)
 /// adds one M-cycle.
 pub const POST_BOOT_SGB_COUNTER: u16 = 0xD844;
+/// The CGB's internal DIV counter at `$0100` for a CGB cartridge.
+pub const POST_BOOT_CGB_COUNTER: u16 = 0x1EA0;
+/// The CGB's internal DIV counter at `$0100` for a DMG cartridge
+/// (compatibility mode, DIV = `$26`), fitted to Mooneye
+/// `boot_div-cgbABCDE`: the only counter value in M-cycle steps that
+/// passes it (the AGB's one M-cycle later then passes `boot_div-A`). The boot ROM's palette lookup takes longer for Nintendo
+/// titles, which this does not model.
+pub const POST_BOOT_CGB_COMPAT_COUNTER: u16 = 0x2674;
+/// How much later the CGB0 boot ROM ends, in counter steps (131
+/// M-cycles), fitted to Mooneye `boot_div-cgb0` (DMG cartridge). CGB
+/// cartridges get the same delay, which no test checks.
+pub const POST_BOOT_CGB0_EXTRA: u16 = 0x020C;
 /// PPU dots from the DMG-ABC post-boot position (line 0, dot 3) to the
 /// DMG0's: in VBlank on line 145 (LY = `$91`, STAT = `$81`, Pan Docs).
 /// Mooneye's `boot_hwio-dmg0` (LY = 1 in mode 3 when it reads STAT)
@@ -77,18 +90,31 @@ const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
 /// `boot_div-A` reads DIV one M-cycle earlier than `boot_div-cgbABCDE`
 /// for the same values.
 const AGB_BOOT_EXTRA_MCYCLES: u16 = 1;
+/// BCPS and OCPS after the CGB boot ROM wrote the DMG compatibility
+/// palettes (one BG and two OBJ palettes, auto-increment on): `$C8`
+/// and `$D0` with the always-set bit 6 (Mooneye `boot_hwio-C`).
+const POST_BOOT_COMPAT_BCPS: u8 = 0x88;
+const POST_BOOT_COMPAT_OCPS: u8 = 0x90;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`.
 fn post_boot_counter(model: Model, cartridge: &Cartridge) -> u16 {
+    let cgb_counter = || {
+        if cartridge.header().cgb == CgbSupport::DmgOnly {
+            POST_BOOT_CGB_COMPAT_COUNTER
+        } else {
+            POST_BOOT_CGB_COUNTER
+        }
+    };
     match model {
         Model::Dmg | Model::Mgb => POST_BOOT_DMG_COUNTER,
         Model::Dmg0 => POST_BOOT_DMG0_COUNTER,
         Model::Sgb | Model::Sgb2 => {
             POST_BOOT_SGB_COUNTER + 4 * u16::from(sgb_boot_phase(cartridge))
         }
-        Model::Cgb => 0x1EA0,
+        Model::Cgb => cgb_counter(),
+        Model::Cgb0 => cgb_counter() + POST_BOOT_CGB0_EXTRA,
         Model::Agb => post_boot_counter(Model::Cgb, cartridge) + 4 * AGB_BOOT_EXTRA_MCYCLES,
     }
 }
@@ -164,6 +190,9 @@ pub struct GbBus {
     /// IF where a halted CPU samples it in the last M-cycle: the middle
     /// of the cycle on DMG, its start on CGB.
     halt_sampled_if: u8,
+    /// The undocumented CGB registers `$FF72-$FF75` as written (Pan
+    /// Docs "Undocumented registers").
+    undocumented: [u8; 4],
 }
 
 impl GbBus {
@@ -194,7 +223,7 @@ impl GbBus {
             Model::Sgb | Model::Sgb2 => {
                 POST_BOOT_SGB_PPU_DOTS + 4 * u32::from(sgb_boot_phase(&cartridge))
             }
-            Model::Dmg | Model::Mgb | Model::Cgb => 0,
+            Model::Dmg | Model::Mgb | Model::Cgb | Model::Cgb0 => 0,
             // The CGB's position plus the extra `INC B`.
             Model::Agb => 4 * u32::from(AGB_BOOT_EXTRA_MCYCLES),
         };
@@ -202,6 +231,10 @@ impl GbBus {
         ppu.take_interrupts();
         ppu.take_frame_ready();
         ppu.take_hblank();
+        if model.is_cgb() && !cgb_mode {
+            ppu.set_compat_palette_index(0xFF68, POST_BOOT_COMPAT_BCPS);
+            ppu.set_compat_palette_index(0xFF6A, POST_BOOT_COMPAT_OCPS);
+        }
         let mut joypad = Joypad::new();
         if matches!(model, Model::Dmg0 | Model::Dmg | Model::Mgb) {
             // These boot ROMs never write P1, so both lines stay
@@ -213,7 +246,8 @@ impl GbBus {
             ppu,
             timer: Timer::new(counter),
             joypad,
-            serial: Serial::new(model.is_cgb()),
+            // The fast serial clock (SC bit 1) exists in CGB mode only.
+            serial: Serial::new(cgb_mode),
             apu: apu::post_boot(model),
             wram: vec![0; WRAM_SIZE],
             hram: [0; HRAM_SIZE],
@@ -229,6 +263,7 @@ impl GbBus {
             stall: 0,
             mcycles: 0,
             halt_sampled_if: 0,
+            undocumented: [0; 4],
         }
     }
 
@@ -479,12 +514,20 @@ impl GbBus {
             0xFF0F => 0xE0 | self.interrupt_flag,
             0xFF10..=0xFF3F | 0xFF76 | 0xFF77 => self.apu.read(addr),
             0xFF46 => self.dma.reg,
-            0xFF40..=0xFF4B | 0xFF4F | 0xFF68..=0xFF6C => self.ppu.read_register(addr),
+            0xFF40..=0xFF4B => self.ppu.read_register(addr),
+            0xFF4F | 0xFF68..=0xFF6C if self.cgb_mode => self.ppu.read_register(addr),
             0xFF4D if self.cgb_mode => {
                 0x7E | if self.double_speed { 0x80 } else { 0 } | u8::from(self.key1_prepare)
             }
             0xFF55 if self.cgb_mode => self.hdma_status(),
             0xFF70 if self.cgb_mode => 0xF8 | self.wram_bank,
+            // A CGB in DMG compatibility mode keeps VBK reading bank 0
+            // and the palette index registers working.
+            0xFF4F if self.model.is_cgb() => 0xFE,
+            0xFF68 | 0xFF6A if self.model.is_cgb() => self.ppu.compat_palette_index(addr),
+            0xFF72 | 0xFF73 if self.model.is_cgb() => self.undocumented[usize::from(addr - 0xFF72)],
+            0xFF74 if self.cgb_mode => self.undocumented[2],
+            0xFF75 if self.model.is_cgb() => 0x8F | self.undocumented[3],
             _ => 0xFF,
         }
     }
@@ -507,11 +550,8 @@ impl GbBus {
             0xFF0F => self.set_interrupt_flag(value),
             0xFF10..=0xFF3F => self.apu.write(addr, value),
             0xFF46 => self.start_oam_dma(value),
-            0xFF40..=0xFF4B | 0xFF4F | 0xFF68..=0xFF6C => {
-                self.ppu.write_register(addr, value);
-                let irq = self.ppu.take_interrupts();
-                self.request_interrupt(irq);
-            }
+            0xFF40..=0xFF4B => self.write_ppu(addr, value),
+            0xFF4F | 0xFF68..=0xFF6C if self.cgb_mode => self.write_ppu(addr, value),
             0xFF4D if self.cgb_mode => self.key1_prepare = value & 0x01 != 0,
             0xFF51 if self.cgb_mode => {
                 self.hdma.source = (self.hdma.source & 0x00FF) | u16::from(value) << 8;
@@ -527,8 +567,22 @@ impl GbBus {
             }
             0xFF55 if self.cgb_mode => self.start_hdma(value),
             0xFF70 if self.cgb_mode => self.wram_bank = value & 0x07,
+            0xFF68 | 0xFF6A if self.model.is_cgb() => {
+                self.ppu.set_compat_palette_index(addr, value);
+            }
+            0xFF72 | 0xFF73 if self.model.is_cgb() => {
+                self.undocumented[usize::from(addr - 0xFF72)] = value;
+            }
+            0xFF74 if self.cgb_mode => self.undocumented[2] = value,
+            0xFF75 if self.model.is_cgb() => self.undocumented[3] = value & 0x70,
             _ => {}
         }
+    }
+
+    fn write_ppu(&mut self, addr: u16, value: u8) {
+        self.ppu.write_register(addr, value);
+        let irq = self.ppu.take_interrupts();
+        self.request_interrupt(irq);
     }
 
     // ---- OAM DMA ----
@@ -656,6 +710,7 @@ impl Snapshot for GbBus {
             Model::Mgb => 3,
             Model::Sgb => 4,
             Model::Sgb2 => 5,
+            Model::Cgb0 => 6,
             Model::Agb => 7,
         });
         w.write_bool(self.cgb_mode);
@@ -687,9 +742,22 @@ impl Snapshot for GbBus {
         w.write_u32(self.stall);
         w.write_u64(self.mcycles);
         w.write_u8(self.halt_sampled_if);
+        w.write_array(&self.undocumented);
     }
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.load_version(r, STATE_VERSION)
+    }
+}
+
+impl GbBus {
+    /// [`Snapshot::load`] for a state of layout `version`: version 1
+    /// lacks `$FF72-$FF75`, which then read as after boot.
+    pub(crate) fn load_version(
+        &mut self,
+        r: &mut StateReader<'_>,
+        version: u16,
+    ) -> Result<(), StateError> {
         self.model = match r.read_u8()? {
             0 => Model::Dmg,
             1 => Model::Cgb,
@@ -697,6 +765,7 @@ impl Snapshot for GbBus {
             3 => Model::Mgb,
             4 => Model::Sgb,
             5 => Model::Sgb2,
+            6 => Model::Cgb0,
             7 => Model::Agb,
             _ => return Err(StateError::Invalid("model")),
         };
@@ -731,6 +800,12 @@ impl Snapshot for GbBus {
         self.stall = r.read_u32()?;
         self.mcycles = r.read_u64()?;
         self.halt_sampled_if = r.read_u8()? & interrupt::ALL;
+        self.undocumented = if version >= 2 {
+            r.read_array()?
+        } else {
+            [0; 4]
+        };
+        self.undocumented[3] &= 0x70;
         let cgb = self.model.is_cgb();
         ensure(
             (cgb || !self.cgb_mode)

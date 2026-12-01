@@ -57,6 +57,12 @@ fn post_boot_registers_per_model() {
             Model::Sgb2,
             [0xFF, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
         ),
+        // DMG cartridge, compatibility mode (Mooneye `boot_regs-cgb`).
+        (Model::Cgb, [0x11, 0x80, 0x00, 0x00, 0x00, 0x08, 0x00, 0x7C]),
+        (
+            Model::Cgb0,
+            [0x11, 0x80, 0x00, 0x00, 0x00, 0x08, 0x00, 0x7C],
+        ),
         // DMG cartridge: compatibility mode, B and F from the final
         // `INC B` (Mooneye `boot_regs-A`).
         (Model::Agb, [0x11, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00, 0x7C]),
@@ -70,6 +76,31 @@ fn post_boot_registers_per_model() {
         assert_eq!(gb.model(), model, "reset keeps the model");
         assert_eq!(gb.cpu.a, regs[0]);
     }
+}
+
+#[test]
+fn cgb_compatibility_b_is_the_nintendo_title_sum() {
+    // Pan Docs: B = sum of the title bytes for a Nintendo licensee,
+    // and HL = `$991A` when that sum is `$43` or `$58`.
+    let regs_on = |model, licensee: u8, new: &[u8; 2], title: &[u8]| {
+        let mut rom = rom(0x00, 0, 0x00, &SPIN);
+        rom[0x014B] = licensee;
+        rom[0x0144..0x0146].copy_from_slice(new);
+        rom[0x0134..0x0134 + title.len()].copy_from_slice(title);
+        let c = GameBoy::with_model(&rom, model).unwrap().cpu;
+        (c.b, c.h, c.l)
+    };
+    let regs = |licensee, new, title| regs_on(Model::Cgb0, licensee, new, title);
+    assert_eq!(regs(0x01, b"00", &[0x40, 0x03]), (0x43, 0x99, 0x1A));
+    assert_eq!(regs(0x33, b"01", &[0xFF, 0x59]), (0x58, 0x99, 0x1A));
+    assert_eq!(regs(0x33, b"01", &[0x10]), (0x10, 0x00, 0x7C));
+    assert_eq!(regs(0x33, b"ZZ", &[0x40, 0x03]), (0x00, 0x00, 0x7C));
+    assert_eq!(regs(0x08, b"01", &[0x40, 0x03]), (0x00, 0x00, 0x7C));
+    // The AGB adds one (Pan Docs).
+    assert_eq!(
+        regs_on(Model::Agb, 0x01, b"00", &[0x40, 0x03]),
+        (0x44, 0x99, 0x1A)
+    );
 }
 
 #[test]
@@ -114,7 +145,7 @@ fn post_boot_sound_registers() {
     assert_eq!(gb.bus.peek(0xFF76), 0xFF, "no PCM12 on DMG");
     let gbc = GameBoy::new(&rom(0x00, 0, 0x80, &SPIN)).unwrap();
     assert_eq!(gbc.bus.peek(0xFF76), 0x00, "PCM12 on CGB");
-    assert_eq!(gbc.bus.peek(0xFF26), 0xF0);
+    assert_eq!(gbc.bus.peek(0xFF26), 0xF1, "the CGB chime too");
     // Channel 1 is on but silent: the same audio as an SGB, where the
     // boot ROM leaves it off.
     let audio = |model| {
@@ -128,6 +159,15 @@ fn post_boot_sound_registers() {
         out
     };
     assert_eq!(audio(Model::Dmg), audio(Model::Sgb));
+    // On a CGB channel 1 is on as well, and its digital output (PCM12
+    // bits 0-3) stays 0.
+    let mut gb = GameBoy::with_model(&rom(0x00, 0, 0x00, &SPIN), Model::Cgb).unwrap();
+    assert_eq!(gb.bus.peek(0xFF26), 0xF1);
+    while gb.bus.mcycles() < 30 * 17556 {
+        gb.step().unwrap();
+        assert_eq!(gb.bus.peek(0xFF76) & 0x0F, 0);
+    }
+    assert_eq!(gb.bus.peek(0xFF26), 0xF1);
 }
 
 /// The frame sequencer runs off DIV: a length-2 square note stops

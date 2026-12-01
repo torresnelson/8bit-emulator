@@ -1,0 +1,9 @@
+[package]
+name = "gba-apu"
+description = "Game Boy Advance sound (PSG, Direct Sound FIFOs, mixer): no I/O"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# The four legacy PSG channels (`gb_apu::Model::Gba`).
+gb-apu = { path = "../gb-apu" }

@@ -919,14 +919,21 @@ body {
    They must stay clear of START at the left of the bottom right cell,
    whose width is what the screen leaves (--side-w: narrow beside a wide
    3:2 picture). The rotated grille reaches about 11.2 --spk left of its
-   right offset, so --spk is the room between START's right edge (plus
-   one --u) and that offset, over 12; at full size it is --u, and with
-   less than half of that room the grille is hidden (--spk 0). */
-.speaker {
+   right offset, so --spk-fit is the room between START's right edge
+   (plus one --u) and that offset, over 12; at full size it is --u.
+   With two face buttons a corner without room for the full size hands
+   over to .speaker-low below A/B; the four-button diamond fills its
+   column, so there the corner grille shrinks and hides with less than
+   half of that room (--spk 0). Set on the console so both grilles see
+   it. */
+.console {
   --side-w: calc((var(--inner-w) - var(--canvas-w) - var(--frame) - var(--frame-l)
     - 2 * var(--pad)) / 2);
   --start-w: min(var(--side-w), max(calc(var(--u) * 16), 76px));
   --spk-fit: calc((var(--pad) + var(--side-w) - var(--start-w) - var(--u) * 6.5) / 12);
+}
+
+.speaker {
   --spk: max(0px, min(var(--u), var(--spk-fit), calc((var(--spk-fit) - var(--u) * 0.5) * 1000)));
   position: absolute;
   right: calc(var(--u) * 5.5 + var(--sar));
@@ -936,8 +943,44 @@ body {
   transform: rotate(-30deg);
   pointer-events: none;
 }
+.console:not(.has-xy) .speaker {
+  --spk: max(0px, min(var(--u), calc((var(--spk-fit) - var(--u)) * 1000 + var(--u))));
+}
 
-.speaker i {
+/* The same grille below A/B in the right column, where a real handheld
+   with a wide screen has its speaker, when the corner has no room for
+   it (--spk-fit under --u: the wide 3:2 picture). It is centered in
+   the room between the A/B well and the bottom of the column, in the
+   column's container units: the column's flex group (the R bar and its
+   gap when shown, the A/B box of 1.24 --ab-size plus its 0.5 top
+   margin) is centered, and the tilted well and its labels reach about
+   0.7 --ab-size below the box. The rotated grille spans about 12 --spk
+   by 10.4 --spk; it is at most --u, and hidden with less than half a
+   --u of room. */
+.speaker-low {
+  --ab-size: min(31cqw, 32cqh, 96px);
+  --group-h: calc(var(--ab-size) * 1.24);
+  --room-top: calc(50cqh + var(--group-h) / 2 + var(--ab-size) * 0.7);
+  --room-h: calc(100cqh - var(--room-top) - var(--u));
+  --spk-room: min(calc(var(--room-h) / 10.8), calc((100cqw - 2 * var(--u)) / 12.4));
+  --spk: max(0px, min(var(--u), var(--spk-room),
+    calc((var(--spk-room) - var(--u) * 0.5) * 1000),
+    calc((var(--u) - var(--spk-fit)) * 1000)));
+  position: absolute;
+  left: 50%;
+  top: calc((var(--room-top) + 100cqh - var(--u)) / 2);
+  display: flex;
+  gap: var(--spk);
+  transform: translate(-50%, -50%) rotate(-30deg);
+  pointer-events: none;
+}
+.has-lr .speaker-low {
+  --group-h: calc(var(--ctl-h) * 0.8 + var(--u) * 2.5 + var(--ab-size) * 1.74);
+}
+.has-xy .speaker-low { display: none; }
+
+
+.speaker i, .speaker-low i {
   display: block;
   width: calc(var(--spk) * 0.9);
   height: calc(var(--spk) * 6);
@@ -949,7 +992,7 @@ body {
 }
 
 @media (orientation: portrait) {
-  .speaker { display: none; }
+  .speaker, .speaker-low { display: none; }
 }
 
 .hint {

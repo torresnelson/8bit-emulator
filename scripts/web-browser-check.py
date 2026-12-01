@@ -17,7 +17,9 @@ running page (picture aspect and the X/Y, L/R buttons, as main.js would
 set them) at every viewport and repeat the layout checks with a
 screenshot each. Every layout check also fails when two controls (or
 their labels) overlap or a decoration (DECORATIONS, the speaker slots)
-covers a control or its label (OVERLAPS_JS); a broken
+covers a control or its label (OVERLAPS_JS); each prints where the
+speaker grille is drawn (in the corner or below A/B), at most one is,
+and GRILLE_SHOWN (the landscape GBA layouts) must show one; a broken
 .sfc file must show the core's load error. Real Game Boy, SNES and GBA
 runs use ROM_RUNS from the shared testdata when present (skipped
 otherwise): the machine's canvas size, its buttons only, a screenshot
@@ -137,7 +139,28 @@ PREVIEWS: dict[str, Preview] = {
 # Decorations drawn on the shell; none may cover a control or its label.
 DECORATIONS: dict[str, str] = {
     'speaker grille': '.speaker i',
+    'speaker grille below A/B': '.speaker-low i',
 }
+# Where each grille sits, for the printout (GRILLE_JS).
+GRILLES: dict[str, str] = {
+    'corner': '.speaker',
+    'below A/B': '.speaker-low',
+}
+# Previews and ROM runs (screenshot names) that must show a speaker
+# grille: the wide 3:2 GBA picture leaves the corner beside START too
+# narrow at some sizes, and the grille then moves below A/B. Portrait
+# hides it everywhere.
+GRILLE_SHOWN: frozenset[str] = frozenset({
+    'gba-desktop', 'gba-phone', 'gba-phone-844x390', 'gba-phone-short',
+    'gba-hello', 'gba-hello-desktop',
+})
+# Placement and slot width in pixels of each grille that is drawn.
+GRILLE_JS = '''(grilles) => Object.entries(grilles).flatMap(([name, sel]) => {
+  const slot = document.querySelector(`${sel} i`);
+  // A hidden (display: none) slot still computes a width; it has no boxes.
+  const w = slot && slot.getClientRects().length ? parseFloat(getComputedStyle(slot).width) : 0;
+  return w > 0 ? [[name, w]] : [];
+})'''
 # Shapes of the shown controls and decorations in viewport pixels: a
 # control is its box plus its label boxes (a label may stick out of its
 # button, a shrunk button may not hold its label), or a circle for the
@@ -545,6 +568,21 @@ def start_game(page: Page, url: str, rom: Path) -> None:
     page.wait_for_timeout(2500)
 
 
+def check_grille(page: Page, name: str) -> list[str]:
+    '''Prints where the speaker grille is drawn; GRILLE_SHOWN must have one.
+
+    Its overlap with the controls is checked by check_layout.
+    '''
+    shown = page.evaluate(GRILLE_JS, GRILLES)
+    where = ', '.join(f'{place} (slots {width:.1f}px wide)' for place, width in shown)
+    print(f'  speaker grille: {where or "hidden"}')
+    if len(shown) > 1:
+        return [f'two speaker grilles are drawn: {where}']
+    if name in GRILLE_SHOWN and not shown:
+        return ['speaker grille is hidden']
+    return []
+
+
 def check_press(page: Page, selector: str, name: str) -> list[str]:
     '''The on-screen button registers a pointer press.'''
     button = page.locator(selector)
@@ -562,6 +600,7 @@ def check_viewport(page: Page, view: Viewport, url: str, rom: Path, shot: Path) 
     ratio, layout = check_layout(page, view, (256, 240), {})
     problems += layout
     print(f'  canvas height {ratio:.1%} of the viewport')
+    problems += check_grille(page, shot.stem)
     problems += check_press(page, '.btn.a', 'A')
     return problems
 
@@ -585,6 +624,7 @@ def check_preview(page: Page, preview: Preview, url: str, rom: Path, shot: Path)
                                  (preview.width, preview.height), extras)
     problems += layout
     print(f'  canvas height {ratio:.1%} of the viewport')
+    problems += check_grille(page, shot.stem)
     for name, selector in extras.items():
         problems += check_press(page, selector, name)
     return problems
@@ -607,6 +647,7 @@ def check_rom_run(page: Page, run: RomRun, url: str, rom: Path, shot: Path) -> l
     ratio, layout = check_layout(page, VIEWPORTS[run.viewport], picture, extras)
     problems += layout
     print(f'  canvas height {ratio:.1%} of the viewport')
+    problems += check_grille(page, shot.stem)
     for name, selector in {'A': '.btn.a', **extras}.items():
         problems += check_press(page, selector, name)
     return problems

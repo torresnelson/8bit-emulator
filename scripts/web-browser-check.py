@@ -20,10 +20,11 @@ use ROM_RUNS from the shared testdata when present (skipped otherwise):
 the machine's canvas size, its buttons only, a screenshot each. Then
 checks save states (STATE_VIEWPORTS): the STATE menu opens over the
 picture with 9 empty slots (screenshot <out-dir>/state-<viewport>.png),
-SAVE stores slot 1, F4 loads it, F3 selects the empty slot 2, a tapped
-slot 5 saves too (screenshot state-<viewport>-saved.png, slot 5
+SAVE stores slot 1 (its row shows the save time), F4 loads it, F3 opens
+the menu where ArrowDown and Enter select the empty slot 2, key 5 and F2
+save slot 5 (screenshot state-<viewport>-saved.png, slot 5
 highlighted); on the first viewport DELETE (two taps) empties slot 5,
-F3 wraps 9 -> 1, EXPORT downloads a .state file that
+ArrowDown wraps 9 -> 1, EXPORT downloads a .state file that
 IMPORT loads back, and a junk file shows the load error; with
 STATE_OTHER_ROM fetched, that game saves and loads its own state (a second
 record) and refuses the exported NES state. Then repeats the
@@ -40,6 +41,7 @@ import base64
 import functools
 import http.server
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -554,12 +556,24 @@ def check_save_states(page: Page, url: str, rom: Path, shot: Path,
     page.keyboard.press('F4')
     problems += wait_toast(page, 'SLOT 1 LOADED')
     page.keyboard.press('F3')
-    problems += wait_toast(page, 'SLOT 2 (EMPTY)')
+    if not page.locator('#state-menu').is_visible():
+        problems.append('F3 does not open the slot menu')
+    page.keyboard.press('ArrowDown')
+    problems += check_slots(page, 2, {1})
+    time = page.locator('.state-slot:nth-child(1) span').text_content() or ''
+    if not re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d', time):
+        problems.append(f'slot 1 shows {time!r}, want its save time like 2026-12-01 14:05')
+    page.keyboard.press('Enter')
+    if page.locator('#state-menu').is_visible():
+        problems.append('Enter does not close the slot menu')
     page.keyboard.press('F4')
     problems += wait_toast(page, 'SLOT 2 IS EMPTY')
-    page.click('#state-open')
-    page.click('.state-slot:nth-child(5)')
-    page.click('#state-save')
+    page.keyboard.press('F3')
+    page.keyboard.press('5')
+    page.keyboard.press('F3')
+    if page.locator('#state-menu').is_visible():
+        problems.append('F3 does not close the slot menu')
+    page.keyboard.press('F2')
     problems += wait_toast(page, 'SLOT 5 SAVED')
     page.click('#state-open')
     problems += check_slots(page, 5, {1, 5})
@@ -579,11 +593,9 @@ def check_save_states(page: Page, url: str, rom: Path, shot: Path,
     if count != 1:
         problems.append(f'{count} saved states in IndexedDB after DELETE, want 1')
     page.click('.state-slot:nth-child(9)')
+    page.keyboard.press('ArrowDown')
+    problems += check_slots(page, 1, {1})
     page.keyboard.press('Escape')
-    page.keyboard.press('F3')
-    problems += wait_toast(page, 'SLOT 1')
-    if page.locator('#toast').text_content() != 'SLOT 1':
-        problems.append('F3 from slot 9 does not wrap to a saved slot 1')
     page.keyboard.press('F4')
     problems += wait_toast(page, 'SLOT 1 LOADED')
     page.click('#state-open')

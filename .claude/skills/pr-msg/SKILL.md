@@ -1,1 +1,1 @@
-../../../.ai/ai.skillz/skills/pr-msg/SKILL.md
+../../ai.skillz/skills/pr-msg/SKILL.md

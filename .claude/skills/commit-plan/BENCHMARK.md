@@ -1,1 +1,1 @@
-../../../.ai/ai.skillz/skills/commit-plan/BENCHMARK.md
+../../ai.skillz/skills/commit-plan/BENCHMARK.md

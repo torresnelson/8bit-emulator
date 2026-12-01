@@ -81,7 +81,7 @@ Follow the repository skills in `.claude/skills/` (preloaded above):
 - `emu-trace-debug`: tracing and first-divergence debugging.
 - `emu-new-system`: adding a new machine or component crate.
 - `run-tests`: running checks; its repo override
-  `.ai/run-tests/test-harness-reference.md` lists the exact
+  `.claude/skills/run-tests/test-harness-reference.md` lists the exact
   cargo commands and change-to-test mapping.
 
 # How you work

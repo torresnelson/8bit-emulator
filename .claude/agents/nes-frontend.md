@@ -43,7 +43,7 @@ Follow the repository skills in `.claude/skills/` (preloaded above):
 - `frontend-verify`: how to prove a frontend change works (Xvfb smoke,
   wasm smoke, headless browser screenshots) and what to report.
 - `run-tests`: exact cargo commands; the repo override
-  `.ai/run-tests/test-harness-reference.md` maps changed paths
+  `.claude/skills/run-tests/test-harness-reference.md` maps changed paths
   to checks.
 
 # How you work

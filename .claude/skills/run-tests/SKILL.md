@@ -1,1 +1,1 @@
-../../../.ai/ai.skillz/skills/run-tests/SKILL.md
+../../ai.skillz/skills/run-tests/SKILL.md

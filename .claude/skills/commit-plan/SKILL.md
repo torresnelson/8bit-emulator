@@ -1,1 +1,1 @@
-../../../.ai/ai.skillz/skills/commit-plan/SKILL.md
+../../ai.skillz/skills/commit-plan/SKILL.md

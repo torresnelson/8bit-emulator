@@ -7,6 +7,7 @@ members = [
     "crates/gb-apu",
     "crates/gb-core",
     "crates/gba-apu",
+    "crates/gba-core",
     "crates/gba-ppu",
     "crates/mos6502",
     "crates/nes-core",

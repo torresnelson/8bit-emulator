@@ -348,6 +348,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gba-core"
+version = "0.1.0"
+
+[[package]]
 name = "gba-ppu"
 version = "0.1.0"
 

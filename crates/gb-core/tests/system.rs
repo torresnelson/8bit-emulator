@@ -40,6 +40,36 @@ fn post_boot_state_and_constants() {
 }
 
 #[test]
+fn post_boot_registers_per_model() {
+    // Pan Docs "Power Up Sequence": A F B C D E H L. The test ROM's
+    // header checksum byte is not 0, so DMG and MGB set H and C.
+    let mut rom = rom(0x00, 0, 0x00, &SPIN);
+    rom[0x014D] = 0x2A;
+    for (model, regs) in [
+        (Model::Dmg, [0x01, 0xB0, 0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D]),
+        (
+            Model::Dmg0,
+            [0x01, 0x00, 0xFF, 0x13, 0x00, 0xC1, 0x84, 0x03],
+        ),
+        (Model::Mgb, [0xFF, 0xB0, 0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D]),
+        (Model::Sgb, [0x01, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60]),
+        (
+            Model::Sgb2,
+            [0xFF, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
+        ),
+    ] {
+        let mut gb = GameBoy::with_model(&rom, model).unwrap();
+        let c = &gb.cpu;
+        assert_eq!([c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l], regs, "{model:?}");
+        assert_eq!((c.pc, c.sp), (0x0100, 0xFFFE), "{model:?}");
+        assert_eq!(gb.model(), model);
+        gb.reset();
+        assert_eq!(gb.model(), model, "reset keeps the model");
+        assert_eq!(gb.cpu.a, regs[0]);
+    }
+}
+
+#[test]
 fn audio_comes_out_at_the_sample_rate() {
     let mut gb = dmg(&SPIN);
     gb.set_audio_sample_rate(48_000.0);
@@ -62,11 +92,26 @@ fn post_boot_sound_registers() {
     let gb = dmg(&SPIN);
     assert_eq!(gb.bus.peek(0xFF24), 0x77);
     assert_eq!(gb.bus.peek(0xFF25), 0xF3);
-    assert_eq!(gb.bus.peek(0xFF26), 0xF0);
+    assert_eq!(gb.bus.peek(0xFF26), 0xF1, "the chime left channel 1 on");
+    assert_eq!(gb.bus.peek(0xFF12), 0xF3);
     assert_eq!(gb.bus.peek(0xFF11), 0xBF);
     assert_eq!(gb.bus.peek(0xFF76), 0xFF, "no PCM12 on DMG");
     let gbc = GameBoy::new(&rom(0x00, 0, 0x80, &SPIN)).unwrap();
     assert_eq!(gbc.bus.peek(0xFF76), 0x00, "PCM12 on CGB");
+    assert_eq!(gbc.bus.peek(0xFF26), 0xF0);
+    // Channel 1 is on but silent: the same audio as an SGB, where the
+    // boot ROM leaves it off.
+    let audio = |model| {
+        let mut gb = GameBoy::with_model(&rom(0x00, 0, 0x00, &SPIN), model).unwrap();
+        gb.set_audio_sample_rate(48_000.0);
+        while gb.bus.mcycles() < 30 * 17556 {
+            gb.step().unwrap();
+        }
+        let mut out = Vec::new();
+        gb.take_audio(&mut out);
+        out
+    };
+    assert_eq!(audio(Model::Dmg), audio(Model::Sgb));
 }
 
 /// The frame sequencer runs off DIV: a length-2 square note stops

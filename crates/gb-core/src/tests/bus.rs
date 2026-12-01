@@ -150,6 +150,68 @@ fn post_boot_div_phase() {
     assert_eq!(cgb_bus().timer.counter(), 0x1EA0);
 }
 
+fn model_bus(model: Model, rom: &[u8]) -> GbBus {
+    GbBus::with_model(Cartridge::from_rom(rom).unwrap(), model)
+}
+
+#[test]
+fn post_boot_state_per_model() {
+    let rom = rom_image(0, 0, 0);
+    // DMG-ABC and MGB share the boot timing.
+    for model in [Model::Dmg, Model::Mgb] {
+        let mut bus = model_bus(model, &rom);
+        assert_eq!(bus.timer.counter(), POST_BOOT_DMG_COUNTER, "{model:?}");
+        assert_eq!((bus.ppu.line(), bus.ppu.dot()), (0, 3), "{model:?}");
+        // Mooneye `boot_hwio-dmgABCmgb`.
+        assert_eq!(bus.read(0xFF00), 0xCF, "{model:?}");
+        assert_eq!(bus.read(0xFF26), 0xF1, "{model:?}");
+    }
+    // DMG0 (Pan Docs): DIV $18, LY $91 in VBlank, P1 $CF, NR52 $F1.
+    let mut dmg0 = model_bus(Model::Dmg0, &rom);
+    assert_eq!(dmg0.timer.counter(), POST_BOOT_DMG0_COUNTER);
+    assert_eq!(dmg0.read(0xFF04), 0x18);
+    assert_eq!(dmg0.read(0xFF44), 0x91);
+    assert_eq!(dmg0.read(0xFF41), 0x81);
+    assert_eq!(dmg0.read(0xFF00), 0xCF);
+    assert_eq!(dmg0.read(0xFF26), 0xF1);
+    assert_eq!(dmg0.read(0xFF0F), 0xE1);
+    // SGB: VBlank on line 144, no chime, P1 lines unselected.
+    for model in [Model::Sgb, Model::Sgb2] {
+        let mut sgb = model_bus(model, &rom);
+        assert!(model.is_sgb());
+        assert_eq!(sgb.read(0xFF04), 0xD8, "{model:?}");
+        assert_eq!(sgb.read(0xFF44), 144, "{model:?}");
+        assert_eq!(sgb.ppu.mode(), crate::ppu::Mode::VBlank, "{model:?}");
+        assert_eq!(sgb.read(0xFF00), 0xFF, "{model:?}");
+        assert_eq!(sgb.read(0xFF26), 0xF0, "{model:?}");
+        assert_eq!(sgb.read(0xFF0F), 0xE1, "{model:?}");
+    }
+    assert!(!Model::Dmg.is_sgb());
+}
+
+#[test]
+fn sgb_boot_time_follows_header_zero_bits() {
+    // Each 0 bit sent to the SNES costs one M-cycle, modulo the boot
+    // ROM's 8 M-cycle LY polling loop.
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x014E] = 0xFF;
+    rom[0x014F] = 0xFF;
+    let base = model_bus(Model::Sgb, &rom);
+    rom[0x014F] = 0xF0;
+    let four_more = model_bus(Model::Sgb, &rom);
+    assert_eq!(four_more.timer.counter(), base.timer.counter() + 16);
+    assert_eq!(four_more.ppu.dot(), base.ppu.dot() + 16);
+    rom[0x014E] = 0xF0;
+    let eight_more = model_bus(Model::Sgb, &rom);
+    assert_eq!(eight_more.timer.counter(), base.timer.counter());
+    // Outside the header: no effect.
+    rom[0x0150] = 0x00;
+    assert_eq!(
+        model_bus(Model::Sgb, &rom).timer.counter(),
+        eight_more.timer.counter()
+    );
+}
+
 // ---- Interrupts ----
 
 #[test]

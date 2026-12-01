@@ -19,7 +19,9 @@
 //!
 //! Model: [`Model::for_cartridge`] picks CGB for CGB-aware cartridges.
 //! DMG-only cartridges on a CGB run in plain DMG mode (the CGB boot ROM's
-//! compatibility palettes are not emulated).
+//! compatibility palettes are not emulated). [`GameBoy::with_model`]
+//! also starts as a DMG0, MGB, SGB or SGB2, which only changes the
+//! post-boot state.
 
 #![no_std]
 
@@ -42,7 +44,7 @@ use core::fmt;
 
 pub use bus::{
     GbBus, HDMA_BLOCK_MCYCLES, HRAM_SIZE, OAM_DMA_MCYCLES, POST_BOOT_DMG_COUNTER,
-    SPEED_SWITCH_MCYCLES, WRAM_SIZE,
+    POST_BOOT_DMG0_COUNTER, POST_BOOT_SGB_COUNTER, SPEED_SWITCH_MCYCLES, WRAM_SIZE,
 };
 pub use cartridge::{
     CartType, Cartridge, CgbSupport, HEADER_END, HEADER_START, Header, MBC2_RAM_SIZE, MbcKind,
@@ -90,12 +92,26 @@ pub mod interrupt {
 }
 
 /// Hardware model.
+///
+/// The monochrome models differ only in the state their boot ROM leaves
+/// at `$0100` (CPU registers, DIV and PPU phase, P1, NR52); Mooneye's
+/// `boot_*` tests check it. Beyond that, a [`Model::Sgb`] or
+/// [`Model::Sgb2`] runs as a DMG: no SGB packets, borders or palettes,
+/// and no SGB clock speed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Model {
-    /// Original Game Boy.
+    /// Original Game Boy (DMG-ABC boot ROM).
     Dmg,
     /// Game Boy Color.
     Cgb,
+    /// Early Game Boy with the DMG0 boot ROM.
+    Dmg0,
+    /// Game Boy Pocket / Light.
+    Mgb,
+    /// Super Game Boy.
+    Sgb,
+    /// Super Game Boy 2.
+    Sgb2,
 }
 
 impl Model {
@@ -105,6 +121,11 @@ impl Model {
             CgbSupport::DmgOnly => Model::Dmg,
             _ => Model::Cgb,
         }
+    }
+
+    /// A Super Game Boy (1 or 2).
+    pub fn is_sgb(self) -> bool {
+        matches!(self, Model::Sgb | Model::Sgb2)
     }
 }
 

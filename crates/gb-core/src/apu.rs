@@ -39,12 +39,21 @@ const POST_BOOT: [(u16, u8); 19] = [
 /// An APU for `model`, powered on with the post-boot registers.
 pub(crate) fn post_boot(model: Model) -> Apu {
     let mut apu = Apu::new(match model {
-        Model::Dmg => gb_apu::Model::Dmg,
         Model::Cgb => gb_apu::Model::Cgb,
+        Model::Dmg | Model::Dmg0 | Model::Mgb | Model::Sgb | Model::Sgb2 => gb_apu::Model::Dmg,
     });
     apu.write(0xFF26, 0x80);
     for (addr, value) in POST_BOOT {
         apu.write(addr, value);
+    }
+    if matches!(model, Model::Dmg0 | Model::Dmg | Model::Mgb) {
+        // The boot chime leaves channel 1 on (NR52 = `$F1`, Mooneye
+        // `boot_hwio-dmg0` and `boot_hwio-dmgABCmgb`). Trigger it at
+        // volume 0 and then restore NR12, so it stays on and silent
+        // instead of replaying the tail of the chime.
+        apu.write(0xFF12, 0x08);
+        apu.write(0xFF14, 0xBF);
+        apu.write(0xFF12, 0xF3);
     }
     apu
 }

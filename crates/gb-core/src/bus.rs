@@ -36,7 +36,7 @@ use crate::apu;
 use crate::cartridge::{Cartridge, CgbSupport};
 use crate::interrupt;
 use crate::joypad::Joypad;
-use crate::ppu::{OAM_SIZE, Ppu};
+use crate::ppu::{DOTS_PER_LINE, OAM_SIZE, Ppu};
 use crate::serial::Serial;
 use crate::timer::Timer;
 use crate::{Error, Model};
@@ -54,8 +54,54 @@ pub const HDMA_BLOCK_MCYCLES: u32 = 8;
 /// with the first CPU fetch so Mooneye's `boot_div-dmgABCmgb` sees DIV
 /// increment right before its first read.
 pub const POST_BOOT_DMG_COUNTER: u16 = 0xABC8;
+/// The DMG0's internal DIV counter at `$0100` (DIV = `$18`, Pan Docs),
+/// phased for Mooneye's `boot_div-dmg0`.
+pub const POST_BOOT_DMG0_COUNTER: u16 = 0x182C;
+/// The SGB's internal DIV counter at `$0100` for a header whose count
+/// of zero bits is a multiple of 8; each further zero bit (modulo 8)
+/// adds one M-cycle.
+pub const POST_BOOT_SGB_COUNTER: u16 = 0xD844;
+/// PPU dots from the DMG-ABC post-boot position (line 0, dot 3) to the
+/// DMG0's: in VBlank on line 145 (LY = `$91`, STAT = `$81`, Pan Docs).
+/// Mooneye's `boot_hwio-dmg0` (LY = 1 in mode 3 when it reads STAT)
+/// passes for dots 88-252 of the line; this is the middle.
+const POST_BOOT_DMG0_PPU_DOTS: u32 = 145 * DOTS_PER_LINE + 168;
+/// PPU dots from the DMG-ABC post-boot position to where the SGB boot
+/// ROM ends: its last LY poll sees line 144, then 35 M-cycles of code
+/// run before `$0100`. The poll's own phase adds `4 * sgb_boot_phase`
+/// dots. Every offset is a multiple of 4 dots: the PPU's dot phase
+/// within an M-cycle is fixed by the hardware, not by the boot ROM.
+const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
+
+/// The internal DIV counter the boot ROM of `model` leaves at `$0100`.
+fn post_boot_counter(model: Model, cartridge: &Cartridge) -> u16 {
+    match model {
+        Model::Dmg | Model::Mgb => POST_BOOT_DMG_COUNTER,
+        Model::Dmg0 => POST_BOOT_DMG0_COUNTER,
+        Model::Sgb | Model::Sgb2 => {
+            POST_BOOT_SGB_COUNTER + 4 * u16::from(sgb_boot_phase(cartridge))
+        }
+        Model::Cgb => 0x1EA0,
+    }
+}
+
+/// Where in its 8 M-cycle LY polling loop the SGB boot ROM ends, in
+/// M-cycles (0-7).
+///
+/// The boot ROM sends the header (`$0104-$014F`) to the SNES and waits
+/// for four VBlanks (polling LY) after each packet. Sending a 0 bit takes
+/// one M-cycle more than a 1 bit (Pan Docs "Power Up Sequence"), and the
+/// polls keep that delay modulo the loop length, so the boot ends
+/// `zero bits mod 8` M-cycles later. Which residue the poll catches
+/// first is not known; offset 0 is fitted to Mooneye's `boot_div-S` and
+/// `boot_div2-S`, whose headers differ by four zero bits.
+fn sgb_boot_phase(cartridge: &Cartridge) -> u8 {
+    let header = cartridge.rom().get(0x0104..0x0150).unwrap_or(&[]);
+    let zeros: u32 = header.iter().map(|b| b.count_zeros()).sum();
+    (zeros % 8) as u8
+}
 
 #[derive(Debug, Clone, Default)]
 struct OamDma {
@@ -133,16 +179,32 @@ impl GbBus {
     /// emulated).
     pub fn with_model(cartridge: Cartridge, model: Model) -> Self {
         let cgb_mode = model == Model::Cgb && cartridge.header().cgb != CgbSupport::DmgOnly;
-        let counter = if model == Model::Cgb {
-            0x1EA0
-        } else {
-            POST_BOOT_DMG_COUNTER
+        let counter = post_boot_counter(model, &cartridge);
+        let mut ppu = Ppu::new(cgb_mode);
+        // Line 0 dot 3 is where the DMG-ABC boot ROM leaves the PPU;
+        // other boot ROMs end elsewhere in the frame.
+        let ppu_dots = match model {
+            Model::Dmg0 => POST_BOOT_DMG0_PPU_DOTS,
+            Model::Sgb | Model::Sgb2 => {
+                POST_BOOT_SGB_PPU_DOTS + 4 * u32::from(sgb_boot_phase(&cartridge))
+            }
+            Model::Dmg | Model::Mgb | Model::Cgb => 0,
         };
+        ppu.tick(ppu_dots);
+        ppu.take_interrupts();
+        ppu.take_frame_ready();
+        ppu.take_hblank();
+        let mut joypad = Joypad::new();
+        if matches!(model, Model::Dmg0 | Model::Dmg | Model::Mgb) {
+            // These boot ROMs never write P1, so both lines stay
+            // selected (`$CF`); the SGB's leaves them off (`$FF`).
+            joypad.write(0x00);
+        }
         GbBus {
             cartridge,
-            ppu: Ppu::new(cgb_mode),
+            ppu,
             timer: Timer::new(counter),
-            joypad: Joypad::new(),
+            joypad,
             serial: Serial::new(model == Model::Cgb),
             apu: apu::post_boot(model),
             wram: vec![0; WRAM_SIZE],
@@ -582,6 +644,10 @@ impl Snapshot for GbBus {
         w.write_u8(match self.model {
             Model::Dmg => 0,
             Model::Cgb => 1,
+            Model::Dmg0 => 2,
+            Model::Mgb => 3,
+            Model::Sgb => 4,
+            Model::Sgb2 => 5,
         });
         w.write_bool(self.cgb_mode);
         self.cartridge.save(w);
@@ -618,6 +684,10 @@ impl Snapshot for GbBus {
         self.model = match r.read_u8()? {
             0 => Model::Dmg,
             1 => Model::Cgb,
+            2 => Model::Dmg0,
+            3 => Model::Mgb,
+            4 => Model::Sgb,
+            5 => Model::Sgb2,
             _ => return Err(StateError::Invalid("model")),
         };
         self.cgb_mode = r.read_bool()?;

@@ -136,6 +136,13 @@ fn replay_is_identical_cgb_running_dmg_cartridge() {
 }
 
 #[test]
+fn replay_is_identical_on_other_monochrome_models() {
+    for model in [Model::Dmg0, Model::Mgb, Model::Sgb, Model::Sgb2] {
+        check_replay(&synthetic(false), Some(model), 2, 5);
+    }
+}
+
+#[test]
 fn state_restores_memory_and_registers() {
     let mut gb = GameBoy::new(&synthetic(false)).unwrap();
     gb.run_frame().unwrap();

@@ -12,6 +12,11 @@
 //! test fails if one of them regresses. `MOONEYE_ALL=1` also runs every
 //! other acceptance ROM and prints the full pass/fail list (without
 //! failing on them). `MOONEYE_FILTER=<substring>` limits the run.
+//!
+//! A ROM name's suffix names the models it was verified on
+//! ([`models_for`]); the ROM runs on each of them and passes only if
+//! it passes on all. ROMs without a model suffix use the model the
+//! cartridge header asks for.
 
 mod common;
 
@@ -19,24 +24,29 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gb_core::GameBoy;
+use gb_core::{GameBoy, Model};
 
 /// Mooneye tests finish within a few emulated seconds.
 const MAX_FRAMES: u32 = 60 * 20;
 
 /// Acceptance tests (paths relative to `acceptance/`) that must pass.
-///
-/// Known failures (run with `MOONEYE_ALL=1`): `boot_div*`, `boot_hwio`
-/// and `boot_regs` for other models and `boot_hwio-dmgABCmgb` (post-boot
-/// I/O values).
 const EXPECTED_PASS: &[&str] = &[
     "add_sp_e_timing",
     "bits/mem_oam",
     "bits/reg_f",
     "bits/unused_hwio-GS",
+    "boot_div-S",
+    "boot_div-dmg0",
     "boot_div-dmgABCmgb",
+    "boot_div2-S",
     "boot_hwio-S",
+    "boot_hwio-dmg0",
+    "boot_hwio-dmgABCmgb",
+    "boot_regs-dmg0",
     "boot_regs-dmgABC",
+    "boot_regs-mgb",
+    "boot_regs-sgb",
+    "boot_regs-sgb2",
     "call_cc_timing",
     "call_cc_timing2",
     "call_timing",
@@ -104,12 +114,65 @@ enum Outcome {
     Fail(String),
 }
 
-fn run_rom(path: &Path) -> Outcome {
+/// The models a Mooneye ROM name's suffix names (`boot_div-dmg0`,
+/// `di_timing-GS`, ...): `dmg0`, `dmgABC`, `mgb`, `sgb`, `sgb2`, `S`
+/// (SGB and SGB2), `G` (DMG0, DMG-ABC and MGB) and `C` (CGB), or
+/// combinations of them. An empty list means no suffix: use the
+/// header's model.
+fn models_for(name: &str) -> Vec<Model> {
+    use Model::*;
+    /// Longest tags first, so `sgb2` is not read as `sgb` + `2`.
+    const TAGS: &[(&str, &[Model])] = &[
+        ("dmgABC", &[Dmg]),
+        ("dmg0", &[Dmg0]),
+        ("sgb2", &[Sgb2]),
+        ("mgb", &[Mgb]),
+        ("sgb", &[Sgb]),
+        ("G", &[Dmg0, Dmg, Mgb]),
+        ("S", &[Sgb, Sgb2]),
+        ("C", &[Cgb]),
+    ];
+    let Some((_, mut suffix)) = name.rsplit_once('-') else {
+        return Vec::new();
+    };
+    let mut models = Vec::new();
+    while !suffix.is_empty() {
+        // Anything else is not a model suffix (or the AGB `A`, not
+        // emulated): use the header's model.
+        let Some((tag, found)) = TAGS.iter().find(|(tag, _)| suffix.starts_with(tag)) else {
+            return Vec::new();
+        };
+        models.extend_from_slice(found);
+        suffix = &suffix[tag.len()..];
+    }
+    models
+}
+
+/// Runs `path` on each model its name asks for.
+fn run_rom(path: &Path, name: &str) -> Outcome {
     let rom = match fs::read(path) {
         Ok(r) => r,
         Err(e) => return Outcome::Fail(e.to_string()),
     };
-    let mut gb = match GameBoy::new(&rom) {
+    let models = models_for(name);
+    if models.is_empty() {
+        return run_on(&rom, None);
+    }
+    for model in models {
+        if let Outcome::Fail(why) = run_on(&rom, Some(model)) {
+            return Outcome::Fail(format!("{model:?}: {why}"));
+        }
+    }
+    Outcome::Pass
+}
+
+/// Runs one ROM image on `model` (`None`: the header's model).
+fn run_on(rom: &[u8], model: Option<Model>) -> Outcome {
+    let gb = match model {
+        Some(model) => GameBoy::with_model(rom, model),
+        None => GameBoy::new(rom),
+    };
+    let mut gb = match gb {
         Ok(gb) => gb,
         Err(e) => return Outcome::Fail(format!("load: {e}")),
     };
@@ -141,6 +204,23 @@ fn name_of(root: &Path, path: &Path) -> String {
 }
 
 #[test]
+fn model_suffixes() {
+    use Model::*;
+    assert_eq!(models_for("add_sp_e_timing"), []);
+    assert_eq!(models_for("boot_div-dmg0"), [Dmg0]);
+    assert_eq!(models_for("boot_div-dmgABCmgb"), [Dmg, Mgb]);
+    assert_eq!(models_for("boot_regs-sgb2"), [Sgb2]);
+    assert_eq!(models_for("boot_regs-sgb"), [Sgb]);
+    assert_eq!(models_for("boot_div2-S"), [Sgb, Sgb2]);
+    assert_eq!(
+        models_for("ppu/vblank_stat_intr-GS"),
+        [Dmg0, Dmg, Mgb, Sgb, Sgb2]
+    );
+    assert_eq!(models_for("timer/tim00_div_trigger"), []);
+    assert_eq!(models_for("x-A"), []);
+}
+
+#[test]
 fn mooneye_acceptance() {
     let root = common::testdata("mooneye/acceptance");
     let roms: Vec<PathBuf> = common::roms_in(&root);
@@ -162,7 +242,7 @@ fn mooneye_acceptance() {
         if !name.contains(&filter) || !(expected || all) {
             continue;
         }
-        match run_rom(path) {
+        match run_rom(path, &name) {
             Outcome::Pass => passed.push(name),
             Outcome::Fail(why) => {
                 eprintln!("mooneye {name}: FAIL ({why})");

@@ -40,6 +40,36 @@ fn post_boot_state_and_constants() {
 }
 
 #[test]
+fn post_boot_registers_per_model() {
+    // Pan Docs "Power Up Sequence": A F B C D E H L. The test ROM's
+    // header checksum byte is not 0, so DMG and MGB set H and C.
+    let mut rom = rom(0x00, 0, 0x00, &SPIN);
+    rom[0x014D] = 0x2A;
+    for (model, regs) in [
+        (Model::Dmg, [0x01, 0xB0, 0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D]),
+        (
+            Model::Dmg0,
+            [0x01, 0x00, 0xFF, 0x13, 0x00, 0xC1, 0x84, 0x03],
+        ),
+        (Model::Mgb, [0xFF, 0xB0, 0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D]),
+        (Model::Sgb, [0x01, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60]),
+        (
+            Model::Sgb2,
+            [0xFF, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
+        ),
+    ] {
+        let mut gb = GameBoy::with_model(&rom, model).unwrap();
+        let c = &gb.cpu;
+        assert_eq!([c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l], regs, "{model:?}");
+        assert_eq!((c.pc, c.sp), (0x0100, 0xFFFE), "{model:?}");
+        assert_eq!(gb.model(), model);
+        gb.reset();
+        assert_eq!(gb.model(), model, "reset keeps the model");
+        assert_eq!(gb.cpu.a, regs[0]);
+    }
+}
+
+#[test]
 fn audio_comes_out_at_the_sample_rate() {
     let mut gb = dmg(&SPIN);
     gb.set_audio_sample_rate(48_000.0);

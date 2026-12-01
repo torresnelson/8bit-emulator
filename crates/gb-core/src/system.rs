@@ -333,16 +333,25 @@ fn load_cpu(cpu: &mut sm83::Cpu, r: &mut StateReader<'_>) -> Result<(), StateErr
 /// Frames per second (4194304 / 70224).
 pub const FRAME_RATE: f64 = crate::CLOCK_HZ as f64 / DOTS_PER_FRAME as f64;
 
-/// The CPU state the boot ROM of the bus's model leaves behind.
+/// The CPU state the boot ROM of the bus's model leaves behind (Pan
+/// Docs "Power Up Sequence", Mooneye `boot_regs-*`).
 fn post_boot_cpu(bus: &GbBus) -> sm83::Cpu {
-    match bus.model() {
-        Model::Dmg => {
-            let checksum = bus.cartridge.rom().get(0x014D).copied().unwrap_or(0);
-            sm83::Cpu::post_boot_dmg(checksum)
+    let checksum = bus.cartridge.rom().get(0x014D).copied().unwrap_or(0);
+    let mut cpu = sm83::Cpu::post_boot_dmg(checksum);
+    let regs = match bus.model() {
+        Model::Dmg => return cpu,
+        Model::Mgb => {
+            cpu.a = 0xFF;
+            return cpu;
         }
-        Model::Cgb if bus.cgb_mode() => sm83::Cpu::post_boot_cgb(),
+        Model::Cgb if bus.cgb_mode() => return sm83::Cpu::post_boot_cgb(),
         // A DMG cartridge forced onto a CGB (not reachable through
         // `GbBus::new`); the licensee-based `B` value is not computed.
-        Model::Cgb => sm83::Cpu::post_boot_cgb_dmg_mode(0),
-    }
+        Model::Cgb => return sm83::Cpu::post_boot_cgb_dmg_mode(0),
+        Model::Dmg0 => [0x01, 0x00, 0xFF, 0x13, 0x00, 0xC1, 0x84, 0x03],
+        Model::Sgb => [0x01, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
+        Model::Sgb2 => [0xFF, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
+    };
+    [cpu.a, cpu.f, cpu.b, cpu.c, cpu.d, cpu.e, cpu.h, cpu.l] = regs;
+    cpu
 }

@@ -267,8 +267,12 @@ impl GbSystem {
 impl System for GbSystem {
     fn name(&self) -> &'static str {
         match self.gb.model() {
-            gb_core::Model::Dmg => "gb",
             gb_core::Model::Cgb => "gbc",
+            gb_core::Model::Dmg
+            | gb_core::Model::Dmg0
+            | gb_core::Model::Mgb
+            | gb_core::Model::Sgb
+            | gb_core::Model::Sgb2 => "gb",
         }
     }
 

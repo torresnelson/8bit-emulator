@@ -12,7 +12,10 @@ use gilrs::{Axis, Button, GamepadId, Gilrs, MappingSource};
 use minifb::Key;
 
 use crate::slot_menu::MenuKey;
-use crate::system::pad;
+use crate::system::{GbPalette, pad};
+
+/// Config file setting for [`Controls::gb_palette`].
+pub const GB_PALETTE_KEY: &str = "gb.palette";
 
 /// Stick travel (0.0 to 1.0) above which a direction counts as pressed.
 pub const DEADZONE: f32 = 0.5;
@@ -221,10 +224,14 @@ fn key_name(key: Key) -> &'static str {
 }
 
 /// Keyboard bindings for both players: `keys[player][bit]` lists the keys
-/// that press the [`pad`] button with mask `1 << bit`.
+/// that press the [`pad`] button with mask `1 << bit`. The config file
+/// also holds the Game Boy palette setting (`gb.palette = cgb`), kept
+/// here as [`Controls::gb_palette`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Controls {
     keys: [[Vec<Key>; BUTTON_COUNT]; 2],
+    /// How DMG-only Game Boy cartridges run, when the file sets it.
+    pub gb_palette: Option<GbPalette>,
 }
 
 impl Default for Controls {
@@ -263,6 +270,7 @@ impl Default for Controls {
                     &[Key::P],
                 ]),
             ],
+            gb_palette: None,
         }
     }
 }
@@ -279,7 +287,9 @@ impl Controls {
 
     /// Applies config file text on top of the defaults. A line
     /// `p1.a = X` (or `p2.select = LeftShift, Tab`) replaces all keys of
-    /// that button; `#` starts a comment. Errors name the line.
+    /// that button; `#` starts a comment. `gb.palette = cgb` sets
+    /// [`Controls::gb_palette`] (a [`GbPalette`] name). Errors name the
+    /// line.
     pub fn from_config(text: &str) -> Result<Self, String> {
         let mut controls = Self::default();
         let mut seen = Vec::new();
@@ -293,6 +303,13 @@ impl Controls {
                 .split_once('=')
                 .ok_or_else(|| at(format!("expected `pN.button = Key`, got `{line}`")))?;
             let target = target.trim().to_ascii_lowercase();
+            if target == GB_PALETTE_KEY {
+                if controls.gb_palette.is_some() {
+                    return Err(at(format!("{GB_PALETTE_KEY} is set twice")));
+                }
+                controls.gb_palette = Some(GbPalette::parse(value).map_err(at)?);
+                continue;
+            }
             let (player, button) = target
                 .split_once('.')
                 .and_then(|(p, b)| match p {
@@ -726,6 +743,21 @@ mod tests {
         assert_eq!(c.keyboard_mask(1, |k| k == Key::LeftCtrl), pad::SELECT);
         assert_eq!(c.keyboard_mask(1, |k| k == Key::LeftShift), 0);
         assert_eq!(Controls::from_config("").unwrap(), Controls::default());
+    }
+
+    #[test]
+    fn config_sets_the_gb_palette() {
+        assert_eq!(Controls::default().gb_palette, None);
+        let c = Controls::from_config("p1.a = C\nGB.Palette = cgb-left-b # warm").unwrap();
+        assert_eq!(c.gb_palette, GbPalette::parse("cgb-left-b").ok());
+        assert_eq!(c.keyboard_mask(0, |k| k == Key::C), pad::A);
+        let err = Controls::from_config("\ngb.palette = sepia").unwrap_err();
+        assert!(
+            err.starts_with("line 2:") && err.contains("cgb-up"),
+            "{err}"
+        );
+        let err = Controls::from_config("gb.palette = dmg\ngb.palette = cgb").unwrap_err();
+        assert!(err.starts_with("line 2:") && err.contains("twice"), "{err}");
     }
 
     #[test]

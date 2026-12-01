@@ -11,8 +11,11 @@
 //! handles every machine the same way. Battery saves (the cartridge's
 //! save memory, the `.sav` file) go through [`System::battery`] and
 //! [`System::load_battery`]; machines without them keep the defaults.
+//! DMG-only Game Boy cartridges run as a DMG or, with a [`GbPalette`]
+//! other than [`GbPalette::DMG`], as a Game Boy Color in compatibility
+//! mode with the boot ROM's colors.
 
-use gb_core::GameBoy;
+use gb_core::{Cartridge, CgbSupport, GameBoy, Model};
 use gba_core::Gba;
 use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 use snes_core::Snes;
@@ -139,23 +142,28 @@ impl Kind {
 /// (the frontend itself goes through [`load_with_bios`]).
 #[cfg(test)]
 pub fn load(kind: Kind, rom: &[u8]) -> Result<Box<dyn System>, String> {
-    load_with_bios(kind, rom, None)
+    load_with_bios(kind, rom, None, GbPalette::DMG)
 }
 
 /// Like [`load`], with an optional BIOS image: only the Game Boy Advance
 /// takes one (16 KiB; without it BIOS calls are emulated). A BIOS for
 /// another machine is an error rather than silently ignored.
+/// `gb_palette` picks how a DMG-only Game Boy cartridge runs; other
+/// machines and CGB-aware cartridges ignore it.
 pub fn load_with_bios(
     kind: Kind,
     rom: &[u8],
     bios: Option<&[u8]>,
+    gb_palette: GbPalette,
 ) -> Result<Box<dyn System>, String> {
     match (kind, bios) {
         (Kind::GameBoyAdvance, bios) => Ok(Box::new(GbaSystem::load(rom, bios)?)),
         (_, Some(_)) => Err("--bios is only used by Game Boy Advance (.gba) games".to_string()),
         (Kind::Nes, None) => Ok(Box::new(NesSystem::load(rom)?)),
         // The header picks DMG or CGB, whatever the extension says.
-        (Kind::GameBoy | Kind::GameBoyColor, None) => Ok(Box::new(GbSystem::load(rom)?)),
+        (Kind::GameBoy | Kind::GameBoyColor, None) => {
+            Ok(Box::new(GbSystem::load(rom, gb_palette)?))
+        }
         (Kind::Snes, None) => Ok(Box::new(SnesSystem::load(rom)?)),
     }
 }
@@ -250,6 +258,104 @@ pub fn gb_buttons(mask: u16) -> u8 {
     .fold(0, |out, &(_, gb)| out | gb)
 }
 
+/// How a DMG-only Game Boy cartridge runs: as a DMG (the core's green
+/// shades), or as a Game Boy Color in compatibility mode with the
+/// palettes its boot ROM picks: from the title checksum
+/// (`cgb`) or from one of the 12 button combinations held
+/// at power-on (a d-pad direction, alone or with A or B). CGB-aware
+/// cartridges always run in CGB mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GbPalette {
+    /// Name on the command line and in the config file.
+    pub name: &'static str,
+    /// Name shown to the player.
+    pub label: &'static str,
+    /// Run as a Game Boy Color (else as a DMG).
+    pub color: bool,
+    /// `gb_core::buttons` held at power-on (0: none).
+    pub boot_buttons: u8,
+}
+
+impl GbPalette {
+    pub const DMG: GbPalette = GB_PALETTES[0];
+    #[cfg(test)]
+    pub const CGB: GbPalette = GB_PALETTES[1];
+
+    /// Looks a palette up by [`GbPalette::name`], ignoring case.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        let name = name.trim();
+        GB_PALETTES
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .copied()
+            .ok_or_else(|| {
+                let names: Vec<&str> = GB_PALETTES.iter().map(|p| p.name).collect();
+                format!(
+                    "unknown Game Boy palette `{name}`; valid: {}",
+                    names.join(", ")
+                )
+            })
+    }
+
+    /// The model and boot buttons for a cartridge with CGB support `cgb`.
+    pub fn model_for(self, cgb: CgbSupport) -> (Model, u8) {
+        match cgb {
+            CgbSupport::DmgOnly if self.color => (Model::Cgb, self.boot_buttons),
+            CgbSupport::DmgOnly => (Model::Dmg, 0),
+            CgbSupport::CgbCompatible | CgbSupport::CgbOnly => (Model::Cgb, 0),
+        }
+    }
+}
+
+impl Default for GbPalette {
+    fn default() -> Self {
+        Self::DMG
+    }
+}
+
+const fn gb_palette(name: &'static str, label: &'static str, color: bool, b: u8) -> GbPalette {
+    GbPalette {
+        name,
+        label,
+        color,
+        boot_buttons: b,
+    }
+}
+
+/// Every [`GbPalette`]: DMG, the checksum palette, then the 12 boot
+/// combinations, in the order the web page numbers them too.
+pub const GB_PALETTES: [GbPalette; 14] = {
+    use gb_core::buttons::{A, B, DOWN, LEFT, RIGHT, UP};
+    [
+        gb_palette("dmg", "DMG", false, 0),
+        gb_palette("cgb", "Color (boot ROM palette)", true, 0),
+        gb_palette("cgb-up", "Color: Up", true, UP),
+        gb_palette("cgb-up-a", "Color: Up+A", true, UP | A),
+        gb_palette("cgb-up-b", "Color: Up+B", true, UP | B),
+        gb_palette("cgb-left", "Color: Left", true, LEFT),
+        gb_palette("cgb-left-a", "Color: Left+A", true, LEFT | A),
+        gb_palette("cgb-left-b", "Color: Left+B", true, LEFT | B),
+        gb_palette("cgb-down", "Color: Down", true, DOWN),
+        gb_palette("cgb-down-a", "Color: Down+A", true, DOWN | A),
+        gb_palette("cgb-down-b", "Color: Down+B", true, DOWN | B),
+        gb_palette("cgb-right", "Color: Right", true, RIGHT),
+        gb_palette("cgb-right-a", "Color: Right+A", true, RIGHT | A),
+        gb_palette("cgb-right-b", "Color: Right+B", true, RIGHT | B),
+    ]
+};
+
+/// Why a Game Boy state cannot load: it was saved on the other kind of
+/// hardware (`saved_color`: a Game Boy Color run) than the one running.
+pub fn gb_mode_mismatch(saved_color: bool) -> String {
+    if saved_color {
+        "this state was saved with a Color palette; restart with --gb-palette cgb \
+         (or a cgb-* palette) to load it"
+            .to_string()
+    } else {
+        "this state was saved in DMG mode; restart with --gb-palette dmg to load it".to_string()
+    }
+}
+
 /// [`System`] over `gb_core::GameBoy` (one player; DMG shades stay the
 /// core's default green, which suits the handheld look).
 pub struct GbSystem {
@@ -257,8 +363,15 @@ pub struct GbSystem {
 }
 
 impl GbSystem {
-    pub fn load(rom: &[u8]) -> Result<Self, String> {
-        GameBoy::new(rom)
+    /// Powers on in the model the header and `palette` ask for
+    /// ([`GbPalette::model_for`]).
+    pub fn load(rom: &[u8], palette: GbPalette) -> Result<Self, String> {
+        let cgb = Cartridge::from_rom(rom)
+            .map_err(|e| e.to_string())?
+            .header()
+            .cgb;
+        let (model, buttons) = palette.model_for(cgb);
+        GameBoy::with_model_and_boot_buttons(rom, model, buttons)
             .map(|gb| Self { gb })
             .map_err(|e| e.to_string())
     }
@@ -319,8 +432,19 @@ impl System for GbSystem {
         self.gb.save_state()
     }
 
+    /// A state carries its model; one saved on the other kind of
+    /// hardware (DMG vs Color) is refused, keeping the running game,
+    /// rather than switching the machine under the palette setting.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
-        self.gb.load_state(data).map_err(|e| e.to_string())
+        let color = self.gb.model().is_cgb();
+        let before = self.gb.save_state();
+        self.gb.load_state(data).map_err(|e| e.to_string())?;
+        if self.gb.model().is_cgb() != color {
+            // A snapshot of this machine a moment ago always loads back.
+            let _ = self.gb.load_state(&before);
+            return Err(gb_mode_mismatch(!color));
+        }
+        Ok(())
     }
 }
 
@@ -622,14 +746,27 @@ mod tests {
     fn bios_is_only_for_the_gba() {
         use test_roms::sram_gba;
         let bios = vec![0u8; 0x4000];
-        let err = load_with_bios(Kind::Nes, &idle_rom(), Some(&bios))
+        let err = load_with_bios(Kind::Nes, &idle_rom(), Some(&bios), GbPalette::DMG)
             .err()
             .unwrap();
         assert!(err.contains("--bios"), "{err}");
-        assert!(load_with_bios(Kind::GameBoyAdvance, &sram_gba(0), Some(&bios)).is_ok());
-        let err = load_with_bios(Kind::GameBoyAdvance, &sram_gba(0), Some(&bios[..100]))
-            .err()
-            .unwrap();
+        assert!(
+            load_with_bios(
+                Kind::GameBoyAdvance,
+                &sram_gba(0),
+                Some(&bios),
+                GbPalette::DMG
+            )
+            .is_ok()
+        );
+        let err = load_with_bios(
+            Kind::GameBoyAdvance,
+            &sram_gba(0),
+            Some(&bios[..100]),
+            GbPalette::DMG,
+        )
+        .err()
+        .unwrap();
         assert!(err.contains("BIOS image is 100 bytes"), "{err}");
     }
 
@@ -784,6 +921,102 @@ mod tests {
         assert!(rgb.iter().all(|&p| p <= 0xFF_FFFF));
         sys.reset();
         sys.run_frame().unwrap();
+    }
+
+    #[test]
+    fn gb_palettes_parse_and_pick_the_model() {
+        use gb_core::buttons as gb;
+        assert_eq!(GbPalette::default(), GbPalette::DMG);
+        assert_eq!(GbPalette::parse("dmg"), Ok(GbPalette::DMG));
+        assert_eq!(GbPalette::parse(" CGB "), Ok(GbPalette::CGB));
+        let up_a = GbPalette::parse("cgb-up-a").unwrap();
+        assert_eq!(up_a.label, "Color: Up+A");
+        assert_eq!(up_a.boot_buttons, gb::UP | gb::A);
+        let err = GbPalette::parse("sepia").unwrap_err();
+        assert!(
+            err.contains("sepia") && err.contains("cgb-right-b"),
+            "{err}"
+        );
+        // Names are unique; each combo is one direction, alone or with A
+        // or B.
+        for (i, p) in GB_PALETTES.iter().enumerate() {
+            assert_eq!(GbPalette::parse(p.name), Ok(*p));
+            assert!(p.label.is_ascii());
+            if i >= 2 {
+                let dirs = p.boot_buttons & (gb::UP | gb::DOWN | gb::LEFT | gb::RIGHT);
+                assert_eq!(dirs.count_ones(), 1, "{}", p.name);
+                assert_ne!(p.boot_buttons & (gb::A | gb::B), gb::A | gb::B);
+            }
+        }
+        use CgbSupport::*;
+        assert_eq!(GbPalette::DMG.model_for(DmgOnly), (Model::Dmg, 0));
+        assert_eq!(GbPalette::CGB.model_for(DmgOnly), (Model::Cgb, 0));
+        assert_eq!(up_a.model_for(DmgOnly), (Model::Cgb, gb::UP | gb::A));
+        // CGB-aware cartridges keep CGB mode, without boot buttons.
+        for p in [GbPalette::DMG, GbPalette::CGB, up_a] {
+            assert_eq!(p.model_for(CgbCompatible), (Model::Cgb, 0));
+            assert_eq!(p.model_for(CgbOnly), (Model::Cgb, 0));
+        }
+    }
+
+    fn gb_frame(sys: &mut dyn System) -> Vec<u32> {
+        for _ in 0..3 {
+            sys.run_frame().unwrap();
+        }
+        let mut rgb = vec![0; 160 * 144];
+        sys.frame_rgb(&mut rgb);
+        rgb
+    }
+
+    #[test]
+    fn color_palette_runs_dmg_carts_on_a_cgb() {
+        let rom = idle_gb_rom();
+        let mut dmg = load(Kind::GameBoy, &rom).unwrap();
+        assert_eq!(dmg.name(), "gb");
+        let grey = gb_frame(dmg.as_mut());
+        assert!(grey.iter().all(|p| gb_core::DMG_GREEN.contains(p)));
+        for palette in [GbPalette::CGB, GB_PALETTES[13]] {
+            let mut sys = load_with_bios(Kind::GameBoy, &rom, None, palette).unwrap();
+            assert_eq!(sys.name(), "gbc", "{}", palette.name);
+            assert_ne!(gb_frame(sys.as_mut()), grey, "{}", palette.name);
+            sys.reset();
+            assert_eq!(sys.name(), "gbc");
+        }
+        // A CGB-aware cartridge is a Color game whatever the setting.
+        let mut cgb_rom = rom.clone();
+        cgb_rom[0x143] = 0x80;
+        cgb_rom[0x14D] = cgb_rom[0x134..0x14D]
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+        let sys = load_with_bios(Kind::GameBoy, &cgb_rom, None, GbPalette::DMG).unwrap();
+        assert_eq!(sys.name(), "gbc");
+        // Other machines ignore the setting.
+        let nes = load_with_bios(Kind::Nes, &idle_rom(), None, GbPalette::CGB).unwrap();
+        assert_eq!(nes.name(), "nes");
+    }
+
+    #[test]
+    fn gb_states_keep_their_model() {
+        let rom = idle_gb_rom();
+        let mut dmg = load(Kind::GameBoy, &rom).unwrap();
+        let mut color = load_with_bios(Kind::GameBoy, &rom, None, GbPalette::CGB).unwrap();
+        dmg.run_frame().unwrap();
+        color.run_frame().unwrap();
+        let (dmg_state, color_state) = (dmg.save_state(), color.save_state());
+        let err = dmg.load_state(&color_state).unwrap_err();
+        assert_eq!(err, gb_mode_mismatch(true));
+        let err = color.load_state(&dmg_state).unwrap_err();
+        assert_eq!(err, gb_mode_mismatch(false));
+        // Both keep running as they were.
+        assert_eq!(dmg.save_state(), dmg_state);
+        assert_eq!(color.save_state(), color_state);
+        assert_eq!((dmg.name(), color.name()), ("gb", "gbc"));
+        dmg.run_frame().unwrap();
+        color.run_frame().unwrap();
+        // A state of the same mode loads, also across combo palettes.
+        let mut up = load_with_bios(Kind::GameBoy, &rom, None, GB_PALETTES[2]).unwrap();
+        up.load_state(&color_state).unwrap();
+        assert_eq!(up.save_state(), color_state);
     }
 
     #[test]

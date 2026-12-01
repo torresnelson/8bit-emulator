@@ -1,8 +1,11 @@
 //! Windowed emulator frontend:
-//! `nes [--mute] [--input-config <path>] [--bios <path>] [--print-controls] <rom>`.
+//! `nes [--mute] [--input-config <path>] [--bios <path>] [--gb-palette <name>]
+//! [--print-controls] <rom>`.
 //!
 //! The ROM file extension picks the machine (see [`system`]): `.gb` and
-//! `.gbc` run the Game Boy (DMG or CGB from the cartridge header), `.sfc`
+//! `.gbc` run the Game Boy (DMG or CGB from the cartridge header; a
+//! DMG-only cartridge runs on a Game Boy Color with `--gb-palette`, see
+//! [`system::GbPalette`]), `.sfc`
 //! and `.smc` the SNES, `.gba` the Game Boy Advance (with an optional
 //! BIOS image, `--bios`), anything else the NES. The window follows the
 //! machine's picture size (NES 256x240, Game Boy 160x144, SNES 256x224,
@@ -48,11 +51,17 @@ const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
 const STATUS_TIME: Duration = Duration::from_secs(3);
 
 fn usage() -> String {
-    "usage: nes [--mute] [--input-config <path>] [--bios <path>] [--print-controls] <rom>\n\
+    "usage: nes [--mute] [--input-config <path>] [--bios <path>] [--gb-palette <name>]\n  \
+     [--print-controls] <rom>\n\
      <rom>: a .nes, .gb, .gbc, .sfc, .smc or .gba file\n\
      --mute: no sound (does not open an audio device)\n\
      --bios <path>: 16 KiB Game Boy Advance BIOS image to boot through\n  \
      (default: none, BIOS calls are emulated)\n\
+     --gb-palette <name>: how original (DMG-only) Game Boy games run:\n  \
+     dmg (default, green), cgb (Game Boy Color with the boot ROM's palette\n  \
+     for the title), or cgb-<dir>[-a|-b] for the palette of a button combo\n  \
+     held at power-on (dir: up, down, left, right); Color games ignore it;\n  \
+     also `gb.palette = <name>` in the input config; takes effect at start\n\
      --input-config <path>: keyboard mapping file (default:\n  \
      $XDG_CONFIG_HOME/retrobox/nes-input.conf if it exists,\n  \
      else the same file in the old 8bit-emulator directory)\n\
@@ -71,6 +80,7 @@ struct Options {
     mute: bool,
     input_config: Option<String>,
     bios: Option<String>,
+    gb_palette: Option<system::GbPalette>,
     print_controls: bool,
 }
 
@@ -87,6 +97,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                     args.next()
                         .ok_or_else(|| format!("--bios needs a path\n{}", usage()))?,
                 );
+            }
+            "--gb-palette" => {
+                let name = args
+                    .next()
+                    .ok_or_else(|| format!("--gb-palette needs a name\n{}", usage()))?;
+                opts.gb_palette = Some(system::GbPalette::parse(&name)?);
             }
             "--input-config" => {
                 opts.input_config = Some(
@@ -168,8 +184,18 @@ fn run() -> Result<(), String> {
         Some(bios) => Some(std::fs::read(bios).map_err(|e| format!("cannot read {bios}: {e}"))?),
         None => None,
     };
-    let mut machine = system::load_with_bios(kind, &rom, bios.as_deref())
+    // The command line wins over the config file.
+    let gb_palette = opts.gb_palette.or(controls.gb_palette).unwrap_or_default();
+    let mut machine = system::load_with_bios(kind, &rom, bios.as_deref(), gb_palette)
         .map_err(|e| format!("cannot load {path}: {e}"))?;
+    if matches!(kind, system::Kind::GameBoy | system::Kind::GameBoyColor) {
+        // A Color game shows as gbc whatever the setting says.
+        println!(
+            "game boy palette: {} ({})",
+            gb_palette.label,
+            machine.name()
+        );
+    }
     let rom_path = std::path::Path::new(&path);
     // The game reads its battery save when it boots: load it first.
     let mut saver = battery::Saver::new(battery::sav_path(rom_path));
@@ -411,6 +437,16 @@ mod tests {
         assert_eq!(o.bios.as_deref(), Some("gba_bios.bin"));
         assert_eq!(o.rom.as_deref(), Some("game.gba"));
         assert!(args(&["game.gba", "--bios"]).is_err());
+        let o = args(&["--gb-palette", "cgb-up-a", "tetris.gb"]).unwrap();
+        assert_eq!(o.gb_palette, system::GbPalette::parse("cgb-up-a").ok());
+        assert_eq!(o.rom.as_deref(), Some("tetris.gb"));
+        assert_eq!(args(&["tetris.gb"]).unwrap().gb_palette, None);
+        assert!(args(&["tetris.gb", "--gb-palette"]).is_err());
+        let err = args(&["--gb-palette", "sepia", "tetris.gb"]).unwrap_err();
+        assert!(
+            err.contains("sepia") && err.contains("cgb-right-b"),
+            "{err}"
+        );
         let o = args(&["--print-controls"]).unwrap();
         assert!(o.print_controls && o.rom.is_none());
     }

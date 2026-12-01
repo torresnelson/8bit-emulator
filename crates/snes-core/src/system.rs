@@ -26,6 +26,7 @@
 
 use alloc::vec::Vec;
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
 use snes_apu::SnesApu;
 use wdc65816::{Cpu, RunState};
 
@@ -57,7 +58,7 @@ pub const FRAME_RATE_PAL: f64 = MASTER_CLOCK_PAL as f64 / FRAME_CYCLES_PAL as f6
 pub struct SnesApuPort {
     pub apu: SnesApu,
     region: Region,
-    last_clock: u64,
+    pub(crate) last_clock: u64,
     /// PAL only: remainder of the PAL -> NTSC master cycle conversion,
     /// in units of `1 / MASTER_CLOCK_PAL` NTSC cycles.
     pal_frac: u64,
@@ -105,6 +106,26 @@ impl ApuPort for SnesApuPort {
     fn cpu_write(&mut self, port: u8, value: u8, clock: u64) {
         self.sync(clock);
         self.apu.cpu_write_port(port & 3, value);
+    }
+}
+
+/// Save states: the sound module and the catch-up position (the region
+/// comes from the cartridge).
+impl Snapshot for SnesApuPort {
+    fn save(&self, w: &mut StateWriter) {
+        self.apu.save(w);
+        w.write_u64(self.last_clock);
+        w.write_u64(self.pal_frac);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.apu.load(r)?;
+        self.last_clock = r.read_u64()?;
+        self.pal_frac = r.read_u64()?;
+        ensure(
+            self.pal_frac < u64::from(MASTER_CLOCK_PAL),
+            "PAL APU clock remainder",
+        )
     }
 }
 

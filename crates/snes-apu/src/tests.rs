@@ -1,3 +1,7 @@
+use alloc::vec::Vec;
+
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::*;
 use crate::dsp::reg;
 
@@ -265,4 +269,99 @@ fn voice_played_through_the_bus_reaches_the_f32_output() {
     let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     assert!(peak > 0.3 && peak <= 1.0, "{peak}");
     assert!(out.chunks(2).all(|f| f[0] == f[1]), "centered voice");
+}
+
+// ---- Save states ----
+
+/// A sound module playing two voices (GAIN and ADSR, one on noise) with
+/// echo and the FIR filter on, while the SPC700 runs the IPL.
+fn busy_snes_apu() -> SnesApu {
+    let mut sys = SnesApu::new();
+    let apu = sys.apu_mut();
+    let ram = apu.ram_mut();
+    ram[0x100..0x104].copy_from_slice(&[0x00, 0x02, 0x00, 0x02]);
+    ram[0x200..0x209].copy_from_slice(&[0xB0, 0x17, 0x7F, 0x27, 0x77, 0x99, 0x29, 0x93, 0x19]);
+    ram[0x209..0x212].copy_from_slice(&[0xB7, 0x77, 0x17, 0x75, 0x77, 0x95, 0x99, 0x92, 0x99]);
+    for (addr, value) in [
+        (reg::FLG, 0x05),
+        (reg::DIR, 0x01),
+        (reg::MVOLL, 0x7F),
+        (reg::MVOLR, 0x60),
+        (reg::EVOLL, 0x40),
+        (reg::EVOLR, 0x30),
+        (reg::EFB, 0x50),
+        (reg::ESA, 0x80),
+        (reg::EDL, 0x02),
+        (reg::EON, 0x03),
+        (reg::NON, 0x02),
+        (reg::FIR0, 0x30),
+        (reg::FIR0 + 0x70, 0x40),
+        (reg::voice::VOLL, 0x7F),
+        (reg::voice::VOLR, 0x50),
+        (reg::voice::PITCHH, 0x0C),
+        (reg::voice::GAIN, 0xDF),
+        (0x10 | reg::voice::VOLL, 0x30),
+        (0x10 | reg::voice::VOLR, 0x70),
+        (0x10 | reg::voice::PITCHH, 0x08),
+        (0x10 | reg::voice::ADSR1, 0xCA),
+        (0x10 | reg::voice::ADSR2, 0x6B),
+        (reg::KON, 0x03),
+    ] {
+        dsp_write(apu, addr, value);
+    }
+    sys.set_sample_rate(44_100.0);
+    sys
+}
+
+/// Runs `ms` milliseconds of master time and returns the f32 output.
+fn run_ms(sys: &mut SnesApu, ms: u64) -> Vec<f32> {
+    sys.catch_up(MASTER_CLOCK_NTSC * ms / 1000);
+    let mut out = Vec::new();
+    sys.take_samples(&mut out);
+    out
+}
+
+fn save(sys: &SnesApu) -> Vec<u8> {
+    let mut w = StateWriter::new();
+    sys.save(&mut w);
+    w.finish()
+}
+
+#[test]
+fn snes_apu_state_round_trips_mid_note() {
+    let mut sys = busy_snes_apu();
+    run_ms(&mut sys, 7);
+    // Stop between samples; audio made before the save is drained, a
+    // load drops it.
+    sys.catch_up(1234);
+    sys.take_samples(&mut Vec::new());
+    let state = save(&sys);
+    let expected = run_ms(&mut sys, 40);
+    assert!(expected.iter().any(|&s| s != 0.0), "voices are audible");
+
+    let mut copy = SnesApu::new();
+    copy.set_sample_rate(44_100.0);
+    let mut r = StateReader::new(&state);
+    copy.load(&mut r).unwrap();
+    assert_eq!(r.remaining(), 0);
+    assert_eq!(save(&copy), state, "a loaded state saves back identically");
+    assert_eq!(run_ms(&mut copy, 40), expected);
+    assert_eq!(copy.cycles(), sys.cycles());
+    assert_eq!(copy.cpu(), sys.cpu());
+    assert_eq!(copy.apu().ram()[..], sys.apu().ram()[..]);
+}
+
+#[test]
+fn snes_apu_state_rejects_bad_data() {
+    let state = save(&busy_snes_apu());
+    let mut sys = SnesApu::new();
+    for len in [0, 1, 100, state.len() - 1] {
+        let mut r = StateReader::new(&state[..len]);
+        assert_eq!(sys.load(&mut r), Err(StateError::Truncated), "{len} bytes");
+    }
+    // The SPC700 run state is the 8th byte.
+    let mut bad = state.clone();
+    bad[7] = 9;
+    let err = sys.load(&mut StateReader::new(&bad)).unwrap_err();
+    assert!(matches!(err, StateError::Invalid(_)), "{err:?}");
 }

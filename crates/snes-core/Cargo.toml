@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+retro-state = { path = "../retro-state" }
 snes-apu = { path = "../snes-apu" }
 snes-dsp1 = { path = "../snes-dsp1" }
 wdc65816 = { path = "../wdc65816" }

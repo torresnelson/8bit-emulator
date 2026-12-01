@@ -231,9 +231,21 @@ body {
     0 0 0 var(--plastic-shadow);
 }
 
-.fs-btn {
+/* STATE and FULLSCREEN share the top right cell; each target is its
+   pill plus a margin, so both fit beside a narrow phone screen. */
+.top-right {
   grid-area: full;
-  width: min(100%, max(calc(var(--u) * 20), 100px));
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  gap: calc(var(--u) * 1.5);
+}
+
+.fs-btn {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  padding: 0 max(calc(var(--u) * 1.2), 6px);
   background: none;
 }
 
@@ -388,6 +400,85 @@ body {
 }
 
 .screen.running .screen-msg { display: none; }
+
+/* Save state menu: a dark panel over the picture with four keys in the
+   screen's monospace print. */
+.state-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--canvas-h) * 0.05);
+  padding: calc(var(--canvas-h) * 0.05);
+  background: rgb(20 22 30 / 0.9);
+  color: #e6e3d8;
+  font-family: "Courier New", monospace;
+  font-weight: bold;
+  font-size: clamp(10px, calc(var(--canvas-h) * 0.05), 20px);
+}
+
+.state-info { margin: 0; text-align: center; color: #b5b9c8; }
+
+.state-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(var(--canvas-h) * 0.04);
+  width: min(100%, calc(var(--canvas-h) * 0.9));
+}
+
+.state-action, .state-close {
+  position: relative;
+  min-height: max(calc(var(--canvas-h) * 0.15), 36px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--pill-dark);
+  border-radius: calc(var(--canvas-h) * 0.03);
+  background: linear-gradient(var(--pill-hi), var(--pill) 45%, var(--pill-dark));
+  color: #fff;
+  font: inherit;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.state-action:active { background: linear-gradient(var(--pill-dark), var(--pill)); }
+.state-action.disabled { opacity: 0.45; }
+.state-action input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+.state-close {
+  min-height: max(calc(var(--canvas-h) * 0.11), 32px);
+  padding: 0 1.2em;
+  background: none;
+  color: #b5b9c8;
+}
+
+/* One-line status (state saved, load failed) at the bottom of the
+   picture for TOAST_MS (main.js). */
+.toast {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: calc(var(--canvas-h) * 0.05);
+  max-width: 90%;
+  transform: translateX(-50%);
+  padding: 0.4em 0.9em;
+  border-radius: 0.4em;
+  background: rgb(20 22 30 / 0.85);
+  color: #e6e3d8;
+  font-family: "Courier New", monospace;
+  font-weight: bold;
+  font-size: clamp(10px, calc(var(--canvas-h) * 0.045), 18px);
+  text-align: center;
+  opacity: 0;
+  transition: opacity 200ms;
+  pointer-events: none;
+}
+
+.toast.show { opacity: 1; }
 
 .bezel-bottom {
   height: var(--strip-bot);

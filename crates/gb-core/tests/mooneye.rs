@@ -116,9 +116,9 @@ enum Outcome {
 
 /// The models a Mooneye ROM name's suffix names (`boot_div-dmg0`,
 /// `di_timing-GS`, ...): `dmg0`, `dmgABC`, `mgb`, `sgb`, `sgb2`, `S`
-/// (SGB and SGB2), `G` (DMG0, DMG-ABC and MGB) and `C` (CGB), or
-/// combinations of them. An empty list means no suffix: use the
-/// header's model.
+/// (SGB and SGB2), `G` (DMG0, DMG-ABC and MGB), `C` (CGB) and `A`
+/// (AGB), or combinations of them. An empty list means no suffix: use
+/// the header's model.
 fn models_for(name: &str) -> Vec<Model> {
     use Model::*;
     /// Longest tags first, so `sgb2` is not read as `sgb` + `2`.
@@ -131,14 +131,15 @@ fn models_for(name: &str) -> Vec<Model> {
         ("G", &[Dmg0, Dmg, Mgb]),
         ("S", &[Sgb, Sgb2]),
         ("C", &[Cgb]),
+        ("A", &[Agb]),
     ];
     let Some((_, mut suffix)) = name.rsplit_once('-') else {
         return Vec::new();
     };
     let mut models = Vec::new();
     while !suffix.is_empty() {
-        // Anything else is not a model suffix (or the AGB `A`, not
-        // emulated): use the header's model.
+        // Anything else is not a model suffix: use the header's
+        // model.
         let Some((tag, found)) = TAGS.iter().find(|(tag, _)| suffix.starts_with(tag)) else {
             return Vec::new();
         };
@@ -217,7 +218,8 @@ fn model_suffixes() {
         [Dmg0, Dmg, Mgb, Sgb, Sgb2]
     );
     assert_eq!(models_for("timer/tim00_div_trigger"), []);
-    assert_eq!(models_for("x-A"), []);
+    assert_eq!(models_for("boot_regs-A"), [Agb]);
+    assert_eq!(models_for("boot_div-A"), [Agb]);
 }
 
 #[test]

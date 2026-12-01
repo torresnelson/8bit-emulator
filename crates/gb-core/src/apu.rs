@@ -39,7 +39,8 @@ const POST_BOOT: [(u16, u8); 19] = [
 /// An APU for `model`, powered on with the post-boot registers.
 pub(crate) fn post_boot(model: Model) -> Apu {
     let mut apu = Apu::new(match model {
-        Model::Cgb => gb_apu::Model::Cgb,
+        // The AGB's GB-mode sound is modeled as the CGB's.
+        Model::Cgb | Model::Agb => gb_apu::Model::Cgb,
         Model::Dmg | Model::Dmg0 | Model::Mgb | Model::Sgb | Model::Sgb2 => gb_apu::Model::Dmg,
     });
     apu.write(0xFF26, 0x80);

@@ -336,9 +336,14 @@ pub const FRAME_RATE: f64 = crate::CLOCK_HZ as f64 / DOTS_PER_FRAME as f64;
 /// The CPU state the boot ROM of the bus's model leaves behind (Pan
 /// Docs "Power Up Sequence", Mooneye `boot_regs-*`).
 fn post_boot_cpu(bus: &GbBus) -> sm83::Cpu {
+    post_boot_cpu_for(bus, bus.model())
+}
+
+/// [`post_boot_cpu`] for the boot ROM of `model`.
+fn post_boot_cpu_for(bus: &GbBus, model: Model) -> sm83::Cpu {
     let checksum = bus.cartridge.rom().get(0x014D).copied().unwrap_or(0);
     let mut cpu = sm83::Cpu::post_boot_dmg(checksum);
-    let regs = match bus.model() {
+    let regs = match model {
         Model::Dmg => return cpu,
         Model::Mgb => {
             cpu.a = 0xFF;
@@ -351,7 +356,20 @@ fn post_boot_cpu(bus: &GbBus) -> sm83::Cpu {
         Model::Dmg0 => [0x01, 0x00, 0xFF, 0x13, 0x00, 0xC1, 0x84, 0x03],
         Model::Sgb => [0x01, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
         Model::Sgb2 => [0xFF, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
+        Model::Agb => return agb_inc_b(post_boot_cpu_for(bus, Model::Cgb)),
     };
     [cpu.a, cpu.f, cpu.b, cpu.c, cpu.d, cpu.e, cpu.h, cpu.l] = regs;
+    cpu
+}
+
+/// The AGB boot ROM is the CGB one plus a final `INC B`, so software
+/// can tell a GBA apart: `B` is one more than on a CGB and `F` holds
+/// that increment's flags (Z and H from the result, N and C clear; Pan
+/// Docs "Power Up Sequence", Mooneye `boot_regs-A`).
+fn agb_inc_b(mut cpu: sm83::Cpu) -> sm83::Cpu {
+    use sm83::flags::{HALF_CARRY, ZERO};
+    let b = cpu.b.wrapping_add(1);
+    cpu.f = if b == 0 { ZERO } else { 0 } | if b & 0x0F == 0 { HALF_CARRY } else { 0 };
+    cpu.b = b;
     cpu
 }

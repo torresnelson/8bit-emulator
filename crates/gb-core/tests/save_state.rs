@@ -143,6 +143,12 @@ fn replay_is_identical_on_other_monochrome_models() {
 }
 
 #[test]
+fn replay_is_identical_on_agb() {
+    check_replay(&synthetic(false), Some(Model::Agb), 2, 5);
+    check_replay(&synthetic(true), Some(Model::Agb), 2, 5);
+}
+
+#[test]
 fn state_restores_memory_and_registers() {
     let mut gb = GameBoy::new(&synthetic(false)).unwrap();
     gb.run_frame().unwrap();

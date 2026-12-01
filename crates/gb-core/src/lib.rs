@@ -20,8 +20,8 @@
 //! Model: [`Model::for_cartridge`] picks CGB for CGB-aware cartridges.
 //! DMG-only cartridges on a CGB run in plain DMG mode (the CGB boot ROM's
 //! compatibility palettes are not emulated). [`GameBoy::with_model`]
-//! also starts as a DMG0, MGB, SGB or SGB2, which only changes the
-//! post-boot state.
+//! also starts as a DMG0, MGB, SGB, SGB2 or AGB, which only changes
+//! the post-boot state.
 
 #![no_std]
 
@@ -97,7 +97,8 @@ pub mod interrupt {
 /// at `$0100` (CPU registers, DIV and PPU phase, P1, NR52); Mooneye's
 /// `boot_*` tests check it. Beyond that, a [`Model::Sgb`] or
 /// [`Model::Sgb2`] runs as a DMG: no SGB packets, borders or palettes,
-/// and no SGB clock speed.
+/// and no SGB clock speed. A [`Model::Agb`] runs as a CGB (CGB mode
+/// for CGB cartridges, compatibility mode for DMG ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Model {
     /// Original Game Boy (DMG-ABC boot ROM).
@@ -112,6 +113,9 @@ pub enum Model {
     Sgb,
     /// Super Game Boy 2.
     Sgb2,
+    /// Game Boy Advance (or SP) running Game Boy software: a CGB whose
+    /// boot ROM ends with one extra `INC B`.
+    Agb,
 }
 
 impl Model {
@@ -121,6 +125,12 @@ impl Model {
             CgbSupport::DmgOnly => Model::Dmg,
             _ => Model::Cgb,
         }
+    }
+
+    /// A Game Boy Color or Game Boy Advance: CGB hardware (CGB mode for
+    /// CGB-aware cartridges, double speed, CGB APU and serial).
+    pub fn is_cgb(self) -> bool {
+        matches!(self, Model::Cgb | Model::Agb)
     }
 
     /// A Super Game Boy (1 or 2).

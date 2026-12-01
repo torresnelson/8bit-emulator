@@ -576,8 +576,9 @@ async function importState(file) {
 }
 
 // Battery saves: the cartridge's save memory (GBA SRAM, Flash or
-// EEPROM), the `.sav` file of other emulators. One record per game in
-// IndexedDB (database SAVE_DB, keyed like the states by the ROM hash),
+// EEPROM, Game Boy battery RAM), the `.sav` file of other emulators.
+// One record per game in IndexedDB (database SAVE_DB, keyed like the
+// states by the ROM hash, so not by the GB (DMG) GAMES mode),
 // restored before the game's first frame. While it runs, flushBattery
 // stores it at most every SAVE_FLUSH_MS after the game wrote to it, and
 // when the page is hidden or another ROM is loaded. EXPORT .SAV

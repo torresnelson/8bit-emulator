@@ -20,7 +20,10 @@ runs use ROM_RUNS from the shared testdata when present (skipped
 otherwise): the machine's canvas size, its buttons only, a screenshot
 each. With BATTERY_ROM fetched, the GBA battery save is checked
 (check_battery): the game's save reaches IndexedDB, an imported .sav
-replaces it and survives a page reload (EXPORT .SAV gives it back). Then
+replaces it and survives a page reload (EXPORT .SAV gives it back).
+check_gb_battery does the same for a Game Boy battery cartridge built in
+code (gb_battery_rom, no testdata needed): its RAM reaches IndexedDB and
+is restored after a GB (DMG) GAMES restart and a page reload. Then
 checks save states (STATE_VIEWPORTS): the STATE menu opens over the
 picture with 9 empty slots (screenshot <out-dir>/state-<viewport>.png),
 SAVE stores slot 1 (its row shows the save time), F4 loads it, F3 opens
@@ -739,6 +742,69 @@ def check_battery(page: Page, url: str, rom: Path) -> list[str]:
     return problems
 
 
+def gb_battery_rom() -> bytes:
+    '''A 32 KiB DMG-only MBC1+RAM+BATTERY cartridge with 8 KiB RAM that
+    counts its boots in $A000 and writes "SAV" at $A001, then idles.'''
+    rom = bytearray(0x8000)
+    rom[0x100:0x104] = bytes([0x00, 0xC3, 0x50, 0x01])  # NOP; JP $0150
+    rom[0x134:0x134 + 7] = b'RBXSAVE'
+    rom[0x147] = 0x03  # MBC1+RAM+BATTERY
+    rom[0x149] = 0x02  # 8 KiB
+    code = bytes([
+        0x3E, 0x0A, 0xEA, 0x00, 0x00,  # LD A,$0A; LD ($0000),A: RAM on
+        0x21, 0x00, 0xA0, 0x34,  # LD HL,$A000; INC (HL)
+        0x3E, ord('S'), 0xEA, 0x01, 0xA0,  # LD A,'S'; LD ($A001),A
+        0x3E, ord('A'), 0xEA, 0x02, 0xA0,
+        0x3E, ord('V'), 0xEA, 0x03, 0xA0,
+        0x18, 0xFE,  # JR -2
+    ])
+    rom[0x150:0x150 + len(code)] = code
+    checksum = 0
+    for b in rom[0x134:0x14D]:
+        checksum = (checksum - b - 1) & 0xFF
+    rom[0x14D] = checksum
+    return bytes(rom)
+
+
+def wait_gb_save(page: Page, boots: int) -> list[str]:
+    '''Waits for the one stored GB save to show `boots` boots.'''
+    records: list = []
+    for _ in range(30):
+        records = page.evaluate(SAVE_RECORD_JS)
+        if len(records) == 1 and records[0][1][:4] == [boots, *b'SAV']:
+            print(f'  stored {records[0][0]!r}: {len(records[0][1])} bytes, {boots} boots')
+            return [] if len(records[0][1]) == 0x2000 else ['the save is not 8192 bytes']
+        page.wait_for_timeout(200)
+    found = [(name, data[:4]) for name, data in records]
+    return [f'want one save starting with {boots} boots and SAV, found {found}']
+
+
+def check_gb_battery(page: Page, url: str) -> list[str]:
+    '''The Game Boy battery save: the game's RAM reaches IndexedDB, a
+    GB (DMG) GAMES restart keeps it, and a page reload (now in colour
+    mode, same ROM key) restores it before the game boots.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    rom = {'name': 'battery.gb', 'mimeType': 'application/octet-stream',
+           'buffer': gb_battery_rom()}
+    page.goto(url)
+    page.set_input_files('#rom-input', rom)
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    if 'has-battery' not in (page.locator('#console').get_attribute('class') or ''):
+        problems.append('the console is not marked .has-battery')
+    problems += wait_gb_save(page, 1)
+    page.click('#state-open')
+    page.select_option('#dmg-mode', 'cgb-left')
+    problems += wait_toast(page, 'RESTARTED IN COLOR')
+    page.click('#state-close')
+    problems += wait_gb_save(page, 2)
+    page.reload()
+    page.set_input_files('#rom-input', rom)
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    problems += wait_gb_save(page, 3)
+    return problems
+
+
 def canvas_colors(page: Page) -> int:
     return int(page.evaluate(CANVAS_COLORS_JS))
 
@@ -892,6 +958,10 @@ def main(argv: list[str]) -> int:
                     page.close()
                 else:
                     print(f'battery save: skipped, {BATTERY_ROM} not fetched')
+                page = browser.new_page()
+                print('GB battery save: built-in MBC1 battery cartridge')
+                problems += [f'GB battery save: {m}' for m in check_gb_battery(page, url)]
+                page.close()
                 dmg_rom = root / DMG_MODE_ROM
                 if dmg_rom.is_file():
                     page = browser.new_page(viewport={'width': 1280, 'height': 720})

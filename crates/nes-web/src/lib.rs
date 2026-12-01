@@ -42,8 +42,9 @@
 //!    hardware, also while the page stops emulating (a hidden tab, the
 //!    STATE menu): call `nes_clock_stop(now)` when frames stop and
 //!    `nes_clock_start(now)` when they run again, and the clock catches
-//!    up by the whole seconds in between (no frames run). Both are
-//!    no-ops without a clock and may repeat.
+//!    up by the time in between, to the microsecond and with its
+//!    sub-second phase kept (no frames run). Both are no-ops without a
+//!    clock and may repeat.
 //! 6. DMG-only Game Boy cartridges: copy a [`DMG_MODES`] id (UTF-8)
 //!    into `nes_state_buffer(len)` and call `nes_set_dmg_mode()` (0 =
 //!    stored, 3 = stored and the running DMG-only game restarted with
@@ -165,13 +166,13 @@ pub trait Machine {
     }
     /// Marks the battery save as stored.
     fn clear_battery_dirty(&mut self) {}
-    /// The page stopped running frames at `now_unix`: remember the
-    /// cartridge clock as of then. Repeated calls keep the first time.
-    fn stop_clock(&mut self, _now_unix: u64) {}
+    /// The page stopped running frames at `now_unix` (Unix seconds,
+    /// fractional): remember when. Repeated calls keep the first time.
+    fn stop_clock(&mut self, _now_unix: f64) {}
     /// Frames run again at `now_unix`: advance the cartridge clock by
     /// the wall time since [`Machine::stop_clock`] (unless the game
     /// halted it). No-op when not stopped.
-    fn start_clock(&mut self, _now_unix: u64) {}
+    fn start_clock(&mut self, _now_unix: f64) {}
     /// Switches a DMG-only Game Boy cartridge to the hardware and boot
     /// buttons of a [`dmg_mode`], restarting it (the cartridge RAM is
     /// kept) when they differ from the running ones. Returns whether it
@@ -414,12 +415,12 @@ pub struct WebGb {
     /// The save as [`Machine::battery`] last built it: the battery RAM
     /// plus the MBC3 clock footer.
     save: Vec<u8>,
-    /// The clock footer from [`Machine::stop_clock`], stamped when the
-    /// page stopped running frames; `None` while frames run or without
-    /// a clock. While stopped, [`Machine::battery`] saves this footer:
-    /// the core's clock is frozen, so a fresh stamp would drop the
-    /// stopped time.
-    stopped: Option<[u8; RTC_FOOTER_SIZE]>,
+    /// When the page stopped running frames ([`Machine::stop_clock`]),
+    /// in fractional Unix seconds; `None` while frames run or without
+    /// a clock. While stopped, [`Machine::battery`] stamps the footer
+    /// with this time: the core's clock is frozen at it, so a fresh
+    /// stamp would drop the stopped time.
+    stopped: Option<f64>,
 }
 
 impl WebGb {
@@ -462,6 +463,14 @@ impl WebGb {
 /// negative or NaN times read as 0).
 fn unix_seconds(now: f64) -> u64 {
     now as u64
+}
+
+/// Whole microseconds from `from` to `to` (fractional Unix seconds),
+/// rounded (an f64 near 1.8e9 s resolves about 0.24 us, so a 0.4 s gap
+/// reads 399999.76 us) and 0 when `to` is earlier or either is NaN.
+fn elapsed_micros(from: f64, to: f64) -> u64 {
+    // `as` saturates: NaN and negative give 0.
+    ((to - from) * 1e6).round() as u64
 }
 
 /// The player-facing name of a Game Boy model in save state messages.
@@ -573,7 +582,8 @@ impl Machine for WebGb {
         self.save.clear();
         self.save
             .extend_from_slice(self.gb.battery_ram().unwrap_or_default());
-        if let Some(footer) = self.stopped.or_else(|| self.gb.rtc_footer(now_unix)) {
+        let stamp = self.stopped.map_or(now_unix, unix_seconds);
+        if let Some(footer) = self.gb.rtc_footer(stamp) {
             self.save.extend_from_slice(&footer);
         }
         &self.save
@@ -642,24 +652,19 @@ impl Machine for WebGb {
         self.stored = self.gb.battery_ram().unwrap_or_default().to_vec();
     }
 
-    fn stop_clock(&mut self, now_unix: u64) {
-        if self.stopped.is_none() {
-            self.stopped = self.gb.rtc_footer(now_unix);
+    fn stop_clock(&mut self, now_unix: f64) {
+        if self.stopped.is_none() && self.gb.has_rtc() {
+            self.stopped = Some(now_unix);
         }
     }
 
-    /// Reloads the stopped footer at `now_unix`, which advances the
-    /// clock like a reopened page and restarts its sub-second phase.
-    /// Within the same whole second nothing changes and the phase is
-    /// kept, so a quick menu visit does not drop the partial second.
-    fn start_clock(&mut self, now_unix: u64) {
-        let Some(footer) = self.stopped.take() else {
-            return;
-        };
-        let stamp = u64::from_le_bytes(footer[40..48].try_into().unwrap_or_default());
-        if now_unix > stamp {
-            // The footer came from this cartridge: it always loads.
-            let _ = self.gb.load_rtc_footer(&footer, now_unix);
+    /// Advances the clock by the microseconds since the stop, carrying
+    /// its sub-second phase, so stops of any length lose no time (a
+    /// footer round trip would round to whole seconds and restart the
+    /// phase). A wall clock that went back counts as no time.
+    fn start_clock(&mut self, now_unix: f64) {
+        if let Some(stopped_at) = self.stopped.take() {
+            self.gb.advance_rtc(elapsed_micros(stopped_at, now_unix));
         }
     }
 }
@@ -1129,16 +1134,15 @@ pub extern "C" fn nes_battery_clear_dirty() {
 /// here. Repeated calls keep the first time; no-op without a clock.
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_clock_stop(now: f64) {
-    let now = unix_seconds(now);
     with_machine((), |m| m.stop_clock(now));
 }
 
 /// Frames run again at `now` (Unix seconds): the cartridge clock moves
-/// on by the whole seconds since `nes_clock_stop`, unless the game
+/// on by the time since `nes_clock_stop` (microseconds, sub-second
+/// phase kept), unless the game
 /// halted it. No frames run; no-op when not stopped or without a clock.
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_clock_start(now: f64) {
-    let now = unix_seconds(now);
     with_machine((), |m| m.start_clock(now));
 }
 
@@ -1702,6 +1706,8 @@ mod tests {
 
     /// A fixed wall clock for the tests, in Unix seconds.
     const NOW: u64 = 1_790_000_000;
+    /// [`NOW`] as the page passes it to the clock calls.
+    const NOW_F: f64 = NOW as f64;
 
     /// Seconds, minutes and hours registers of a 48-byte clock footer
     /// (little-endian 32-bit words: S, M, H, DL, DH, the latched copy,
@@ -1779,15 +1785,15 @@ mod tests {
     fn gb_clock_catches_up_after_a_stop() {
         let rom = clock_gb_rom(0x10);
         let mut gb = WebGb::load(&rom).unwrap();
-        gb.stop_clock(NOW);
-        gb.stop_clock(NOW + 10);
+        gb.stop_clock(NOW_F);
+        gb.stop_clock(NOW_F + 10.0);
         // While stopped the save keeps the stop-time footer, so a page
         // closed now still catches up from the stop.
         let saved = gb.battery(NOW + 100).to_vec();
         assert_eq!(&saved[0x2000 + 40..], &NOW.to_le_bytes(), "first stop kept");
         assert_eq!(footer_time(&saved[0x2000..]), (0, 0, 0));
         // Hidden for an hour, a minute and a second.
-        gb.start_clock(NOW + 3_661);
+        gb.start_clock(NOW_F + 3_661.0);
         let later = gb.battery(NOW + 3_661).to_vec();
         assert_eq!(footer_time(&later[0x2000..]), (1, 1, 1));
         assert_eq!(
@@ -1795,7 +1801,7 @@ mod tests {
             &(NOW + 3_661).to_le_bytes(),
             "fresh stamp"
         );
-        gb.start_clock(NOW + 9_999);
+        gb.start_clock(NOW_F + 9_999.0);
         assert_eq!(
             footer_time(&gb.battery(NOW)[0x2000..]),
             (1, 1, 1),
@@ -1807,22 +1813,61 @@ mod tests {
         gb.run_frame().unwrap();
         let before = phase(&gb);
         assert_ne!(before, 0);
-        gb.stop_clock(NOW + 5_000);
-        gb.start_clock(NOW + 5_000);
+        gb.stop_clock(NOW_F + 5_000.0);
+        gb.start_clock(NOW_F + 5_000.0);
         assert_eq!(phase(&gb), before);
 
         // A state loaded while stopped sets the clock; the old stop
         // does not move it on.
         let state = gb.save_state();
-        gb.stop_clock(NOW);
+        gb.stop_clock(NOW_F);
         gb.load_state(&state).unwrap();
-        gb.start_clock(NOW + 600);
+        gb.start_clock(NOW_F + 600.0);
         assert_eq!(footer_time(&gb.battery(NOW)[0x2000..]), (1, 1, 1));
         // So does a save with a clock footer.
-        gb.stop_clock(NOW);
+        gb.stop_clock(NOW_F);
         gb.load_battery(&saved, NOW).unwrap();
-        gb.start_clock(NOW + 600);
+        gb.start_clock(NOW_F + 600.0);
         assert_eq!(footer_time(&gb.battery(NOW)[0x2000..]), (0, 0, 0));
+    }
+
+    #[test]
+    fn gb_clock_stops_keep_the_sub_second_phase() {
+        let rom = clock_gb_rom(0x10);
+        let mut gb = WebGb::load(&rom).unwrap();
+        let phase = |gb: &WebGb| gb.gb.bus.cartridge.mbc().rtc_phase();
+        gb.run_frame().unwrap();
+        let before = phase(&gb);
+        assert_ne!(before, 0, "a frame into the second");
+        // Five 0.4 s visits to the STATE menu add up to exactly 2 s; a
+        // footer round trip per visit dropped the partial seconds.
+        let mut now = NOW_F + 0.3;
+        for _ in 0..5 {
+            gb.stop_clock(now);
+            now += 0.4;
+            gb.start_clock(now);
+        }
+        assert_eq!(footer_time(&gb.battery(NOW)[0x2000..]), (2, 0, 0));
+        // The core rounds each call down to a whole cycle of its 4 MHz
+        // base clock (0.4 s is 1677721.6 cycles), well under 1 us.
+        let after = phase(&gb);
+        assert!(before - after < 5, "phase intact: {before} -> {after}");
+        // A wall clock that went back adds nothing.
+        gb.stop_clock(now);
+        gb.start_clock(now - 30.0);
+        assert_eq!(footer_time(&gb.battery(NOW)[0x2000..]), (2, 0, 0));
+        assert_eq!(phase(&gb), after);
+    }
+
+    #[test]
+    fn elapsed_micros_rounds_and_clamps() {
+        assert_eq!(elapsed_micros(NOW_F, NOW_F + 0.4), 400_000);
+        assert_eq!(
+            elapsed_micros(NOW_F + 0.25, NOW_F + 3_600.75),
+            3_600_500_000
+        );
+        assert_eq!(elapsed_micros(NOW_F, NOW_F - 1.0), 0);
+        assert_eq!(elapsed_micros(f64::NAN, NOW_F), 0);
     }
 
     #[test]
@@ -1833,8 +1878,8 @@ mod tests {
         saved[0x2000] = 5; // 5 seconds
         saved[0x2000 + 16] = 0x40; // DH: halt
         gb.load_battery(&saved, NOW).unwrap();
-        gb.stop_clock(NOW);
-        gb.start_clock(NOW + 3_600);
+        gb.stop_clock(NOW_F);
+        gb.start_clock(NOW_F + 3_600.0);
         assert_eq!(footer_time(&gb.battery(NOW + 3_600)[0x2000..]), (5, 0, 0));
     }
 
@@ -1843,14 +1888,14 @@ mod tests {
         let mut plain = WebGb::load(&battery_gb_rom(true)).unwrap();
         plain.run_frame().unwrap();
         let before = plain.battery(NOW).to_vec();
-        plain.stop_clock(NOW);
+        plain.stop_clock(NOW_F);
         assert_eq!(plain.battery(NOW + 60), &before[..]);
-        plain.start_clock(NOW + 3_600);
+        plain.start_clock(NOW_F + 3_600.0);
         assert_eq!(plain.battery(NOW + 3_600), &before[..]);
         assert_eq!(plain.battery_len(), 0x2000);
         let mut nes = WebNes::load(&red_screen_rom()).unwrap();
-        nes.stop_clock(NOW);
-        nes.start_clock(NOW + 3_600);
+        nes.stop_clock(NOW_F);
+        nes.start_clock(NOW_F + 3_600.0);
         assert_eq!(nes.battery_len(), 0);
     }
 

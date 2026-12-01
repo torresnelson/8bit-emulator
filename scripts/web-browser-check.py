@@ -30,7 +30,8 @@ page stores a newer stamp, a reload restores it, an imported .sav with
 a 44-byte footer sets the clock, a wrong size is refused and EXPORT
 .SAV gives the RAM and the footer, and the clock keeps time while the
 page stops running frames: an hour hidden (Date.now moved on) and ten
-minutes in the STATE menu show up in the next save. Then
+minutes in the STATE menu show up in the next save, and 25 hides of
+0.4 s add 10 s. Then
 checks save states (STATE_VIEWPORTS): the STATE menu opens over the
 picture with 9 empty slots (screenshot <out-dir>/state-<viewport>.png),
 SAVE stores slot 1 (its row shows the save time), F4 loads it, F3 opens
@@ -951,8 +952,35 @@ def check_gb_clock_stops(page: Page, now: int) -> list[str]:
     if (hours, minutes) not in ((1, 15), (1, 16)):
         problems.append(f'after ten minutes in the menu the clock reads '
                         f'{hours}:{minutes:02}:{seconds:02}, want 1:15:xx')
+    problems += check_gb_clock_sub_second(page)
     page.evaluate(SHIFT_CLOCK_JS, None)
     return problems
+
+
+def clock_offset(clock: tuple[int, int, int, int]) -> int:
+    '''The clock (seconds, minutes, hours, stamp) minus its stamp: steady
+    while the clock keeps wall time, give or take a second.'''
+    seconds, minutes, hours, stamp = clock
+    return seconds + 60 * minutes + 3600 * hours - stamp
+
+
+def check_gb_clock_sub_second(page: Page) -> list[str]:
+    '''Twenty-five 0.4 s hides (Date.now moved on, no frames run for
+    them) add 10 s to the clock: the clock-minus-stamp offset stays
+    within the two seconds of rounding its two readings carry. (The
+    exact sum and the kept phase are unit tested in nes-web.)'''
+    after = int(page.evaluate('Date.now() / 1000'))
+    before = clock_offset(wait_clock_stamp(page, after))
+    for _ in range(25):
+        page.evaluate(HIDE_PAGE_JS)
+        page.evaluate(SHIFT_CLOCK_JS, 0.4)
+        page.evaluate(SHOW_PAGE_JS)
+    after = int(page.evaluate('Date.now() / 1000'))
+    later = clock_offset(wait_clock_stamp(page, after))
+    print(f'  25 hides of 0.4 s: clock - stamp {before} -> {later}')
+    if abs(later - before) > 2:
+        return [f'25 hides of 0.4 s moved the clock - stamp offset from {before} to {later}']
+    return []
 
 
 def canvas_colors(page: Page) -> int:

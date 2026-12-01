@@ -795,8 +795,8 @@ rescaled, since the SPC700 has its own crystal).
 ### SNES test ROMs
 
 `scripts/fetch-snes-testdata.sh` fetches Peter Lemon's (krom) prebuilt
-test ROMs (https://github.com/PeterLemon/SNES, pinned commit, GSU and
-MSU-1 ROMs skipped) into `testdata/snes-peterlemon/`. Then:
+test ROMs (https://github.com/PeterLemon/SNES, pinned commit, MSU-1
+ROMs skipped) into `testdata/snes-peterlemon/`. Then:
 
 ```sh
 cargo test --release -p snes-core --test peterlemon -- --nocapture
@@ -813,6 +813,13 @@ compares each frame's size and FNV-1a hash with a recorded golden
 value (the `screenshot` example prints the same hash; look at its PNG
 before updating an entry). `controller_latency_follows_pad` checks
 that `ControllerLatency` turns white on the frame a button is pressed.
+
+`cargo test --release -p snes-core --test gsu_suite -- --nocapture`
+runs the Super FX ROMs in `CHIP/GSU`: `gsu_tests` reads PASS/FAIL of
+the 31 `GSUTest` ROMs (one per GSU opcode group, plus cache injection)
+from VRAM, and `gsu_demo_hashes` hashes the 27 `PlotPixel`, `PlotLine`
+and `FillPoly` demos (2/4/8 BPP, 128/160/192 lines), whose frames
+match the upstream screenshots.
 All of them skip when the data is missing.
 
 ## SNES DSP-1 (snes-dsp1)

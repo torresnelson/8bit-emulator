@@ -21,6 +21,8 @@
 //! and reset clear the latch, mapping 16K bank 0 at both `$8000` and
 //! `$C000` (the menu).
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::{CHR_BANK_8K, CartMemory, Mapper, PRG_BANK_16K};
 use crate::Error;
 use crate::cartridge::{Header, Mirroring};
@@ -102,5 +104,18 @@ impl Mapper for M227 {
 
     fn reset(&mut self) {
         self.latch = 0;
+    }
+}
+
+/// Only the latch changes at run time; CHR protection and PRG RAM come
+/// from the header.
+impl Snapshot for M227 {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u16(self.latch);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.latch = r.read_u16()? & LATCH_MASK;
+        Ok(())
     }
 }

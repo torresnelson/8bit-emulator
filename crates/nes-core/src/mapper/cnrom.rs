@@ -5,6 +5,8 @@
 //! PRG RAM. The register sees the AND of the written value and the ROM
 //! byte unless the NES 2.0 submapper says the board has no bus conflicts.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::{CHR_BANK_8K, CartMemory, Mapper, bus_conflict, has_bus_conflicts};
 use crate::Error;
 use crate::cartridge::{Header, PRG_UNIT};
@@ -54,5 +56,16 @@ impl Mapper for Cnrom {
 
     fn chr_write(&mut self, mem: &mut CartMemory, addr: u16, value: u8) {
         mem.chr_write(CHR_BANK_8K, usize::from(self.chr_bank), addr, value);
+    }
+}
+
+impl Snapshot for Cnrom {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.chr_bank);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.chr_bank = r.read_u8()?;
+        Ok(())
     }
 }

@@ -63,6 +63,9 @@ pub use ppu::{
     DOTS_PER_SCANLINE, NES_PALETTE, PRE_RENDER_SCANLINE, Ppu, SCANLINES_PER_FRAME, SCREEN_HEIGHT,
     SCREEN_WIDTH, VBLANK_SCANLINE, ctrl, mask, status,
 };
+pub use retro_state;
+pub use retro_state::StateError;
+use retro_state::{Snapshot, StateReader, StateWriter, ensure};
 
 /// Size of the CPU work RAM.
 pub const RAM_SIZE: usize = 2048;
@@ -73,6 +76,9 @@ pub const DOTS_PER_CPU_CYCLE: u32 = 3;
 /// CPU cycles an OAM DMA stalls the CPU when it starts on an even cycle;
 /// one more when it starts on an odd cycle.
 pub const OAM_DMA_CYCLES: u32 = 513;
+/// Layout version of [`Nes::save_state`]; bump it when the layout
+/// changes.
+pub const SAVE_STATE_VERSION: u16 = 1;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -273,6 +279,45 @@ impl Bus for NesBus {
     }
 }
 
+/// Saves RAM, the bus latches, PPU, APU, controllers and the cartridge
+/// (RAM and mapper). Meant to run between [`Nes::step`] calls; the
+/// per-instruction PPU catch-up counters are not saved.
+impl Snapshot for NesBus {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_array(&self.ram);
+        w.write_u8(self.open_bus);
+        w.write_bool(self.dma_page.is_some());
+        w.write_u8(self.dma_page.unwrap_or(0));
+        w.write_u32(self.dmc_stall);
+        self.ppu.save(w);
+        self.apu.save(w);
+        for pad in &self.controllers {
+            pad.save(w);
+        }
+        self.cartridge.save(w);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        r.read_array_into(&mut self.ram)?;
+        self.open_bus = r.read_u8()?;
+        let dma = r.read_bool()?;
+        let page = r.read_u8()?;
+        self.dma_page = dma.then_some(page);
+        self.dmc_stall = r.read_u32()?;
+        ensure(self.dmc_stall <= 4 * DMC_STALL_CYCLES, "DMC stall")?;
+        self.ppu.load(r)?;
+        self.apu.load(r)?;
+        for pad in &mut self.controllers {
+            pad.load(r)?;
+        }
+        self.cartridge.load(r)?;
+        self.accesses = 0;
+        self.ppu_synced = 0;
+        self.in_instruction = false;
+        Ok(())
+    }
+}
+
 /// A NES: the 2A03 CPU wired to [`NesBus`].
 #[derive(Debug, Clone)]
 pub struct Nes {
@@ -382,6 +427,66 @@ impl Nes {
     /// `0` turns sample generation off.
     pub fn set_audio_sample_rate(&mut self, hz: f64) {
         self.bus.apu.set_sample_rate(hz);
+    }
+
+    /// Encodes the whole machine state (see [`retro_state`] for the
+    /// header): CPU registers and interrupt latches, work RAM, PPU, APU,
+    /// controllers, PRG RAM, CHR RAM and the mapper registers. The ROM
+    /// itself is not included; its CRC-32
+    /// ([`Cartridge::rom_fingerprint`]) is, so the state only loads into
+    /// the same game. Call it between [`Nes::step`] or
+    /// [`Nes::run_frame`] calls.
+    pub fn save_state(&self) -> Vec<u8> {
+        let mut w = StateWriter::with_header(
+            retro_state::system::NES,
+            SAVE_STATE_VERSION,
+            self.bus.cartridge.rom_fingerprint(),
+        );
+        let cpu = &self.cpu;
+        w.write_u16(cpu.pc);
+        w.write_u8(cpu.a);
+        w.write_u8(cpu.x);
+        w.write_u8(cpu.y);
+        w.write_u8(cpu.sp);
+        w.write_u8(cpu.p);
+        w.write_u64(cpu.cycles);
+        w.write_bool(cpu.nmi_pending());
+        w.write_bool(cpu.irq_line());
+        self.bus.save(&mut w);
+        w.finish()
+    }
+
+    /// Restores a state made by [`Nes::save_state`] with the same ROM.
+    /// The state is decoded into a copy of the machine first, so on any
+    /// error (wrong system or ROM, newer version, truncated or corrupt
+    /// data) the running machine is left untouched. The audio output rate
+    /// is kept and samples not taken yet are dropped.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), StateError> {
+        let (mut r, _header) = StateReader::open(
+            data,
+            retro_state::system::NES,
+            SAVE_STATE_VERSION,
+            self.bus.cartridge.rom_fingerprint(),
+        )?;
+        let mut next = self.clone();
+        let cpu = &mut next.cpu;
+        cpu.pc = r.read_u16()?;
+        cpu.a = r.read_u8()?;
+        cpu.x = r.read_u8()?;
+        cpu.y = r.read_u8()?;
+        cpu.sp = r.read_u8()?;
+        cpu.p = (r.read_u8()? | mos6502::flags::UNUSED) & !mos6502::flags::BREAK;
+        cpu.cycles = r.read_u64()?;
+        cpu.set_nmi_pending(r.read_bool()?);
+        cpu.set_irq(r.read_bool()?);
+        next.bus.load(&mut r)?;
+        r.finish()?;
+        // `sync_apu` would otherwise clock the APU up to a far-away CPU
+        // cycle count.
+        let lag = next.cpu.cycles.saturating_sub(next.bus.apu.cycles());
+        ensure(lag <= u64::from(OAM_DMA_CYCLES) + 16, "APU behind CPU")?;
+        *self = next;
+        Ok(())
     }
 
     /// Sets the pressed buttons of controller `port` (0 or 1; other values

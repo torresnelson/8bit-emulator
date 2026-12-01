@@ -10,6 +10,7 @@ well-tested core:
 | NES | `mos6502`, `nes-core` | CPU, PPU, APU, mappers 0/1/2/3/4/7/9/227; nestest, Klaus Dormann, SingleStepTests and blargg suites |
 | Game Boy, Game Boy Color | `sm83`, `gb-core`, `gb-apu` | CPU, PPU with exact DMG line timing, APU, MBCs; blargg, Mooneye and acid2 suites |
 | SNES | `wdc65816`, `spc700`, `snes-apu`, `snes-core`, `snes-dsp1` | CPU, PPU (hi-res and interlace), sound module, DMA/HDMA, DSP-1; SingleStepTests and krom suites |
+| Game Boy Advance | `arm7tdmi`, `gba-ppu`, `gba-apu`, `gba-save`, `gba-core` | core only (no frontend yet): CPU, PPU, sound, DMA, timers, save chips, BIOS HLE, save states; SingleStepTests and jsmolka suites |
 
 All three consoles run in the `nes` desktop binary and in the browser page
 (<https://torresnelson.github.io/retrobox/>); the ROM file extension picks
@@ -61,6 +62,15 @@ crates/
   arm7tdmi/                ARM7TDMI CPU (Game Boy Advance): no_std, no dependencies;
                            ARM + Thumb, pipeline, banked modes; tests/single_step.rs
                            runs SingleStepTests ARM7TDMI (fetch-arm7tdmi-testdata.sh)
+  gba-ppu/                 GBA LCD timing and scanline renderer: no_std
+  gba-apu/                 GBA sound (PSG via gb-apu, Direct Sound FIFOs): no_std + alloc
+  gba-save/                GBA save chips (SRAM, Flash, EEPROM): no_std + alloc
+  gba-core/                Game Boy Advance: no_std + alloc, depends on the four above
+    src/system.rs          Gba: CPU + bus, scheduler, frames, audio, battery
+    src/bus.rs             memory map, I/O, interrupts, timers, DMA, waitstates
+    src/bios.rs            stub BIOS image and SWI emulation (HLE)
+    src/state.rs           save states
+    tests/                 jsmolka gba-tests and real-game smoke runners
   gb-apu/                  Game Boy / CGB sound: no_std + alloc, no dependencies
   gb-core/                 Game Boy and Game Boy Color: no_std + alloc, depends on sm83, gb-apu
     src/system.rs          GameBoy: CPU + bus, frame stepping, audio
@@ -893,6 +903,38 @@ delays, and `PLOT`/`RPIX`/`COLOR`/`CMODE` with both pixel caches for
 Not modeled: the GSU waiting for the buses while the SNES owns them,
 the `IL`/`IH` flags and exact cycle counts (approximate, from fullsnes
 and bsnes). Tests: `cargo test -p snes-superfx`.
+
+## Game Boy Advance (gba-core)
+
+`gba_core::Gba` is the whole handheld: the `arm7tdmi` CPU wired to
+`gba_core::Bus` (memory map, waitstates, interrupts, timers, DMA,
+keypad) with the `gba-ppu`, `gba-apu` and `gba-save` chips. Same shape
+as `GameBoy`: `Gba::new(rom)` (or `Gba::with_bios(rom, bios)` for a real
+16 KiB BIOS), `run_frame()`, `framebuffer()` (240x160 `0x00RRGGBB`),
+`set_buttons(mask)` with `gba_core::keypad` bits, `reset()`,
+`frame_rate()` (59.7275), `set_audio_sample_rate(hz)`, `take_audio`,
+`save_data()`/`load_save_data()`/`save_dirty()`/`clear_save_dirty()`
+for the `.sav` file and `save_state()`/`load_state()` (system tag `GBA`).
+
+Without a BIOS image the machine starts in the post-BIOS state and the
+BIOS calls (SWI) are emulated: memory copies, decompressors, math,
+affine setup, `Halt`/`IntrWait`/`VBlankIntrWait` and resets; the
+interrupt dispatcher is a small stub at the real BIOS address, so BIOS
+reads return the hardware latch values. The save chip is detected from
+the ROM's library ID string; EEPROM size comes from the first DMA
+request.
+
+Test ROMs: `scripts/fetch-gba-testdata.sh` fetches Julian Smolka's
+gba-tests (MIT, pinned) into `testdata/gba-tests/`; `cargo test -p
+gba-core --test jsmolka` runs arm, thumb, memory, bios, nes and the four
+save tests (result register `r12`/`r7`) and renders the three PPU
+pictures to `target/gba-shots/`. `tests/games.rs` boots games from the
+gitignored `roms/gba/` when present (smoke checks only, frames go to
+`target/gba-shots/`).
+
+Not modeled yet: the prefetch buffer beyond a one-cycle approximation,
+DMA video capture, mid-line PPU register changes, serial/link, the
+real-time clock and the BIOS sound driver calls.
 
 ## Save states
 

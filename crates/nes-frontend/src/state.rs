@@ -13,6 +13,7 @@
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::system::System;
 
@@ -28,6 +29,20 @@ pub const FIRST_SLOT: u8 = 1;
 /// The slot after `slot`, wrapping from [`SLOT_COUNT`] back to 1.
 pub fn next_slot(slot: u8) -> u8 {
     if slot >= SLOT_COUNT { 1 } else { slot + 1 }
+}
+
+/// The slot before `slot`, wrapping from 1 back to [`SLOT_COUNT`].
+pub fn prev_slot(slot: u8) -> u8 {
+    if slot <= 1 { SLOT_COUNT } else { slot - 1 }
+}
+
+/// When each slot's file was last written (`None`: no file), in slot
+/// order, for the slot selector.
+pub fn slot_times(rom: &Path) -> [Option<SystemTime>; SLOT_COUNT as usize] {
+    std::array::from_fn(|i| {
+        let path = state_path(rom, i as u8 + 1);
+        std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    })
 }
 
 /// The file of save `slot` for the ROM at `rom`: the ROM's extension
@@ -145,6 +160,23 @@ mod tests {
         }
         assert_eq!(seen, (1..=9).collect::<Vec<u8>>());
         assert_eq!(next_slot(9), 1);
+        for slot in 1..=SLOT_COUNT {
+            assert_eq!(prev_slot(next_slot(slot)), slot);
+        }
+        assert_eq!(prev_slot(1), 9);
+    }
+
+    #[test]
+    fn slot_times_follow_the_files() {
+        let dir = temp_dir("times");
+        let rom = dir.join("game.nes");
+        assert_eq!(slot_times(&rom), [None; SLOT_COUNT as usize]);
+        write_atomic(&state_path(&rom, 1), b"one").unwrap();
+        write_atomic(&state_path(&rom, 4), b"four").unwrap();
+        let times = slot_times(&rom);
+        assert!(times[0].is_some() && times[3].is_some());
+        assert_eq!(times.iter().filter(|t| t.is_some()).count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

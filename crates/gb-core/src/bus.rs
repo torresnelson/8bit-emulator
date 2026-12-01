@@ -95,6 +95,9 @@ const AGB_BOOT_EXTRA_MCYCLES: u16 = 1;
 /// and `$D0` with the always-set bit 6 (Mooneye `boot_hwio-C`).
 const POST_BOOT_COMPAT_BCPS: u8 = 0x88;
 const POST_BOOT_COMPAT_OCPS: u8 = 0x90;
+/// SC bits a CGB-mode boot leaves set: internal and fast clock, which
+/// read back as `$7F` with the unused bits.
+const POST_BOOT_CGB_SC: u8 = 0x03;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
@@ -241,13 +244,20 @@ impl GbBus {
             // selected (`$CF`); the SGB's leaves them off (`$FF`).
             joypad.write(0x00);
         }
+        // The fast serial clock (SC bit 1) exists in CGB mode only. A
+        // CGB-mode boot leaves SC reading `$7F` (Pan Docs, "Power Up
+        // Sequence"): internal clock and fast clock selected, no
+        // transfer. A DMG cartridge on a CGB sees `$7E`, as on a DMG.
+        let mut serial = Serial::new(cgb_mode);
+        if cgb_mode {
+            serial.write(0xFF02, POST_BOOT_CGB_SC);
+        }
         GbBus {
             cartridge,
             ppu,
             timer: Timer::new(counter),
             joypad,
-            // The fast serial clock (SC bit 1) exists in CGB mode only.
-            serial: Serial::new(cgb_mode),
+            serial,
             apu: apu::post_boot(model),
             wram: vec![0; WRAM_SIZE],
             hram: [0; HRAM_SIZE],

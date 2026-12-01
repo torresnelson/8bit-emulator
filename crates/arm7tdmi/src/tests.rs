@@ -535,6 +535,64 @@ fn msr_in_user_mode_only_writes_flags() {
     assert_eq!(cpu.cpsr(), 0xA000_0010);
 }
 
+/// A [`Ram`] that records the addresses its stores were given.
+struct StoreLog {
+    ram: Ram,
+    stores: [Option<u32>; 2],
+}
+
+impl Bus for StoreLog {
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.ram.read8(addr)
+    }
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.ram.read16(addr)
+    }
+    fn read32(&mut self, addr: u32) -> u32 {
+        self.ram.read32(addr)
+    }
+    fn write8(&mut self, addr: u32, v: u8) {
+        self.ram.write8(addr, v)
+    }
+    fn write16(&mut self, addr: u32, v: u16) {
+        self.ram.write16(addr, v)
+    }
+    fn write32(&mut self, addr: u32, v: u32) {
+        self.ram.write32(addr, v)
+    }
+    fn store16(&mut self, addr: u32, v: u16) {
+        self.stores[0] = Some(addr);
+        self.ram.write16(addr & !1, v);
+    }
+    fn store32(&mut self, addr: u32, v: u32) {
+        self.stores[1] = Some(addr);
+        self.ram.write32(addr & !3, v);
+    }
+}
+
+#[test]
+fn stores_pass_the_unaligned_address() {
+    let (mut cpu, ram) = arm(&[
+        0xE1C1_00B1, // strh r0, [r1, #1]
+        0xE581_0002, // str r0, [r1, #2]
+    ]);
+    let mut bus = StoreLog {
+        ram,
+        stores: [None; 2],
+    };
+    cpu.set_reg(0, 0xAABB_CCDD);
+    cpu.set_reg(1, 0x2000);
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(bus.stores, [Some(0x2001), Some(0x2002)]);
+    // The default methods (used by `Ram`) store aligned.
+    let (mut cpu, mut ram) = arm(&[0xE1C1_00B1]);
+    cpu.set_reg(0, 0xAABB);
+    cpu.set_reg(1, 0x2000);
+    cpu.step(&mut ram);
+    assert_eq!(ram.word(0x2000), 0xAABB);
+}
+
 // ---- exceptions and interrupts ----------------------------------------------
 
 #[test]

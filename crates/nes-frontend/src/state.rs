@@ -1,6 +1,9 @@
-//! Save states on disk: one slot per ROM, `<rom>.state` next to the ROM
-//! file (`roms/smb3.nes` -> `roms/smb3.state`), written atomically so a
-//! crash or a full disk never leaves a half-written slot behind.
+//! Save states on disk: [`SLOT_COUNT`] slots per ROM next to the ROM
+//! file. Slot 1 is `<rom>.state` (`roms/smb3.nes` -> `roms/smb3.state`,
+//! the file of the former single slot, so old saves still load) and
+//! slot N >= 2 is `<rom>.N.state` (`roms/smb3.3.state`). Files are
+//! written atomically so a crash or a full disk never leaves a
+//! half-written slot behind.
 //!
 //! The blob itself comes from the machine ([`System::save_state`]) and
 //! carries the ROM fingerprint, so a state of another game is rejected by
@@ -16,10 +19,38 @@ use crate::system::System;
 /// Extension of the state file that replaces the ROM's.
 pub const STATE_EXTENSION: &str = "state";
 
-/// The state slot of the ROM at `rom`: the same path with the extension
-/// replaced by [`STATE_EXTENSION`].
-pub fn state_path(rom: &Path) -> PathBuf {
-    rom.with_extension(STATE_EXTENSION)
+/// Number of save slots per game, numbered `1..=SLOT_COUNT`.
+pub const SLOT_COUNT: u8 = 9;
+
+/// The slot selected when the frontend starts.
+pub const FIRST_SLOT: u8 = 1;
+
+/// The slot after `slot`, wrapping from [`SLOT_COUNT`] back to 1.
+pub fn next_slot(slot: u8) -> u8 {
+    if slot >= SLOT_COUNT { 1 } else { slot + 1 }
+}
+
+/// The file of save `slot` for the ROM at `rom`: the ROM's extension
+/// replaced by [`STATE_EXTENSION`] for slot 1 (the path of the former
+/// single slot), by `N.state` for slot N.
+pub fn state_path(rom: &Path, slot: u8) -> PathBuf {
+    if slot <= 1 {
+        rom.with_extension(STATE_EXTENSION)
+    } else {
+        rom.with_extension(format!("{slot}.{STATE_EXTENSION}"))
+    }
+}
+
+/// Window title status after selecting `slot`; `exists` tells whether
+/// its file is on disk.
+pub fn selected_status(slot: u8, exists: bool) -> String {
+    let empty = if exists { "" } else { " (empty)" };
+    format!("slot {slot} selected{empty}")
+}
+
+/// Window title status after `done` (`saved` or `loaded`) on `slot`.
+pub fn done_status(slot: u8, done: &str) -> String {
+    format!("slot {slot} {done}")
 }
 
 /// Writes `data` to `path` through a temporary file in the same
@@ -81,20 +112,47 @@ mod tests {
     }
 
     #[test]
-    fn state_path_replaces_the_extension() {
-        assert_eq!(
-            state_path(Path::new("roms/smb3.nes")),
-            Path::new("roms/smb3.state")
-        );
-        assert_eq!(
-            state_path(Path::new("Tetris.GB")),
-            Path::new("Tetris.state")
-        );
-        assert_eq!(state_path(Path::new("dump")), Path::new("dump.state"));
-        assert_eq!(
-            state_path(Path::new("a.b/game.v1.sfc")),
-            Path::new("a.b/game.v1.state")
-        );
+    fn slot_one_keeps_the_single_slot_path() {
+        let path = |rom| state_path(Path::new(rom), 1);
+        assert_eq!(path("roms/smb3.nes"), Path::new("roms/smb3.state"));
+        assert_eq!(path("Tetris.GB"), Path::new("Tetris.state"));
+        assert_eq!(path("dump"), Path::new("dump.state"));
+        assert_eq!(path("a.b/game.v1.sfc"), Path::new("a.b/game.v1.state"));
+    }
+
+    #[test]
+    fn later_slots_add_the_number() {
+        let path = |rom, slot| state_path(Path::new(rom), slot);
+        assert_eq!(path("roms/smb3.nes", 3), Path::new("roms/smb3.3.state"));
+        assert_eq!(path("Tetris.GB", 2), Path::new("Tetris.2.state"));
+        assert_eq!(path("dump", 9), Path::new("dump.9.state"));
+        assert_eq!(path("a.b/game.v1.sfc", 5), Path::new("a.b/game.v1.5.state"));
+        // Every slot has its own file.
+        let all: std::collections::HashSet<_> = (1..=SLOT_COUNT)
+            .map(|slot| path("roms/smb3.nes", slot))
+            .collect();
+        assert_eq!(all.len(), usize::from(SLOT_COUNT));
+    }
+
+    #[test]
+    fn next_slot_cycles_through_all_slots() {
+        assert_eq!(FIRST_SLOT, 1);
+        let mut slot = FIRST_SLOT;
+        let mut seen = vec![slot];
+        for _ in 1..SLOT_COUNT {
+            slot = next_slot(slot);
+            seen.push(slot);
+        }
+        assert_eq!(seen, (1..=9).collect::<Vec<u8>>());
+        assert_eq!(next_slot(9), 1);
+    }
+
+    #[test]
+    fn status_lines_name_the_slot() {
+        assert_eq!(selected_status(3, true), "slot 3 selected");
+        assert_eq!(selected_status(3, false), "slot 3 selected (empty)");
+        assert_eq!(done_status(3, "saved"), "slot 3 saved");
+        assert_eq!(done_status(1, "loaded"), "slot 1 loaded");
     }
 
     #[test]

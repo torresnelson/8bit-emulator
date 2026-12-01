@@ -108,6 +108,17 @@ impl Audio {
     }
 }
 
+impl Audio {
+    /// Drops the queued samples (after loading a save state, so the old
+    /// moment does not play on); the underrun fade covers the gap.
+    pub fn clear(&self) {
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
 fn latency_samples(latency: Duration, rate: f64) -> usize {
     (latency.as_secs_f64() * rate) as usize
 }

@@ -301,7 +301,13 @@ lines), hi-res (512 wide) and interlaced (448 or 478 lines) frames keep
 the base aspect and a mode switch mid-game does not resize the window;
 the browser page does the same. The
 console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
-time. `F5` resets the game. Sound plays on the default output
+time. `F5` resets the game. `F2` saves the whole machine state to
+`<rom name>.state` next to the ROM (`roms/smb3.nes` -> `roms/smb3.state`,
+one slot per game, written to a temporary file and renamed so a crash
+never leaves half a file) and `F4` loads it back; the result shows in the
+window title for 3 seconds and on the terminal. A state saved by another
+game (or a damaged file) is refused with `load failed: ...` and the game
+keeps running. Sound plays on the default output
 device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
 an audio device or backend (headless machines, CI under Xvfb) the frontend
 prints one warning and runs silently.
@@ -380,8 +386,8 @@ the same text is printed at startup. Keys come from an optional file,
 `--input-config <path>` (which must exist). One
 `pN.button = Key[, Key...]` per line, `#` starts a comment, names are case-insensitive. A line replaces all keys of that
 button; unlisted buttons keep their defaults. Buttons: `a b select start up
-down left right x y l r`. A key may not be bound twice, and `Escape` (quit)
-and `F5` (reset) are reserved.
+down left right x y l r`. A key may not be bound twice, and `Escape` (quit),
+`F2` (save state), `F4` (load state) and `F5` (reset) are reserved.
 Errors name the line, and an unknown key lists all valid names.
 
 ```

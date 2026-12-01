@@ -38,6 +38,22 @@ pub const BUTTON_NAMES: [&str; BUTTON_COUNT] = [
 /// Hotkey that resets the machine; it cannot be bound to a button.
 pub const RESET_KEY: Key = Key::F5;
 
+/// Hotkey that saves the machine state next to the ROM; reserved like
+/// [`RESET_KEY`].
+pub const SAVE_STATE_KEY: Key = Key::F2;
+
+/// Hotkey that loads the state saved by [`SAVE_STATE_KEY`]; reserved.
+pub const LOAD_STATE_KEY: Key = Key::F4;
+
+/// Keys that cannot be bound to a button, with what they do.
+const RESERVED_KEYS: &[(&str, &str)] = &[
+    ("Escape", "quitting"),
+    ("Esc", "quitting"),
+    ("F2", "saving the state"),
+    ("F4", "loading the state"),
+    ("F5", "reset"),
+];
+
 /// Host keys that can be bound. Names are matched case-insensitively.
 const KEY_NAMES: &[(&str, Key)] = &[
     ("0", Key::Key0),
@@ -77,9 +93,7 @@ const KEY_NAMES: &[(&str, Key)] = &[
     ("Y", Key::Y),
     ("Z", Key::Z),
     ("F1", Key::F1),
-    ("F2", Key::F2),
     ("F3", Key::F3),
-    ("F4", Key::F4),
     ("F6", Key::F6),
     ("F7", Key::F7),
     ("F8", Key::F8),
@@ -143,14 +157,13 @@ pub fn parse_key(name: &str) -> Result<Key, String> {
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|&(_, key)| key)
         .ok_or_else(|| {
-            let reason = if name.eq_ignore_ascii_case("escape") || name.eq_ignore_ascii_case("esc")
-            {
-                "Escape is reserved for quitting".to_string()
-            } else if name.eq_ignore_ascii_case("f5") {
-                "F5 is reserved for reset".to_string()
-            } else {
-                format!("unknown key name `{name}`")
-            };
+            let reason = RESERVED_KEYS
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map_or_else(
+                    || format!("unknown key name `{name}`"),
+                    |(key, used)| format!("{key} is reserved for {used}"),
+                );
             let valid: Vec<&str> = KEY_NAMES.iter().map(|(n, _)| *n).collect();
             format!("{reason}; valid names: {}", valid.join(", "))
         })
@@ -306,7 +319,7 @@ impl Controls {
              with X and Y (SNES): East = B, West = Y, North = X;\n  \
              L and R: shoulder buttons or triggers\n\
              x, y, l and r only act on machines that have them\n\
-             reset: F5, quit: Esc",
+             save state: F2, load state: F4, reset: F5, quit: Esc",
         );
         out
     }
@@ -597,12 +610,23 @@ mod tests {
     }
 
     #[test]
-    fn reset_key_is_reserved() {
+    fn hotkeys_are_reserved() {
         let err = Controls::from_config("p1.l = F5").unwrap_err();
         assert!(err.contains("reserved for reset"), "{err}");
+        let err = Controls::from_config("p1.a = f2").unwrap_err();
+        assert!(err.contains("F2 is reserved for saving the state"), "{err}");
+        let err = Controls::from_config("p2.b = F4").unwrap_err();
+        assert!(
+            err.contains("F4 is reserved for loading the state"),
+            "{err}"
+        );
         let defaults = Controls::default();
-        assert_eq!(defaults.keyboard_mask(0, |k| k == RESET_KEY), 0);
-        assert_eq!(defaults.keyboard_mask(1, |k| k == RESET_KEY), 0);
+        for key in [RESET_KEY, SAVE_STATE_KEY, LOAD_STATE_KEY] {
+            assert_eq!(defaults.keyboard_mask(0, |k| k == key), 0);
+            assert_eq!(defaults.keyboard_mask(1, |k| k == key), 0);
+        }
+        let text = defaults.describe();
+        assert!(text.contains("save state: F2, load state: F4"), "{text}");
     }
 
     #[test]

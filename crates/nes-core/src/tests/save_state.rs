@@ -209,7 +209,8 @@ fn corrupt_states_never_panic() {
 }
 
 /// Feeds `cart` a pseudo-random stream of register, PRG RAM and CHR
-/// writes and A12 edges.
+/// writes and A12 edges (pattern fetches that also toggle the MMC2
+/// latches).
 fn exercise(cart: &mut Cartridge, seed: u32, count: usize) {
     let mut x = seed;
     let mut cycle = 0u64;
@@ -221,8 +222,9 @@ fn exercise(cart: &mut Cartridge, seed: u32, count: usize) {
         cart.begin_instruction(cycle);
         cart.cpu_write(0x6000 + (x as u16 % 0xA000), (x >> 16) as u8);
         cart.chr_write((x >> 8) as u16 & 0x1FFF, x as u8);
-        cart.notify_ppu_a12(0x0000, cycle * 3);
-        cart.notify_ppu_a12(0x1000, cycle * 3 + 20);
+        // $0FD8/$0FE8 and $1FD8/$1FE8 also flip the MMC2 latches.
+        cart.notify_ppu_a12(0x0FD8 | (x as u16 & 0x30), cycle * 3);
+        cart.notify_ppu_a12(0x1FD8 | ((x >> 4) as u16 & 0x30), cycle * 3 + 20);
     }
 }
 
@@ -253,6 +255,7 @@ fn every_mapper_round_trips_its_state() {
         (4, 16, 16, 0),
         (4, 16, 0, 0x08), // CHR RAM, four-screen
         (7, 8, 0, 0),
+        (9, 8, 16, 0),
         (227, 32, 0, 0),
         (227, 32, 0, 0x02),
     ];

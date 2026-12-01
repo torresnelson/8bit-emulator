@@ -7,7 +7,7 @@ well-tested core:
 | Machine | Cores | Status |
 |---------|-------|--------|
 | CHIP-8 | `chip8-core` | complete, own `chip8` frontend |
-| NES | `mos6502`, `nes-core` | CPU, PPU, APU, mappers 0/1/2/3/4/7/227; nestest, Klaus Dormann, SingleStepTests and blargg suites |
+| NES | `mos6502`, `nes-core` | CPU, PPU, APU, mappers 0/1/2/3/4/7/9/227; nestest, Klaus Dormann, SingleStepTests and blargg suites |
 | Game Boy, Game Boy Color | `sm83`, `gb-core`, `gb-apu` | CPU, PPU with exact DMG line timing, APU, MBCs; blargg, Mooneye and acid2 suites |
 | SNES | `wdc65816`, `spc700`, `snes-apu`, `snes-core`, `snes-dsp1` | CPU, PPU (hi-res and interlace), sound module, DMA/HDMA, DSP-1; SingleStepTests and krom suites |
 
@@ -402,13 +402,14 @@ Supported cartridges (`nes_core::mapper::SUPPORTED_MAPPERS`):
 | 3 | CNROM | 16K or 32K fixed | 8K banks switched by `$8000-$FFFF` writes | AND bus conflicts |
 | 4 | MMC3 (TxROM) | four 8K windows: two switchable, second-last bank at `$8000` or `$C000`, last fixed; 8K PRG RAM (enable / write-protect) | 2x 2K + 4x 1K banks, halves swappable, ROM or RAM | scanline IRQ from filtered PPU A12 rises; Sharp IRQ behavior, NEC MMC3A for NES 2.0 submapper 4 |
 | 7 | AxROM | 32K switchable at `$8000` | 8K RAM | single-screen select; bus conflicts only for NES 2.0 submapper 2 |
+| 9 | MMC2 (PxROM) | 8K switchable at `$8000`, last three 8K banks fixed; 8K PRG RAM (PlayChoice-10 boards only, always mapped here) | two 4K windows, each picking one of two banks by a latch the PPU flips on reading tiles `$FD`/`$FE` | mirroring register; Mike Tyson's Punch-Out!! / Punch-Out!! |
 | 227 | multicart address latch (e.g. 1200-in-1) | 16K/32K NROM or UNROM-like (`$C000` fixed to inner bank 0 or 7) in 128K outer blocks, up to 1M; 8K PRG RAM only with battery | 8K RAM, write-protected in NROM modes on multicarts | mirroring from the latch; the reset button returns to the menu; solder-pad menu select (submapper 1) not emulated |
 
 Mirroring is horizontal, vertical or four-screen as set in the header.
 Bus conflicts (the written value ANDed with the ROM byte at the address)
 apply unless a NES 2.0 header sets submapper 1 (no conflicts). Any other
 mapper is rejected with a message such as `mapper 5 is not supported
-(supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 227 multicart
+(supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 9 MMC2, 227 multicart
 227)`. Boards live in
 `crates/nes-core/src/mapper/`, one file each, behind the `Mapper` trait
 (CPU `$4020-$FFFF`, CHR, mirroring, IRQ line, PPU A12 notifications,

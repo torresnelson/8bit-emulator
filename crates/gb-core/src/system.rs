@@ -226,6 +226,27 @@ impl GameBoy {
         self.bus.cartridge.load_battery_ram(data)
     }
 
+    /// True if the cartridge has an MBC3 clock (cart types `$0F`/`$10`).
+    pub fn has_rtc(&self) -> bool {
+        self.bus.cartridge.has_rtc()
+    }
+
+    /// The 48-byte RTC footer to append to a `.sav` (VBA-M / BGB /
+    /// mGBA / SameBoy layout), or `None` without a clock. `now_unix` is
+    /// the host time in seconds since the epoch.
+    pub fn rtc_footer(&self, now_unix: u64) -> Option<[u8; 48]> {
+        self.bus.cartridge.rtc_footer(now_unix)
+    }
+
+    /// Restores the clock from a 48-byte or 44-byte (32-bit timestamp)
+    /// footer and advances it by `now_unix` minus the saved time,
+    /// unless halted. A saved time in the future advances nothing; a
+    /// gap of 512 days or more wraps the day counter and sets its
+    /// carry flag, as on hardware.
+    pub fn load_rtc_footer(&mut self, footer: &[u8], now_unix: u64) -> Result<(), Error> {
+        self.bus.cartridge.load_rtc_footer(footer, now_unix)
+    }
+
     /// Frames per second: 4194304 Hz / 70224 dots, about 59.7275.
     pub fn frame_rate(&self) -> f64 {
         FRAME_RATE

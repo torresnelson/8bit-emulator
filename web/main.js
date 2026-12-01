@@ -428,9 +428,28 @@ function slotKey(key, n) {
 
 function toast(text) {
   toastBox.textContent = text;
+  placeToast();
   toastBox.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastBox.classList.remove('show'), TOAST_MS);
+}
+
+// Puts the toast where it covers no control: over the bottom of the
+// picture while playing, and exactly over the STATE menu's info line
+// (text, not a control) while the menu is open, its font shrunk to fit
+// that one line. Runs on every toast and when the menu opens or closes,
+// so a toast from F2 moves when F3 opens the menu over it.
+function placeToast() {
+  const inMenu = !stateMenu.hidden;
+  toastBox.classList.toggle('in-menu', inMenu);
+  toastBox.style.top = inMenu ? `${stateInfo.offsetTop}px` : '';
+  toastBox.style.height = inMenu ? `${stateInfo.offsetHeight}px` : '';
+  toastBox.style.lineHeight = inMenu ? `${stateInfo.offsetHeight}px` : '';
+  toastBox.style.fontSize = '';
+  if (inMenu && toastBox.scrollWidth > toastBox.clientWidth) {
+    const size = parseFloat(getComputedStyle(toastBox).fontSize);
+    toastBox.style.fontSize = `${Math.floor(size * toastBox.clientWidth / toastBox.scrollWidth)}px`;
+  }
 }
 
 function errorText(e) {
@@ -709,7 +728,24 @@ async function importBattery(file) {
   toast('SAVE FILE LOADED');
 }
 
-// Save time on a slot row, local time: `2026-12-01 14:05`.
+// The zone of an offset in minutes east of UTC: `UTC`, `UTC-3`,
+// `UTC+5:30`, as the desktop `nes` writes it (slot_menu.rs zone_label).
+function zoneLabel(minutes) {
+  const sign = minutes < 0 ? '-' : '+';
+  const h = Math.floor(Math.abs(minutes) / 60);
+  const m = Math.abs(minutes) % 60;
+  if (h === 0 && m === 0) return 'UTC';
+  return `UTC${sign}${h}${m ? `:${String(m).padStart(2, '0')}` : ''}`;
+}
+
+// The menu's info line: the selected slot and the zone of the slot
+// times (rows have no room for it on a phone).
+function slotInfo() {
+  return `SLOT ${slot} - TIMES ${zoneLabel(-new Date().getTimezoneOffset())}`;
+}
+
+// Save time on a slot row, local time: `2026-12-01 14:05` (the zone is
+// on the info line, slotInfo).
 function slotTime(ms) {
   const d = new Date(ms);
   const two = (n) => String(n).padStart(2, '0');
@@ -738,7 +774,7 @@ function paintSlots() {
     button.classList.toggle('empty', saved === null);
     button.lastChild.textContent = saved === null ? 'EMPTY' : slotTime(saved);
   });
-  if (running && stateInfo.textContent !== NO_STORAGE) stateInfo.textContent = `SLOT ${slot}`;
+  if (running && stateInfo.textContent !== NO_STORAGE) stateInfo.textContent = slotInfo();
 }
 
 // Reads the game's slots in one transaction and repaints the menu.
@@ -777,13 +813,15 @@ function openStateMenu() {
   for (const el of stateMenu.querySelectorAll('.state-action, .state-slot')) {
     el.classList.toggle('disabled', !running);
   }
-  stateInfo.textContent = running ? `SLOT ${slot}` : 'LOAD A ROM FIRST';
+  stateInfo.textContent = running ? slotInfo() : 'LOAD A ROM FIRST';
   refreshSlots();
+  placeToast();
 }
 
 function closeStateMenu() {
   if (stateMenu.hidden) return;
   stateMenu.hidden = true;
+  placeToast();
   disarmDelete();
   paused = false;
   syncClock();

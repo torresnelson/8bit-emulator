@@ -333,7 +333,8 @@ the browser page does the same. The
 console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
 time. `F5` resets the game. Each game has 9 save slots; slot 1 is
 selected at start. `F3` pauses the game and opens the save slot menu
-over the dimmed picture: each slot shows when it was saved (UTC) or
+over the dimmed picture: each slot shows when it was saved, in local
+time with the zone on the line above (`TIMES UTC-3`), or
 `EMPTY`; Up/Down (wrapping) or 1-9 pick a slot, Enter or `F3` selects
 it, Esc closes the menu without changing the slot (it only quits the
 game when the menu is closed), and `F2`/`F4` save to or load the
@@ -384,8 +385,9 @@ gamepads, and plays sound through an `AudioWorklet`. ROMs never leave the
 browser. `?rom=<url>` loads a ROM from a URL (same origin or CORS).
 
 `STATE` (top right) or `F3` pauses the game and opens the save state
-menu, whose list of 9 slots per game (each with its save time, like
-`2026-12-01 14:05`, or `EMPTY`) is the slot selector: tap a slot, or
+menu, whose list of 9 slots per game (each with its save time in local
+time, like `2026-12-01 14:05`, or `EMPTY`; the info line above names
+the zone, `SLOT 1 - TIMES UTC-3`) is the slot selector: tap a slot, or
 use ArrowUp/ArrowDown or 1-9, and Enter goes back to the game (slot 1
 on every game load). `SAVE` keeps a snapshot in the
 selected slot in the browser's IndexedDB (keyed by the SHA-256 of the
@@ -1048,3 +1050,9 @@ gamepads: it is the standard pure-Rust gamepad crate (evdev + udev on Linux,
 with SDL controller mappings so Xbox and PlayStation pads report the same
 buttons), and `minifb` has no gamepad support. On Linux it needs `libudev`
 at build time (`libudev-dev`; `udev` in `flake.nix`).
+
+On Unix `nes-frontend` also uses [`libc`](https://crates.io/crates/libc)
+(already built for `cpal`, `gilrs` and `minifb`) for `localtime_r`, the
+local UTC offset of the slot menu's times: `std` has no time zone data,
+and the `time` crate's local offset is unsound on multi-threaded Linux.
+Elsewhere the menu shows UTC, labelled so.

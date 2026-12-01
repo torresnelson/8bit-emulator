@@ -538,7 +538,9 @@ body {
 }
 
 /* One-line status (state saved, load failed) at the bottom of the
-   picture for TOAST_MS (main.js). */
+   picture for TOAST_MS (main.js); over the info line while the STATE
+   menu is open (.in-menu, placed by main.js placeToast), so it never
+   covers a slot, an action or the setting row. */
 .toast {
   position: absolute;
   z-index: 3;
@@ -560,6 +562,24 @@ body {
 }
 
 .toast.show { opacity: 1; }
+
+/* top, height and line-height come from the info line; the font
+   matches the menu's and shrinks (main.js) when the message is wider
+   than the picture. */
+.toast.in-menu {
+  left: 0;
+  right: 0;
+  bottom: auto;
+  max-width: none;
+  transform: none;
+  padding: 0 calc(var(--canvas-h) * 0.035);
+  border-radius: 0;
+  background: rgb(20 22 30);
+  color: #f0d860;
+  font-size: clamp(10px, calc(var(--canvas-h) * 0.05), 20px);
+  white-space: nowrap;
+  overflow: hidden;
+}
 
 .bezel-bottom {
   height: var(--strip-bot);

@@ -689,6 +689,7 @@ dependencies = [
  "gb-core",
  "gba-core",
  "gilrs",
+ "libc",
  "minifb",
  "nes-core",
  "snes-core",

@@ -30,8 +30,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          # The dev shell's Rust (flake.lock); scripts/check-repo.sh and
+          # the Nix workflow keep them equal.
+          toolchain: 1.99.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install ALSA and udev headers
@@ -50,7 +53,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # The dev shell's Rust (flake.lock); scripts/check-repo.sh and
+          # the Nix workflow keep them equal.
+          toolchain: 1.99.1
       - uses: Swatinem/rust-cache@v2
       - name: Install ALSA and udev headers
         # `cpal` (nes-frontend audio) links libasound and `gilrs` (its
@@ -117,7 +124,11 @@ jobs:
       SST65816_DIR: ${{ github.workspace }}/testdata/65816-first1000/v1
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          # The dev shell's Rust (flake.lock); scripts/check-repo.sh and
+          # the Nix workflow keep them equal.
+          toolchain: 1.99.1
       - uses: Swatinem/rust-cache@v2
       - name: Restore test data
         id: testdata

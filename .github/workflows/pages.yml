@@ -6,16 +6,26 @@ on:
   push:
     branches: [master]
     paths:
+      # nes-web and every crate it builds from (scripts/check-repo.sh
+      # checks this list against the path dependencies).
+      - "crates/arm7tdmi/**"
+      - "crates/gb-apu/**"
+      - "crates/gb-core/**"
+      - "crates/gba-apu/**"
+      - "crates/gba-core/**"
+      - "crates/gba-ppu/**"
+      - "crates/gba-save/**"
       - "crates/mos6502/**"
       - "crates/nes-core/**"
-      - "crates/sm83/**"
-      - "crates/gb-core/**"
-      - "crates/gb-apu/**"
-      - "crates/wdc65816/**"
-      - "crates/spc700/**"
-      - "crates/snes-core/**"
-      - "crates/snes-apu/**"
       - "crates/nes-web/**"
+      - "crates/retro-state/**"
+      - "crates/sm83/**"
+      - "crates/snes-apu/**"
+      - "crates/snes-core/**"
+      - "crates/snes-dsp1/**"
+      - "crates/snes-superfx/**"
+      - "crates/spc700/**"
+      - "crates/wdc65816/**"
       - "web/**"
       - "scripts/build-web.sh"
       - "Cargo.lock"
@@ -44,8 +54,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          # The dev shell's Rust (flake.lock); scripts/check-repo.sh and
+          # the Nix workflow keep them equal.
+          toolchain: 1.99.1
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Build

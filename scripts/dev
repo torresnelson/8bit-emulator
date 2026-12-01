@@ -2,7 +2,9 @@
 # Fast dev-shell runner: `scripts/dev <command...>`.
 #
 # - Caches `nix print-dev-env` per flake revision, so commands start
-#   instantly instead of re-evaluating the flake on every call.
+#   instantly instead of re-evaluating the flake on every call, and
+#   keeps a GC root (`$cache/devenv-<key>.profile`) so garbage
+#   collection cannot delete the toolchain the cache points at.
 # - Links `testdata/` to a cache shared by every worktree, so ROMs and test
 #   suites are downloaded once.
 # - Seeds a new worktree's `target/` from a shared build of origin/master
@@ -63,13 +65,17 @@ seed_info=.retrobox-seed
 build=$cache/seed-build
 
 # Prints the cached `nix print-dev-env` file for the checkout at $1,
-# creating it on first use.
+# creating it on first use. The file names store paths (the toolchain)
+# that `nix-collect-garbage` would delete, so `--profile` keeps a GC
+# root next to it; a file without its root (from an older version of
+# this script, or with its paths already collected) is rebuilt.
 dev_env() {
-  local key file
+  local key file profile
   key=$(cat "$1/flake.nix" "$1/flake.lock" | sha256sum | cut -c1-16)
   file=$cache/devenv-$key.sh
-  if [ ! -s "$file" ]; then
-    nix print-dev-env "path:$1" > "$file.tmp.$$"
+  profile=$cache/devenv-$key.profile
+  if [ ! -s "$file" ] || [ ! -e "$profile" ]; then
+    nix print-dev-env --profile "$profile" "path:$1" > "$file.tmp.$$"
     mv "$file.tmp.$$" "$file"
   fi
   printf '%s\n' "$file"

@@ -68,6 +68,12 @@ Frontends
 - `nes` and the browser page run Game Boy / Game Boy Color (#45) and
   SNES (#46) ROMs, picked by file extension (#43).
 
+Save states
+
+- `retro-state` crate: little-endian `StateWriter`/`StateReader`,
+  `"RBXS"` header with system tag, version and CRC-32 ROM fingerprint,
+  and the `Snapshot` trait the cores implement.
+
 Tooling
 
 - GitHub Actions CI, `scripts/check-repo.sh`, Nix dev shell check;

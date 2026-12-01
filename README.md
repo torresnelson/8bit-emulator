@@ -89,6 +89,9 @@ crates/
     src/lib.rs             Dsp1: DR/SR protocol, command table, address decode
     src/ops.rs             the DSP-1 commands (projection, mode 7 raster, ...)
     src/math.rs            fixed-point sin/cos, inverse, normalize, data ROM words
+  retro-state/             save-state encoding (StateWriter/StateReader, header,
+                           CRC-32 ROM fingerprint, Snapshot trait): no_std + alloc,
+                           no dependencies
 web/                       browser frontend (HTML, CSS, JS, audio worklet)
 roms/                      your test ROMs (gitignored, not committed)
 testdata/                  third-party suite data (gitignored)
@@ -802,8 +805,8 @@ of command `$28` is not modeled (the DSP-1B routine is used). Tests:
 
 ## Dependencies
 
-`chip8-core`, `gb-apu`, `mos6502`, `sm83`, `snes-dsp1`, `spc700` and
-`wdc65816` have no dependencies; `nes-core` depends only on `mos6502`,
+`chip8-core`, `gb-apu`, `mos6502`, `retro-state`, `sm83`, `snes-dsp1`,
+`spc700` and `wdc65816` have no dependencies; `nes-core` depends only on `mos6502`,
 `gb-core` on `sm83` and `gb-apu`, `snes-apu` only on `spc700`,
 `snes-core` on `wdc65816`, `snes-apu` and `snes-dsp1`. `nes-frontend`
 and `nes-web` use `nes-core`, `gb-core` and `snes-core`. Both desktop

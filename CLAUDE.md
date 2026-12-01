@@ -15,7 +15,12 @@ scripts/dev cargo fmt --all --check
 scripts/dev cargo clippy --workspace --all-targets -- -D warnings
 scripts/dev cargo test --workspace            # or -p <crate>
 bash scripts/check-repo.sh                    # ASCII + .claude/ frontmatter
+scripts/dev --refresh-seed                    # rebuild the target/ seed
 ```
+
+New worktrees copy `target/` from a seed build of origin/master in
+`~/.cache/retrobox/seed` (refreshed in the background when
+`Cargo.lock` or the flake changed; see the top of `scripts/dev`).
 
 `.claude/skills/run-tests/test-harness-reference.md` has the full command
 table and the change-to-test mapping. Run the targeted tests first, then

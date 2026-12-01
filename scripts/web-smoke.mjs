@@ -8,7 +8,8 @@
 // Boy, .sfc/.smc SNES, anything else NES).
 //
 // Presses Start for frames 120-129. Fails (exit 1) when the module imports
-// anything, the ROM does not load or a frame reports an error.
+// anything, the ROM does not load, a frame reports an error, or a save
+// state does not load back to itself.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
@@ -66,3 +67,39 @@ for (let i = 0; i < px.length; i += 4) colors.add((px[i] << 16) | (px[i + 1] << 
 console.log(`frames=${frames} ${(ms / frames).toFixed(2)} ms/frame (${(16.64 / (ms / frames)).toFixed(1)}x real time)`);
 console.log(`audio samples=${samples} (about ${Math.round(48000 / 60.1)} per frame expected)`);
 console.log(`last frame: ${lastW}x${lastH} shown as ${w.nes_display_width()}x${w.nes_display_height()}, ${colors.size} colors, sha256 ${createHash('sha256').update(px).digest('hex').slice(0, 16)}`);
+
+// Save state round trip as web/main.js does it: snapshot, run on, upload
+// the snapshot and load it; a second snapshot must match the first, and
+// a junk blob must be refused.
+const message = () => new TextDecoder().decode(
+  new Uint8Array(w.memory.buffer, w.nes_message_ptr(), w.nes_message_len()));
+const snapshot = () => new Uint8Array(w.memory.buffer, w.nes_state_ptr(), w.nes_state_len()).slice();
+const upload = (data) => {
+  const ptr = w.nes_state_buffer(data.length);
+  new Uint8Array(w.memory.buffer, ptr, data.length).set(data);
+  return w.nes_load_state();
+};
+if (w.nes_save_state() !== 0) {
+  console.error('save state failed');
+  process.exit(1);
+} else {
+  const saved = snapshot();
+  for (let i = 0; i < 30; i++) w.nes_run_frame();
+  const t1 = performance.now();
+  if (upload(saved) !== 0) {
+    console.error('load state failed:', message());
+    process.exit(1);
+  }
+  const loadMs = performance.now() - t1;
+  w.nes_save_state();
+  const again = snapshot();
+  if (Buffer.compare(Buffer.from(saved), Buffer.from(again)) !== 0) {
+    console.error('a loaded state does not snapshot back to itself');
+    process.exit(1);
+  }
+  if (upload(new TextEncoder().encode('junk')) !== 1) {
+    console.error('a junk state was accepted');
+    process.exit(1);
+  }
+  console.log(`save state: ${saved.length} bytes, loads in ${loadMs.toFixed(2)} ms, junk refused (${message()})`);
+}

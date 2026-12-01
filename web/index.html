@@ -20,7 +20,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Grid cells (see style.css): LOAD ROM and FULLSCREEN on top, d-pad
+  <!-- Grid cells (see style.css): LOAD ROM, STATE and FULLSCREEN on top, d-pad
        left, screen middle, B/A right, SELECT and START at the bottom.
        X/Y and the L/R shoulders show only for machines that have them
        (.has-xy and .has-lr on the console, set by main.js). -->
@@ -29,7 +29,10 @@
       <input type="file" id="rom-input" accept=".nes,.gb,.gbc,.sfc,.smc,application/octet-stream">
       <span class="cart-label">LOAD ROM</span>
     </label>
-    <button class="fs-btn" id="fullscreen" type="button" title="Toggle fullscreen" hidden><span>FULLSCREEN</span></button>
+    <div class="top-right">
+      <button class="fs-btn" id="state-open" type="button" title="Save or load the game (F2 saves, F4 loads)"><span>STATE</span></button>
+      <button class="fs-btn" id="fullscreen" type="button" title="Toggle fullscreen" hidden><span>FULLSCREEN</span></button>
+    </div>
 
     <section class="left">
       <button class="btn shoulder l" data-button="L" aria-label="L"><span>L</span></button>
@@ -50,6 +53,19 @@
         <div class="screen">
           <canvas id="screen" width="256" height="240"></canvas>
           <div class="screen-msg" id="message">LOAD A ROM TO PLAY</div>
+          <!-- Save state menu over the picture; the game waits while it
+               is open. -->
+          <div class="state-menu" id="state-menu" role="dialog" aria-label="Save state" hidden>
+            <p class="state-info" id="state-info"></p>
+            <div class="state-grid">
+              <button class="state-action" id="state-save" type="button">SAVE</button>
+              <button class="state-action" id="state-load" type="button">LOAD</button>
+              <button class="state-action" id="state-export" type="button" title="Download the current state as a .state file">EXPORT</button>
+              <label class="state-action" title="Load a .state file from this device">IMPORT<input type="file" id="state-input" accept=".state,application/octet-stream"></label>
+            </div>
+            <button class="state-close" id="state-close" type="button">BACK TO GAME</button>
+          </div>
+          <div class="toast" id="toast" role="status" aria-live="polite"></div>
         </div>
         <div class="bezel-bottom">RETROBOX</div>
       </div>
@@ -69,7 +85,7 @@
     <button class="btn pill start" data-button="START" aria-label="Start"><span>START</span></button>
     <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   </main>
-  <p class="hint">Keys: arrows, X = A, Z = B, Enter = Start, Shift = Select; V = Y, F = X, Q = L, E = R where the system has them. Gamepads work too. Drop a ROM anywhere.</p>
+  <p class="hint">Keys: arrows, X = A, Z = B, Enter = Start, Shift = Select; V = Y, F = X, Q = L, E = R where the system has them; F2 saves the state, F4 loads it. Gamepads work too. Drop a ROM anywhere.</p>
   <script type="module" src="main.js"></script>
 </body>
 </html>

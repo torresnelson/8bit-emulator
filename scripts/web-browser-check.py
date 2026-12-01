@@ -18,7 +18,12 @@ set them) and repeat the layout checks with a screenshot each; a broken
 .sfc file must show the core's load error. Real Game Boy and SNES runs
 use ROM_RUNS from the shared testdata when present (skipped otherwise):
 the machine's canvas size, its buttons only, a screenshot each. Then
-repeats the
+checks save states (STATE_VIEWPORTS): the STATE menu opens over the
+picture (screenshot <out-dir>/state-<viewport>.png), SAVE stores one
+IndexedDB record, F4 loads it, EXPORT downloads a .state file that
+IMPORT loads back, and a junk file shows the load error; with
+STATE_OTHER_ROM fetched, that game saves and loads its own state (a second
+record) and refuses the exported NES state. Then repeats the
 desktop run in dark mode, once with a
 dark color scheme preference and once with Chrome's auto dark theme forced
 on (DARK_MODES), and checks that the shell is still painted in the light
@@ -70,6 +75,7 @@ CONTROLS: dict[str, str] = {
     'Start': '.btn.start',
     'LOAD ROM': '.cart-slot',
     'fullscreen': '#fullscreen',
+    'STATE': '#state-open',
 }
 # Controls only some machines have (shown by .has-xy / .has-lr).
 EXTRA_CONTROLS: dict[str, str] = {
@@ -95,6 +101,30 @@ PREVIEWS: dict[str, Preview] = {
     'snes-desktop': Preview('desktop', 256, 224, ('has-xy', 'has-lr')),
     'gb-phone': Preview('phone', 160, 144, ()),
 }
+# Viewports for the save state run; the first one runs every step, the
+# others only check the open menu's layout.
+STATE_VIEWPORTS = ('desktop', 'phone-short', 'portrait')
+# Controls inside the open state menu; each must be inside the canvas.
+STATE_CONTROLS: dict[str, str] = {
+    'SAVE': '#state-save',
+    'LOAD': '#state-load',
+    'EXPORT': '#state-export',
+    'IMPORT': '.state-action:has(#state-input)',
+    'BACK': '#state-close',
+}
+# Another machine's ROM for the save state run (skipped when missing).
+STATE_OTHER_ROM = 'testdata/snes-peterlemon/HelloWorld/HelloWorld.sfc'
+# Number of records in the page's save state database.
+STATE_COUNT_JS = '''() => new Promise((resolve, reject) => {
+  const req = indexedDB.open('retrobox-states');
+  req.onsuccess = () => {
+    const db = req.result;
+    const count = db.transaction('states').objectStore('states').count();
+    count.onsuccess = () => { db.close(); resolve(count.result); };
+    count.onerror = () => reject(count.error);
+  };
+  req.onerror = () => reject(req.error);
+})'''
 # Broken files: (name, expected part of the core's load error).
 UNSUPPORTED = [('test.sfc', 'too small for a SNES header')]
 
@@ -436,6 +466,105 @@ def check_rom_run(page: Page, run: RomRun, url: str, rom: Path, shot: Path) -> l
     return problems
 
 
+def wait_toast(page: Page, expected: str) -> list[str]:
+    '''The status toast shows `expected` (a prefix) within a few seconds.'''
+    try:
+        page.wait_for_function(
+            'text => (t => t.classList.contains("show") && t.textContent.startsWith(text))'
+            '(document.getElementById("toast"))',
+            arg=expected, timeout=5_000)
+    except Exception:  # noqa: BLE001
+        return [f'toast {page.locator("#toast").text_content()!r}, want {expected!r}...']
+    print(f'  toast {page.locator("#toast").text_content()!r}')
+    return []
+
+
+def check_state_menu(page: Page, shot: Path) -> list[str]:
+    '''Opens the STATE menu: every action is visible inside the canvas.'''
+    problems: list[str] = []
+    page.click('#state-open')
+    page.wait_for_selector('#state-menu', state='visible', timeout=5_000)
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(shot))
+    canvas = page.locator('#screen').bounding_box()
+    assert canvas is not None
+    for name, selector in STATE_CONTROLS.items():
+        box = page.locator(selector).bounding_box()
+        if box is None:
+            problems.append(f'state menu {name} is not visible')
+            continue
+        if not (box['x'] >= canvas['x'] - 1 and box['y'] >= canvas['y'] - 1
+                and box['x'] + box['width'] <= canvas['x'] + canvas['width'] + 1
+                and box['y'] + box['height'] <= canvas['y'] + canvas['height'] + 1):
+            problems.append(f'state menu {name} {box} is not inside the canvas {canvas}')
+    print(f'  state menu: {page.locator("#state-info").text_content()!r}')
+    return problems
+
+
+def check_save_states(page: Page, url: str, rom: Path, shot: Path,
+                      full: bool, other: Path | None) -> list[str]:
+    '''Save, load, export and import through the page (`full`), or only
+    the menu layout. `other` is a ROM of another machine, or None.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    start_game(page, url, rom)
+    problems += check_state_menu(page, shot)
+    if not full:
+        return problems
+    page.click('#state-save')
+    problems += wait_toast(page, 'STATE SAVED')
+    if page.locator('#state-menu').is_visible():
+        problems.append('state menu stays open after SAVE')
+    count = page.evaluate(STATE_COUNT_JS)
+    if count != 1:
+        problems.append(f'{count} saved states in IndexedDB, want 1')
+    page.wait_for_timeout(500)
+    page.keyboard.press('F4')
+    problems += wait_toast(page, 'STATE LOADED')
+    page.click('#state-open')
+    with page.expect_download() as info:
+        page.click('#state-export')
+    download = info.value
+    problems += wait_toast(page, 'STATE EXPORTED')
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp) / download.suggested_filename
+        download.save_as(state)
+        print(f'  export {download.suggested_filename}, {state.stat().st_size} bytes')
+        if download.suggested_filename != f'{rom.stem}.state' or state.stat().st_size == 0:
+            problems.append(f'export gave {download.suggested_filename!r}, '
+                            f'{state.stat().st_size} bytes')
+        page.click('#state-open')
+        page.set_input_files('#state-input', str(state))
+        problems += wait_toast(page, 'STATE LOADED')
+        page.click('#state-open')
+        page.set_input_files('#state-input', {
+            'name': 'junk.state', 'mimeType': 'application/octet-stream', 'buffer': b'junk'})
+        problems += wait_toast(page, 'LOAD FAILED: ')
+        if not page.locator('.screen.running').count():
+            problems.append('a failed load stopped the game')
+        if other is None:
+            print(f'  other machine: skipped, {STATE_OTHER_ROM} not fetched')
+            return problems
+        page.set_input_files('#rom-input', str(other))
+        page.wait_for_selector('.screen.running', timeout=10_000)
+        page.wait_for_timeout(1000)
+        page.keyboard.press('F4')
+        problems += wait_toast(page, 'NO SAVED STATE')
+        page.keyboard.press('F2')
+        problems += wait_toast(page, 'STATE SAVED')
+        page.keyboard.press('F4')
+        problems += wait_toast(page, 'STATE LOADED')
+        count = page.evaluate(STATE_COUNT_JS)
+        if count != 2:
+            problems.append(f'{count} saved states in IndexedDB, want 2 (one per game)')
+        page.click('#state-open')
+        page.set_input_files('#state-input', str(state))
+        problems += wait_toast(page, 'LOAD FAILED: ')
+        if not page.locator('.screen.running').count():
+            problems.append('loading another machine\'s state stopped the game')
+    return problems
+
+
 def check_unsupported(page: Page, url: str) -> list[str]:
     '''Broken ROM files show the core's load error.'''
     problems: list[str] = []
@@ -513,6 +642,21 @@ def main(argv: list[str]) -> int:
                     print(f'{name}: {view.width}x{view.height}, screenshot {out / name}.png')
                     found = check_rom_run(page, run, url, run_rom, out / f'{name}.png')
                     problems += [f'{name}: {m}' for m in found]
+                    page.close()
+                for i, name in enumerate(STATE_VIEWPORTS):
+                    view = VIEWPORTS[name]
+                    page = browser.new_page(
+                        viewport={'width': view.width, 'height': view.height},
+                        is_mobile=view.mobile,
+                        has_touch=view.mobile,
+                        accept_downloads=True,
+                    )
+                    shot = out / f'state-{name}.png'
+                    print(f'save states {name}: screenshot {shot}')
+                    other = root / STATE_OTHER_ROM
+                    found = check_save_states(page, url, rom_copy, shot, i == 0,
+                                              other if other.is_file() else None)
+                    problems += [f'save states {name}: {m}' for m in found]
                     page.close()
                 page = browser.new_page()
                 print('load errors:')

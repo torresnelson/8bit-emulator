@@ -86,9 +86,9 @@ fn bad_logo_is_accepted() {
 #[test]
 fn detects_save_types() {
     let cases: [(&[u8], SaveType); 7] = [
-        (b"EEPROM_V124", SaveType::Eeprom),
-        (b"SRAM_V113", SaveType::Sram),
-        (b"SRAM_F_V100", SaveType::Sram),
+        (b"EEPROM_V124", SaveType::EepromUnknownSize),
+        (b"SRAM_V113", SaveType::Sram32K),
+        (b"SRAM_F_V100", SaveType::Sram32K),
         (b"FLASH_V126", SaveType::Flash64K),
         (b"FLASH512_V131", SaveType::Flash64K),
         (b"FLASH1M_V103", SaveType::Flash128K),
@@ -251,9 +251,17 @@ fn oam_ignores_byte_writes() {
     assert_eq!(bus.oam()[0], 0x44);
 }
 
+/// A bus whose ROM carries the save library ID string `id`.
+fn bus_with_save(id: &[u8]) -> Bus {
+    let mut rom = make_rom(0x1000);
+    rom[0x200..0x200 + id.len()].copy_from_slice(id);
+    bus_with(&rom)
+}
+
 #[test]
 fn sram_is_8bit_and_mirrored() {
-    let mut bus = bus();
+    let mut bus = bus_with_save(b"SRAM_V113");
+    assert_eq!(bus.save_type(), SaveType::Sram32K);
     assert_eq!(bus.read8(0x0E00_0000), 0xFF);
     bus.write8(0x0E00_0005, 0x5A);
     assert_eq!(bus.read8(0x0E00_8005), 0x5A);
@@ -265,9 +273,68 @@ fn sram_is_8bit_and_mirrored() {
     assert_eq!(bus.read8(0x0E00_0011), 0xAA);
     bus.write32(0x0E00_0022, 0x1122_3344);
     assert_eq!(bus.read8(0x0E00_0022), 0x22);
-    assert_eq!(bus.sram()[0x22], 0x22);
-    bus.sram_mut()[0] = 7;
+    assert_eq!(bus.save().data()[0x22], 0x22);
+    assert!(bus.save().dirty());
+    let mut image = bus.save().data().to_vec();
+    image[0] = 7;
+    bus.save_mut().load(&image).unwrap();
     assert_eq!(bus.read8(0x0E00_0000), 7);
+}
+
+#[test]
+fn no_save_chip_reads_ff() {
+    let mut bus = bus();
+    assert_eq!(bus.save_type(), SaveType::None);
+    bus.write8(0x0E00_0000, 0x12);
+    assert_eq!(bus.read8(0x0E00_0000), 0xFF);
+}
+
+#[test]
+fn flash_chip_answers_id_mode() {
+    let mut bus = bus_with_save(b"FLASH1M_V103");
+    for (addr, v) in [(0x5555, 0xAA), (0x2AAA, 0x55), (0x5555, 0x90)] {
+        bus.write8(0x0E00_0000 + addr, v);
+    }
+    // Sanyo 128K, the gba-save default for FLASH1M.
+    assert_eq!(bus.read8(0x0E00_0000), 0x62);
+    assert_eq!(bus.read8(0x0E00_0001), 0x13);
+}
+
+/// Sends `bits` (MSB first) to the EEPROM with a DMA3 transfer from
+/// EWRAM, as games do.
+fn eeprom_dma_send(bus: &mut Bus, bits: &[u8]) {
+    for (i, &b) in bits.iter().enumerate() {
+        bus.write16(0x0200_0000 + 2 * i as u32, u16::from(b));
+    }
+    dma_regs(bus, 3, 0x0200_0000, 0x0D00_0000, bits.len() as u16, 0x8000);
+    bus.run_pending_dma();
+}
+
+#[test]
+fn eeprom_in_rom_space_via_dma3() {
+    let mut bus = bus_with_save(b"EEPROM_V124");
+    assert_eq!(bus.save_type(), SaveType::EepromUnknownSize);
+    // Write request with a 6-bit address (73 bits): the DMA length
+    // makes it a 512-byte chip.
+    let mut bits = vec![1, 0, 0, 0, 0, 0, 1, 0];
+    let data = 0x0123_4567_89AB_CDEFu64;
+    bits.extend((0..64).rev().map(|i| ((data >> i) & 1) as u8));
+    bits.push(0);
+    eeprom_dma_send(&mut bus, &bits);
+    assert_eq!(bus.save_type(), SaveType::Eeprom512B);
+    assert_eq!(bus.read16(0x0D00_0000) & 1, 1, "ready after the write");
+    // Read request for block 2 (9 bits), then 68 bits back.
+    eeprom_dma_send(&mut bus, &[1, 1, 0, 0, 0, 0, 1, 0, 0]);
+    let mut got = 0u64;
+    for i in 0..68 {
+        let bit = u64::from(bus.read16(0x0DFF_FF00) & 1);
+        if i >= 4 {
+            got = (got << 1) | bit;
+        }
+    }
+    assert_eq!(got, data);
+    // Plain ROM below 0x0D still reads the image.
+    assert_eq!(bus.read16(0x0800_0000), 0x002E);
 }
 
 #[test]
@@ -275,16 +342,21 @@ fn io_space_and_unused_regions() {
     let mut bus = bus();
     bus.set_open_bus(0x1234_5678);
     assert_eq!(bus.read32(0x0400_0400), 0x1234_5678);
-    // Display and sound registers land in the plain register arrays.
+    // Display registers go to the PPU, sound registers to the APU.
     bus.write16(0x0400_0008, 0x1F83);
     assert_eq!(bus.read16(0x0400_0008), 0x1F83);
-    assert_eq!(bus.display_regs()[4], 0x1F83);
-    bus.write8(0x0400_0083, 0x8E);
-    assert_eq!(bus.sound_regs()[(0x82 - 0x60) / 2], 0x8E00);
+    assert_eq!(bus.ppu().read_io(0x08), 0x1F83);
+    bus.write8(0x0400_0009, 0x0C);
+    assert_eq!(bus.ppu().read_io(0x08), 0x0C83);
+    // Write-only scroll registers read 0.
+    bus.write16(0x0400_0010, 5);
+    assert_eq!(bus.read16(0x0400_0010), 0);
+    bus.write8(0x0400_0083, 0x03);
+    assert_eq!(bus.read16(0x0400_0082) & 0xFF00, 0x0300);
     bus.write32(0x0400_00A0, 0xDDCC_BBAA);
-    assert_eq!(bus.io_reg(0xA2), 0xDDCC);
-    bus.set_io_reg(0x06, 100);
-    assert_eq!(bus.read16(0x0400_0006), 100);
+    assert_eq!(bus.apu().fifo_len(gba_apu::FifoChannel::A), 4);
+    bus.set_io_reg(0x134, 100);
+    assert_eq!(bus.read16(0x0400_0134), 100);
 }
 
 // ---- Waitstates ------------------------------------------------------
@@ -672,13 +744,13 @@ fn dma_sound_fifo_mode() {
     assert!(!bus.dma_pending());
     bus.dma_trigger(DmaTrigger::FifoA);
     bus.run_pending_dma();
-    assert_eq!(bus.io_reg(0xA0), 0x1003);
+    assert_eq!(bus.apu().fifo_len(gba_apu::FifoChannel::A), 16);
     assert_eq!(bus.dma_channel(1).src, 0x0200_0010);
     assert_eq!(bus.dma_channel(1).dst, 0x0400_00A0);
     assert!(bus.dma_channel(1).enabled());
     bus.dma_trigger(DmaTrigger::FifoA);
     bus.run_pending_dma();
-    assert_eq!(bus.io_reg(0xA0), 0x1007);
+    assert_eq!(bus.apu().fifo_len(gba_apu::FifoChannel::A), 32);
     // DMA2 on FIFO B.
     dma_regs(
         &mut bus,
@@ -690,7 +762,7 @@ fn dma_sound_fifo_mode() {
     );
     bus.dma_trigger(DmaTrigger::FifoB);
     bus.run_pending_dma();
-    assert_eq!(bus.io_reg(0xA4), 0x1003);
+    assert_eq!(bus.apu().fifo_len(gba_apu::FifoChannel::B), 16);
 }
 
 #[test]

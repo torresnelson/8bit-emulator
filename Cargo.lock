@@ -350,6 +350,13 @@ dependencies = [
 [[package]]
 name = "gba-core"
 version = "0.1.0"
+dependencies = [
+ "arm7tdmi",
+ "gba-apu",
+ "gba-ppu",
+ "gba-save",
+ "retro-state",
+]
 
 [[package]]
 name = "gba-ppu"

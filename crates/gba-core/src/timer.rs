@@ -86,6 +86,22 @@ impl Timers {
         }
     }
 
+    /// CPU cycles until the first running timer that counts the clock
+    /// (not cascaded) overflows; `None` when there is none.
+    pub fn cycles_to_overflow(&self) -> Option<u32> {
+        self.timers
+            .iter()
+            .enumerate()
+            .filter(|(n, t)| t.enabled() && !(*n > 0 && t.control & CASCADE != 0))
+            .map(|(_, t)| {
+                let shift = PRESCALE_SHIFT[usize::from(t.control & 3)];
+                let ticks = 0x1_0000 - u64::from(t.counter);
+                let cycles = (ticks << shift).saturating_sub(u64::from(t.prescale_acc));
+                u32::try_from(cycles.max(1)).unwrap_or(u32::MAX)
+            })
+            .min()
+    }
+
     /// Runs the timers for `cycles` CPU cycles. Returns, per timer, how
     /// many times it overflowed (the sound FIFOs consume one sample per
     /// timer 0/1 overflow). Interrupts are raised by the caller.

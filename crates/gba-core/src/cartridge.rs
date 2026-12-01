@@ -6,32 +6,14 @@
 
 use alloc::vec::Vec;
 
+pub use gba_save::SaveType;
+
 use crate::Error;
 
 /// Largest ROM the Game Pak bus addresses (25 address lines, 16-bit).
 pub const MAX_ROM_SIZE: usize = 32 * 1024 * 1024;
 /// Size of the cartridge header at the start of the ROM.
 pub const HEADER_SIZE: usize = 0xC0;
-/// Size of the plain battery SRAM backing `0x0E000000` (mirrored).
-pub const SRAM_SIZE: usize = 32 * 1024;
-
-/// Save memory type, detected from the ID strings the Nintendo SDK
-/// libraries embed in the ROM (GBATEK "GBA Cartridge Backup IDs").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SaveType {
-    /// No ID string found.
-    None,
-    /// `SRAM_V` (or `SRAM_F_V`, FRAM): 32 KiB SRAM at `0x0E000000`.
-    Sram,
-    /// `FLASH_V` or `FLASH512_V`: 64 KiB flash.
-    Flash64K,
-    /// `FLASH1M_V`: 128 KiB flash (two banks).
-    Flash128K,
-    /// `EEPROM_V`: 512 B or 8 KiB serial EEPROM at the top of `0x0D`
-    /// (the size is not in the string; it shows in the DMA length).
-    Eeprom,
-}
-
 /// Parsed cartridge header (`0x00-0xBF`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
@@ -125,14 +107,17 @@ pub fn header_checksum(header: &[u8]) -> u8 {
         .wrapping_sub(0x19)
 }
 
-/// Scans `rom` for the save library ID strings. The first match wins.
+/// Scans `rom` for the save library ID strings (GBATEK "GBA Cart
+/// Backup IDs"). The first match wins. `EEPROM_V` gives
+/// [`SaveType::EepromUnknownSize`]: the size (512 B or 8 KiB) shows in
+/// the first DMA request, as `gba-save` documents.
 pub fn detect_save_type(rom: &[u8]) -> SaveType {
     // Longer names first where one is a prefix-free variant of another;
     // `FLASH_V`, `FLASH512_V` and `FLASH1M_V` do not overlap.
     const IDS: [(&[u8], SaveType); 6] = [
-        (b"EEPROM_V", SaveType::Eeprom),
-        (b"SRAM_V", SaveType::Sram),
-        (b"SRAM_F_V", SaveType::Sram),
+        (b"EEPROM_V", SaveType::EepromUnknownSize),
+        (b"SRAM_V", SaveType::Sram32K),
+        (b"SRAM_F_V", SaveType::Sram32K),
         (b"FLASH_V", SaveType::Flash64K),
         (b"FLASH512_V", SaveType::Flash64K),
         (b"FLASH1M_V", SaveType::Flash128K),

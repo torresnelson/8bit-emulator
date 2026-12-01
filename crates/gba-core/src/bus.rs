@@ -1,20 +1,24 @@
 //! The GBA memory map and the system I/O registers (interrupts,
 //! WAITCNT, timers, DMA, keypad, HALTCNT/POSTFLG).
 //!
-//! Display (`0x000-0x056`) and sound (`0x060-0x0A7`) registers are kept
-//! in a plain register array for now; all their traffic goes through
-//! the private `display_read16`, `display_write16`, `sound_read16` and
-//! `sound_write16` methods, the seam where the system slice forwards to
-//! the PPU and APU. Likewise Game Pak save memory traffic
-//! (`0x0E-0x0F`) goes through `save_read8` and `save_write8`, which back
-//! it with plain SRAM until the `gba-save` chips are wired in. EEPROM
-//! (top of `0x0D` on carts that use it) is not decoded yet: `0x0D`
-//! reads the ROM mirror and ignores writes.
+//! Display registers (`0x000-0x055`) go to the [`Ppu`], sound
+//! registers (`0x060-0x0A7`, FIFOs included) to the [`Apu`], and Game
+//! Pak save memory to the [`Save`] chip: SRAM and Flash on the 8-bit bus
+//! at `0x0E-0x0F`, EEPROM at the top of `0x0D` ([`is_eeprom_addr`]) one
+//! bit per halfword, with the DMA3 length as the size hint.
+//!
+//! The APU runs lazily: [`Bus::add_apu_cycles`] banks elapsed time and
+//! the bus hands it to the APU before any sound register access or FIFO
+//! sample step, so register writes take effect at the right moment.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::cartridge::{Cartridge, SRAM_SIZE, SaveType};
+use gba_apu::Apu;
+use gba_ppu::Ppu;
+use gba_save::{Save, is_eeprom_addr};
+
+use crate::cartridge::{Cartridge, SaveType};
 use crate::dma::{self, Dma, DmaChannel, DmaTrigger};
 use crate::timer::{self, Timer, Timers};
 use crate::waitstate::{self, Width};
@@ -98,8 +102,14 @@ pub struct Bus {
     palette: Vec<u8>,
     vram: Vec<u8>,
     oam: Vec<u8>,
-    sram: Vec<u8>,
     cart: Cartridge,
+    save: Save,
+    /// The cartridge has an EEPROM (decoded in `0x0D`).
+    eeprom: bool,
+    ppu: Ppu,
+    apu: Apu,
+    /// CPU cycles not yet given to the APU.
+    apu_cycles: u32,
     /// Raw halfword storage for I/O registers without dedicated state
     /// (display, sound, serial, ...).
     regs: Vec<u16>,
@@ -116,9 +126,11 @@ pub struct Bus {
 }
 
 impl Bus {
-    /// A bus with `cart` inserted, no BIOS image, RAM cleared and SRAM
-    /// erased to `0xFF`.
+    /// A bus with `cart` inserted, no BIOS image, RAM cleared, an
+    /// erased save chip of the detected type, and the PPU and APU in
+    /// their post-BIOS state.
     pub fn new(cart: Cartridge) -> Bus {
+        let save = Save::new(cart.save_type);
         Bus {
             bios: Vec::new(),
             bios_latch: DEFAULT_BIOS_LATCH,
@@ -129,8 +141,12 @@ impl Bus {
             palette: vec![0; PALETTE_SIZE],
             vram: vec![0; VRAM_SIZE],
             oam: vec![0; OAM_SIZE],
-            sram: vec![0xFF; SRAM_SIZE],
+            eeprom: save.save_type().is_eeprom(),
+            save,
             cart,
+            ppu: Ppu::new(),
+            apu: Apu::new(),
+            apu_cycles: 0,
             regs: vec![0; IO_SIZE / 2],
             ie: 0,
             if_: 0,
@@ -182,19 +198,68 @@ impl Bus {
         &self.cart
     }
 
-    /// Detected save type of the cartridge.
+    /// Save chip type: the detected one, or the EEPROM size once the
+    /// game's first request settled it.
     pub fn save_type(&self) -> SaveType {
-        self.cart.save_type
+        self.save.save_type()
     }
 
-    /// The placeholder SRAM behind `0x0E000000` (32 KiB).
-    pub fn sram(&self) -> &[u8] {
-        &self.sram
+    /// The save chip.
+    pub fn save(&self) -> &Save {
+        &self.save
     }
 
-    /// Mutable SRAM, for loading a battery save.
-    pub fn sram_mut(&mut self) -> &mut [u8] {
-        &mut self.sram
+    /// Mutable save chip, for loading a battery save.
+    pub fn save_mut(&mut self) -> &mut Save {
+        &mut self.save
+    }
+
+    /// The PPU (display registers and LCD timing).
+    pub fn ppu(&self) -> &Ppu {
+        &self.ppu
+    }
+
+    /// Mutable PPU.
+    pub fn ppu_mut(&mut self) -> &mut Ppu {
+        &mut self.ppu
+    }
+
+    /// The APU. Cycles banked with [`Bus::add_apu_cycles`] may not have
+    /// reached it yet; see [`Bus::apu_mut`].
+    pub fn apu(&self) -> &Apu {
+        &self.apu
+    }
+
+    /// Mutable APU, brought up to date first.
+    pub fn apu_mut(&mut self) -> &mut Apu {
+        self.sync_apu();
+        &mut self.apu
+    }
+
+    /// Banks `cycles` of elapsed time for the APU; it runs them before
+    /// the next sound access, or at [`Bus::sync_apu`].
+    pub fn add_apu_cycles(&mut self, cycles: u32) {
+        self.apu_cycles = self.apu_cycles.saturating_add(cycles);
+    }
+
+    /// Runs the APU for the banked cycles.
+    pub fn sync_apu(&mut self) {
+        if self.apu_cycles > 0 {
+            self.apu.tick(self.apu_cycles);
+            self.apu_cycles = 0;
+        }
+    }
+
+    /// Renders visible line `line` with the PPU into `out` (BGR555).
+    pub fn render_line(&mut self, line: u16, out: &mut [u16; gba_ppu::SCREEN_WIDTH]) {
+        self.ppu
+            .render_line(line, &self.vram, &self.oam, &self.palette, out);
+    }
+
+    /// Sets the BIOS read latch (the HLE BIOS uses it to show the value
+    /// a real BIOS call leaves behind).
+    pub fn set_bios_latch(&mut self, value: u32) {
+        self.bios_latch = value;
     }
 
     /// VRAM (96 KiB), for the PPU.
@@ -238,19 +303,9 @@ impl Bus {
         &self.iwram
     }
 
-    /// Display registers `0x000-0x057` as halfwords (DISPCNT first).
-    pub fn display_regs(&self) -> &[u16] {
-        &self.regs[..(DISPLAY_REGS_END / 2) as usize]
-    }
-
-    /// Sound registers `0x060-0x0A7` as halfwords (SOUND1CNT_L first).
-    pub fn sound_regs(&self) -> &[u16] {
-        &self.regs[(SOUND_REGS_START / 2) as usize..(SOUND_REGS_END / 2) as usize]
-    }
-
     /// Raw stored halfword of a plain I/O register at `offset` (from
     /// `0x04000000`), without side effects. Meaningful for registers
-    /// without dedicated state (display, sound, serial).
+    /// without dedicated state (serial, ...).
     pub fn io_reg(&self, offset: u32) -> u16 {
         self.regs
             .get((offset as usize & (IO_SIZE - 1)) / 2)
@@ -259,7 +314,7 @@ impl Bus {
     }
 
     /// Stores a raw halfword for a plain I/O register, without side
-    /// effects; the PPU uses it to publish DISPSTAT flags and VCOUNT.
+    /// effects.
     pub fn set_io_reg(&mut self, offset: u32, value: u16) {
         if let Some(r) = self.regs.get_mut((offset as usize & (IO_SIZE - 1)) / 2) {
             *r = value;
@@ -291,6 +346,9 @@ impl Bus {
             0x05 => rd16(&self.palette, (addr & 0x3FF) as usize),
             0x06 => rd16(&self.vram, vram_offset(addr)),
             0x07 => rd16(&self.oam, (addr & 0x3FF) as usize),
+            0x0D if self.eeprom && is_eeprom_addr(addr, self.cart.rom().len()) => {
+                self.save.eeprom_read16()
+            }
             0x08..=0x0D => self.cart.read16(addr),
             _ => (self.open_bus >> ((addr & 2) * 8)) as u16,
         }
@@ -322,7 +380,7 @@ impl Bus {
             0x05 => wr16(&mut self.palette, (addr & 0x3FE) as usize, dup),
             0x06 => {
                 let off = vram_offset(addr & !1);
-                let bitmap_mode = self.regs[0] & 7 >= 3;
+                let bitmap_mode = self.ppu.read_io(0) & 7 >= 3;
                 let bg_end = if bitmap_mode { 0x1_4000 } else { 0x1_0000 };
                 if off < bg_end {
                     wr16(&mut self.vram, off, dup);
@@ -350,6 +408,9 @@ impl Bus {
             0x05 => wr16(&mut self.palette, (addr & 0x3FF) as usize, value),
             0x06 => wr16(&mut self.vram, vram_offset(addr), value),
             0x07 => wr16(&mut self.oam, (addr & 0x3FF) as usize, value),
+            0x0D if self.eeprom && is_eeprom_addr(addr, self.cart.rom().len()) => {
+                self.save.eeprom_write16(value)
+            }
             _ => {}
         }
     }
@@ -388,46 +449,53 @@ impl Bus {
 
     // ---- Seams for the save chips, PPU and APU ---------------------------
 
-    /// Game Pak save memory read (`0x0E000000-0x0FFFFFFF`, 8-bit bus).
-    /// Placeholder: plain SRAM, mirrored every 32 KiB.
+    /// Game Pak save memory read (`0x0E000000-0x0FFFFFFF`, 8-bit bus):
+    /// SRAM or Flash; `0xFF` without one (and on EEPROM carts).
     fn save_read8(&mut self, addr: u32) -> u8 {
-        self.sram[addr as usize & (SRAM_SIZE - 1)]
+        self.save.read8(addr)
     }
 
-    /// Game Pak save memory write. Placeholder: plain SRAM.
+    /// Game Pak save memory write.
     fn save_write8(&mut self, addr: u32, value: u8) {
-        self.sram[addr as usize & (SRAM_SIZE - 1)] = value;
+        self.save.write8(addr, value);
     }
 
-    /// Display register read (`0x000-0x057`). Placeholder: the stored
-    /// value.
+    /// Display register read (`0x000-0x057`): the PPU's readable
+    /// registers; write-only ones read 0.
     fn display_read16(&self, offset: u32) -> u16 {
-        self.regs[(offset / 2) as usize]
+        self.ppu.read_io(offset)
     }
 
-    /// Display register write. Placeholder: stores the masked bits.
+    /// Display register write; byte writes go through the PPU's byte
+    /// path, which merges with the latched halfword.
     fn display_write16(&mut self, offset: u32, value: u16, mask: u16) {
-        let r = &mut self.regs[(offset / 2) as usize];
-        *r = merge(*r, value, mask);
+        match mask {
+            0xFFFF => self.ppu.write_io(offset, value),
+            0x00FF => self.ppu.write_io8(offset, value as u8),
+            _ => self.ppu.write_io8(offset | 1, (value >> 8) as u8),
+        }
     }
 
-    /// Sound register read (`0x060-0x0A7`). Placeholder: the stored
-    /// value.
-    fn sound_read16(&self, offset: u32) -> u16 {
-        self.regs[(offset / 2) as usize]
+    /// Sound register read (`0x060-0x0A7`).
+    fn sound_read16(&mut self, offset: u32) -> u16 {
+        self.sync_apu();
+        self.apu.read_io(offset)
     }
 
     /// Sound register write, including the FIFO A/B data ports at
-    /// `0x0A0-0x0A7` (DMA1/2 write their samples here). Placeholder:
-    /// stores the masked bits.
+    /// `0x0A0-0x0A7` (DMA1/2 write their samples here).
     fn sound_write16(&mut self, offset: u32, value: u16, mask: u16) {
-        let r = &mut self.regs[(offset / 2) as usize];
-        *r = merge(*r, value, mask);
+        self.sync_apu();
+        match mask {
+            0xFFFF => self.apu.write_io(offset, value),
+            0x00FF => self.apu.write_io8(offset, value as u8),
+            _ => self.apu.write_io8(offset | 1, (value >> 8) as u8),
+        }
     }
 
     // ---- I/O registers ---------------------------------------------------
 
-    fn io_read16(&self, offset: u32) -> u16 {
+    fn io_read16(&mut self, offset: u32) -> u16 {
         match offset {
             0x000..DISPLAY_REGS_END => self.display_read16(offset),
             SOUND_REGS_START..SOUND_REGS_END => self.sound_read16(offset),
@@ -537,8 +605,10 @@ impl Bus {
     // ---- Timers --------------------------------------------------------
 
     /// Runs the timers for `cycles` CPU cycles, raising their overflow
-    /// interrupts. Returns the number of overflows per timer; feed timer
-    /// 0/1 overflows to the sound FIFOs.
+    /// interrupts. Timer 0/1 overflows step the sound FIFOs, and FIFOs
+    /// running low trigger their sound DMA (run it with
+    /// [`Bus::run_pending_dma`]). Returns the number of overflows per
+    /// timer.
     pub fn step_timers(&mut self, cycles: u32) -> [u32; 4] {
         let overflows = self.timers.step(cycles);
         for (n, &count) in overflows.iter().enumerate() {
@@ -546,7 +616,32 @@ impl Bus {
                 self.request_irq(irq::timer(n));
             }
         }
+        for (n, &count) in overflows.iter().take(2).enumerate() {
+            if count == 0 {
+                continue;
+            }
+            self.sync_apu();
+            // Several overflows in one step only happen with very fast
+            // timers; each one plays a sample (capped, the FIFO only
+            // holds 32).
+            for _ in 0..count.min(32) {
+                let req = self.apu.timer_overflow(n as u8);
+                if req.a {
+                    self.dma.trigger(DmaTrigger::FifoA);
+                }
+                if req.b {
+                    self.dma.trigger(DmaTrigger::FifoB);
+                }
+            }
+        }
         overflows
+    }
+
+    /// CPU cycles until the next overflow of a running, prescaler-driven
+    /// timer (`None` when no such timer runs), so a halted CPU can skip
+    /// ahead without missing a timer event.
+    pub fn cycles_to_timer_overflow(&self) -> Option<u32> {
+        self.timers.cycles_to_overflow()
     }
 
     /// Timer `n` (0-3) state.
@@ -588,6 +683,9 @@ impl Bus {
         let ch = self.dma.channels[n];
         if !ch.enabled() {
             return 0;
+        }
+        if n == 3 && self.eeprom && is_eeprom_addr(ch.dst, self.cart.rom().len()) {
+            self.save.eeprom_dma_hint(ch.remaining);
         }
         let fifo = ch.timing() == dma::TIMING_SPECIAL && (n == 1 || n == 2);
         let word = fifo || ch.control & dma::WORD != 0;

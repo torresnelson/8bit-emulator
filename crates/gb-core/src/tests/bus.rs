@@ -656,32 +656,59 @@ fn hblank_hdma_with_lcd_off_moves_first_block_at_once() {
 /// written twice).
 const DMG_LOGO_TILE_1_2: [u8; 8] = [0xF0, 0xFC, 0xFC, 0xF3, 0x3C, 0x3C, 0x3C, 0x3C];
 
+/// Checks the logo VRAM a monochrome or SGB boot ROM leaves for the
+/// standard header logo, with or without the (R) tile 25 and its map
+/// entry.
+fn assert_logo_boot_vram(model: Model, trademark: bool) {
+    let bus = model_bus(model, &rom_image(0, 0, 0));
+    let vram = bus.ppu.vram();
+    assert!(vram[..0x10].iter().all(|&b| b == 0), "{model:?}");
+    for (i, &row) in DMG_LOGO_TILE_1_2.iter().enumerate() {
+        assert_eq!(vram[0x10 + 4 * i], row, "{model:?} row {i}");
+        assert_eq!(vram[0x12 + 4 * i], row, "{model:?} row {i}");
+    }
+    // Bitplane 1 stays clear in every logo and (R) tile.
+    assert!((0x11..0x1A0).step_by(2).all(|i| vram[i] == 0));
+    // The (R) tile.
+    let tm: [u8; 8] = core::array::from_fn(|i| vram[0x190 + 2 * i]);
+    let want = if trademark {
+        [0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C]
+    } else {
+        [0; 8]
+    };
+    assert_eq!(tm, want, "{model:?}");
+    assert!(vram[0x1A0..0x1800].iter().all(|&b| b == 0));
+    // Tile map: two rows of 12 logo tiles and the (R) after row one.
+    let mut map = [0u8; 0x400];
+    for i in 0..12 {
+        map[0x104 + i] = 1 + i as u8;
+        map[0x124 + i] = 13 + i as u8;
+    }
+    if trademark {
+        map[0x110] = 0x19;
+    }
+    assert_eq!(&vram[0x1800..0x1C00], &map[..], "{model:?}");
+    assert!(vram[0x1C00..].iter().all(|&b| b == 0));
+}
+
 #[test]
 fn dmg_boot_vram_holds_the_logo() {
-    for model in [Model::Dmg, Model::Mgb] {
-        let bus = model_bus(model, &rom_image(0, 0, 0));
-        let vram = bus.ppu.vram();
-        assert!(vram[..0x10].iter().all(|&b| b == 0), "{model:?}");
-        for (i, &row) in DMG_LOGO_TILE_1_2.iter().enumerate() {
-            assert_eq!(vram[0x10 + 4 * i], row, "{model:?} row {i}");
-            assert_eq!(vram[0x12 + 4 * i], row, "{model:?} row {i}");
-        }
-        // Bitplane 1 stays clear in every logo and (R) tile.
-        assert!((0x11..0x1A0).step_by(2).all(|i| vram[i] == 0));
-        // The (R) tile.
-        let tm: [u8; 8] = core::array::from_fn(|i| vram[0x190 + 2 * i]);
-        assert_eq!(tm, [0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C]);
-        assert!(vram[0x1A0..0x1800].iter().all(|&b| b == 0));
-        // Tile map: two rows of 12 logo tiles and the (R) after row one.
-        let mut map = [0u8; 0x400];
-        for i in 0..12 {
-            map[0x104 + i] = 1 + i as u8;
-            map[0x124 + i] = 13 + i as u8;
-        }
-        map[0x110] = 0x19;
-        assert_eq!(&vram[0x1800..0x1C00], &map[..], "{model:?}");
-        assert!(vram[0x1C00..].iter().all(|&b| b == 0));
-    }
+    assert_logo_boot_vram(Model::Dmg, true);
+    assert_logo_boot_vram(Model::Mgb, true);
+}
+
+#[test]
+fn sgb_boot_vram_holds_the_logo() {
+    // ISSOtm's `gb-bootroms` `src/sgb.asm`: same decompression, (R)
+    // tile and map as the DMG boot ROM, without the scroll.
+    assert_logo_boot_vram(Model::Sgb, true);
+    assert_logo_boot_vram(Model::Sgb2, true);
+}
+
+#[test]
+fn dmg0_boot_vram_has_no_trademark() {
+    // The DMG0 boot ROM maps `$01-$18` the same way but has no (R).
+    assert_logo_boot_vram(Model::Dmg0, false);
 }
 
 #[test]
@@ -690,24 +717,19 @@ fn dmg_boot_vram_uses_the_cartridge_logo() {
     let mut rom = rom_image(0, 0, 0);
     rom[0x0104] = 0x5A; // %0101 -> %00110011, %1010 -> %11001100
     rom[0x0133] = 0x0F;
-    let bus = model_bus(Model::Dmg, &rom);
-    let vram = bus.ppu.vram();
-    assert_eq!(&vram[0x10..0x18], &[0x33, 0, 0x33, 0, 0xCC, 0, 0xCC, 0]);
-    // The last byte fills the bottom half of tile 24.
-    assert_eq!(&vram[0x188..0x190], &[0x00, 0, 0x00, 0, 0xFF, 0, 0xFF, 0]);
+    for model in [Model::Dmg, Model::Sgb, Model::Dmg0] {
+        let bus = model_bus(model, &rom);
+        let vram = bus.ppu.vram();
+        assert_eq!(&vram[0x10..0x18], &[0x33, 0, 0x33, 0, 0xCC, 0, 0xCC, 0]);
+        // The last byte fills the bottom half of tile 24.
+        assert_eq!(&vram[0x188..0x190], &[0x00, 0, 0x00, 0, 0xFF, 0, 0xFF, 0]);
+    }
 }
 
 #[test]
-fn other_models_keep_boot_vram_clear() {
+fn cgb_models_keep_boot_vram_clear() {
     let rom = rom_image(0, 0, 0);
-    for model in [
-        Model::Dmg0,
-        Model::Sgb,
-        Model::Sgb2,
-        Model::Cgb,
-        Model::Cgb0,
-        Model::Agb,
-    ] {
+    for model in [Model::Cgb, Model::Cgb0, Model::Agb] {
         let bus = model_bus(model, &rom);
         assert!(bus.ppu.vram().iter().all(|&b| b == 0), "{model:?}");
     }

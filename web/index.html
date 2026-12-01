@@ -30,7 +30,7 @@
       <span class="cart-label">LOAD ROM</span>
     </label>
     <div class="top-right">
-      <button class="fs-btn" id="state-open" type="button" title="Save or load the game (F2 saves, F4 loads)"><span>STATE</span></button>
+      <button class="fs-btn" id="state-open" type="button" title="Save state slots (F3; F2 saves, F4 loads the selected slot)"><span>STATE</span></button>
       <button class="fs-btn" id="fullscreen" type="button" title="Toggle fullscreen" hidden><span>FULLSCREEN</span></button>
     </div>
 
@@ -57,13 +57,20 @@
                is open. -->
           <div class="state-menu" id="state-menu" role="dialog" aria-label="Save state" hidden>
             <p class="state-info" id="state-info"></p>
+            <!-- Slot rows 1..9 with their save times, built by main.js:
+                 the selector (tap, arrows or 1-9); SAVE, LOAD and DELETE
+                 act on the selected slot. -->
+            <div class="state-body">
+            <div class="state-slots" id="state-slots" role="group" aria-label="Slots"></div>
             <div class="state-grid">
               <button class="state-action" id="state-save" type="button">SAVE</button>
               <button class="state-action" id="state-load" type="button">LOAD</button>
+              <button class="state-action" id="state-delete" type="button" title="Delete the selected slot (tap twice)">DELETE</button>
               <button class="state-action" id="state-export" type="button" title="Download the current state as a .state file">EXPORT</button>
               <label class="state-action" title="Load a .state file from this device">IMPORT<input type="file" id="state-input" accept=".state,application/octet-stream"></label>
+              <button class="state-close" id="state-close" type="button" title="Back to the game (Escape)">BACK</button>
             </div>
-            <button class="state-close" id="state-close" type="button">BACK TO GAME</button>
+            </div>
           </div>
           <div class="toast" id="toast" role="status" aria-live="polite"></div>
         </div>
@@ -85,7 +92,7 @@
     <button class="btn pill start" data-button="START" aria-label="Start"><span>START</span></button>
     <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   </main>
-  <p class="hint">Keys: arrows, X = A, Z = B, Enter = Start, Shift = Select; V = Y, F = X, Q = L, E = R where the system has them; F2 saves the state, F4 loads it. Gamepads work too. Drop a ROM anywhere.</p>
+  <p class="hint">Keys: arrows, X = A, Z = B, Enter = Start, Shift = Select; V = Y, F = X, Q = L, E = R where the system has them; F3 = save slot menu, F2 saves the slot, F4 loads it. Gamepads work too. Drop a ROM anywhere.</p>
   <script type="module" src="main.js"></script>
 </body>
 </html>

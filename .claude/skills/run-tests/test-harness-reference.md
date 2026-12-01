@@ -102,7 +102,7 @@ workspace; there is no Python code or pytest here.
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
 | NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`; `fetch-apu-testdata.sh` still works) |
 | 65816 / SPC700 test data | `scripts/fetch-65816-testdata.sh [--cases 1000] [a9 a9.e]`, `scripts/fetch-spc700-testdata.sh` |
-| CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (about 50 s with a warm build, mostly the SNES smoke run) |
+| CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (a few minutes with a warm build, mostly the SNES smoke run) |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
 | APU unit tests | `cargo test -p nes-core apu::` |
 | NES save states | `cargo test -p nes-core save_state -- --nocapture` (unit tests plus `tests/save_state.rs` with the NES data present) |
@@ -120,6 +120,7 @@ workspace; there is no Python code or pytest here.
 | SNES DSP-1 (HLE) unit tests | `cargo test -p snes-dsp1` |
 | SNES Super FX (GSU) unit tests | `cargo test -p snes-superfx` |
 | SNES Super FX board (synthetic GSU cartridge) | `cargo test -p snes-core --test superfx`, plus `cargo test -p snes-core --lib superfx` |
+| SNES Super FX test ROMs (krom) | `cargo test --release -p snes-core --test gsu_suite -- --nocapture` (31 `GSUTest` PASS/FAIL ROMs plus 27 plot/fill demo hashes, `SNES_FILTER=XOR`; data under `testdata/snes-peterlemon/CHIP/GSU/`) |
 | SNES save states | `cargo test -p snes-core --test save_state` (ROM cases skip without `testdata/snes-peterlemon/`); component round trips: `cargo test -p snes-apu state`, `cargo test -p snes-dsp1 state` |
 | Save-state encoding unit tests | `cargo test -p retro-state` |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
@@ -161,7 +162,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `crates/snes-apu/**` | `cargo test -p snes-apu`, then `cargo test --release -p snes-core` (the APU drives `Snes`), then the full suite |
 | `crates/retro-state/**` | `cargo test -p retro-state`, then the full suite (every core's save states use it) |
-| `crates/snes-superfx/**` | `cargo test -p snes-superfx`, then the full suite |
+| `crates/snes-superfx/**` | `cargo test -p snes-superfx`, then `cargo test --release -p snes-core --test gsu_suite -- --nocapture` (all 31 `GSUTest` ROMs PASS, 27 demo hashes), then the full suite |
 | `crates/snes-dsp1/**` | `cargo test -p snes-dsp1`, then `cargo test --release -p snes-core` (its `dsp1_*` tests drive the chip through `SnesBus`), then the full suite |
 | `crates/snes-core/**`, `crates/wdc65816/**`, `scripts/fetch-snes-testdata.sh` | `cargo test --release -p snes-core -- --nocapture` with `testdata/snes-peterlemon/` present (23 CPU tests PASS), screenshots of changed PPU areas, then the full suite |
 | `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
@@ -245,10 +246,15 @@ case weekly and when `crates/mos6502` changes.
 - `snes-core`: `tests/system.rs` (10 hand-assembled ROM tests: cycle
   costs, NMI, DMA, STP/reset, APU ports, audio, frame size) and
   `tests/peterlemon.rs` (`cpu_tests`: all 23 krom CPU ROMs PASS in
-  about 1 s release; `smoke_all_roms`: 97 ROMs x 120 frames in about
-  25 s release; `screenshot_hashes`: 12 eye-checked PPU ROMs, frame
+  about 1 s release; `smoke_all_roms`: 155 ROMs (58 Super FX) x 120
+  frames in about 65 s release; `screenshot_hashes`: 12 eye-checked PPU ROMs, frame
   size and FNV-1a hash after 120 frames, including 512x224 pseudo
-  hi-res and 512x448 interlace; `controller_latency_follows_pad`).
+  hi-res and 512x448 interlace; `controller_latency_follows_pad`)
+  and `tests/gsu_suite.rs` (`gsu_tests`: the 31 krom Super FX
+  `GSUTest` ROMs, PASS/FAIL read from VRAM like `cpu_tests`, with a
+  `KNOWN_FAILURES` list that must stay exact; `gsu_demo_hashes`: the
+  27 `PlotPixel`/`PlotLine`/`FillPoly` demos, hashes checked against
+  the upstream PNGs; about 15 s together).
   The ROM runners print `skipping ...` without data. A changed hash
   prints the new value: inspect the `screenshot` example's PNG
   before updating the golden.

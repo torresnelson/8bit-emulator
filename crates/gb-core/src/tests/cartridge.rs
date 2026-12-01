@@ -449,6 +449,56 @@ fn rtc_footer_halted_clock_does_not_advance() {
 }
 
 #[test]
+fn reset_keeps_the_rtc_running() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    let cart = &mut gb.bus.cartridge;
+    cart.write(0x0000, 0x0A);
+    // Live clock 4 days 03:20:10 with the day carry set; latch it,
+    // then run 2.25 s so live and latched differ and a second is part
+    // way through.
+    for (reg, value) in [(0x08, 10), (0x09, 20), (0x0A, 3), (0x0B, 4), (0x0C, 0x80)] {
+        cart.write(0x4000, reg);
+        cart.write(0xA000, value);
+    }
+    latch(cart);
+    cart.tick(CLOCK_HZ * 2 + CLOCK_HZ / 4);
+    let (live, latched) = (cart.mbc().rtc(), cart.mbc().rtc_latched());
+    assert_eq!(live.unwrap().seconds, 12);
+    assert_eq!(cart.mbc().rtc_phase(), CLOCK_HZ / 4);
+
+    gb.reset();
+    let cart = &mut gb.bus.cartridge;
+    assert_eq!(cart.mbc().rtc(), live);
+    assert_eq!(cart.mbc().rtc_latched(), latched);
+    assert_eq!(cart.mbc().rtc_phase(), CLOCK_HZ / 4);
+    assert!(cart.mbc().rtc().unwrap().carry);
+    // Banking and RAM enable start over; the clock keeps the phase.
+    assert_eq!(cart.read(0xA000), 0xFF);
+    cart.tick(CLOCK_HZ * 3 / 4 - 1);
+    assert_eq!(cart.mbc().rtc().unwrap().seconds, 12);
+    cart.tick(1);
+    assert_eq!(cart.mbc().rtc().unwrap().seconds, 13);
+
+    // A halted clock stays halted across the reset.
+    cart.write(0x0000, 0x0A);
+    cart.write(0x4000, 0x0C);
+    cart.write(0xA000, 0x40);
+    gb.reset();
+    let cart = &mut gb.bus.cartridge;
+    assert!(cart.mbc().rtc().unwrap().halt);
+    cart.tick(CLOCK_HZ * 5);
+    assert_eq!(cart.mbc().rtc().unwrap().seconds, 13);
+}
+
+#[test]
+fn reset_leaves_boards_without_a_clock_alone() {
+    let mut gb = GameBoy::new(&rom_image(0x03, 1, 3)).unwrap();
+    gb.reset();
+    assert!(gb.bus.cartridge.mbc().rtc().is_none());
+    assert_eq!(gb.bus.cartridge.mbc().rtc_phase(), 0);
+}
+
+#[test]
 fn rtc_footer_accepts_32_bit_timestamp_variant() {
     let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
     let f = footer([0, 0, 0, 0, 0], T0);

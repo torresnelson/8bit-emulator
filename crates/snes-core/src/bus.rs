@@ -30,9 +30,10 @@ use alloc::vec::Vec;
 
 use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
 use snes_dsp1::{Dsp1, Dsp1Map, Dsp1Port};
+use snes_superfx::{GamePak, Gsu, ROM_VECTORS};
 
 use crate::apu_port::{ApuLatches, ApuPort};
-use crate::cartridge::{Cartridge, Region};
+use crate::cartridge::{CartAddr, Cartridge, Region};
 use crate::dma::DmaChannel;
 use crate::joypad::Joypad;
 use crate::ppu::{Ppu, inidisp};
@@ -97,6 +98,26 @@ impl Dsp1Board {
     }
 }
 
+/// A Super FX (GSU) on the cartridge board. Its Game Pak RAM is the
+/// cartridge SRAM ([`Cartridge::sram`]).
+///
+/// The GSU runs behind the master clock and is caught up
+/// ([`SnesBus::sync_gsu`]) before every SNES access to its registers or
+/// to the Game Pak ROM/RAM, and before every CPU instruction so its IRQ
+/// reaches the CPU in time. The GSU runs from the cartridge's own
+/// 21.477 MHz crystal, so on PAL consoles the elapsed master cycles are
+/// rescaled to that clock; the clock speed (`CLSR`) is applied by the
+/// GSU core.
+#[derive(Debug, Clone)]
+pub struct SuperFxBoard {
+    pub gsu: Gsu,
+    /// Master clock the GSU has been run up to.
+    pub(crate) last_clock: u64,
+    /// PAL only: remainder of the PAL master -> GSU clock conversion,
+    /// in units of `1 / MASTER_CLOCK_PAL` GSU cycles.
+    pub(crate) pal_frac: u64,
+}
+
 /// The system bus. `A` is the sound side of `$2140-$2143` (default:
 /// plain latches).
 #[derive(Debug, Clone)]
@@ -105,6 +126,8 @@ pub struct SnesBus<A: ApuPort = ApuLatches> {
     pub cart: Cartridge,
     /// DSP-1 coprocessor on DSP boards ([`Cartridge::dsp1_map`]).
     pub dsp1: Option<Dsp1Board>,
+    /// Super FX on GSU boards ([`Cartridge::has_superfx`]).
+    pub superfx: Option<SuperFxBoard>,
     pub ppu: Ppu,
     pub joypads: [Joypad; 2],
     pub apu: A,
@@ -159,10 +182,16 @@ impl<A: ApuPort> SnesBus<A> {
             map,
             rom_size: cart.rom().len(),
         });
+        let superfx = cart.has_superfx().then(|| SuperFxBoard {
+            gsu: Gsu::new(),
+            last_clock: 0,
+            pal_frac: 0,
+        });
         SnesBus {
             wram: vec![0; WRAM_SIZE],
             cart,
             dsp1,
+            superfx,
             ppu,
             joypads: [Joypad::new(); 2],
             apu,
@@ -340,9 +369,76 @@ impl<A: ApuPort> SnesBus<A> {
     }
 
     /// IRQ line level: the H/V timer flag (`TIMEUP`), held until `$4211`
-    /// is read or the timer IRQs are disabled.
+    /// is read or the timer IRQs are disabled, or'ed with the Super FX
+    /// IRQ (raised by `STOP` unless `CFGR` masks it, cleared by reading
+    /// `SFR` at `$3031`). Call [`SnesBus::sync_gsu`] first for an
+    /// up-to-date GSU line.
     pub fn irq_line(&self) -> bool {
-        self.timeup
+        self.timeup || self.superfx.as_ref().is_some_and(|fx| fx.gsu.irq_line())
+    }
+
+    /// Runs the Super FX (if any) up to the current master clock.
+    pub fn sync_gsu(&mut self) {
+        let Some(fx) = &mut self.superfx else {
+            return;
+        };
+        let delta = self.master.saturating_sub(fx.last_clock);
+        if delta == 0 {
+            return;
+        }
+        fx.last_clock = self.master;
+        let cycles = match self.region {
+            Region::Ntsc => delta,
+            Region::Pal => {
+                let acc = fx.pal_frac + delta * u64::from(MASTER_CLOCK_NTSC);
+                fx.pal_frac = acc % u64::from(MASTER_CLOCK_PAL);
+                acc / u64::from(MASTER_CLOCK_PAL)
+            }
+        };
+        let (rom, ram) = self.cart.rom_and_sram_mut();
+        fx.gsu.run(&mut GamePak { rom, ram }, cycles);
+    }
+
+    /// `$3000-$34FF` in banks `$00-$3F`/`$80-$BF` on a Super FX board.
+    fn is_gsu_io(&self, addr: u32) -> bool {
+        self.superfx.is_some() && addr & 0x40_0000 == 0 && (0x3000..0x3500).contains(&(addr as u16))
+    }
+
+    /// Cartridge read; on Super FX boards after catching the GSU up,
+    /// with its bus arbitration: while the GSU owns the ROM (`SCMR`
+    /// `RON`) every ROM read returns [`ROM_VECTORS`], so the 65816
+    /// vectors point into WRAM; while it owns the RAM (`RAN`) RAM reads
+    /// are open bus (fullsnes "SNES Cart GSU-n").
+    fn cart_read(&mut self, addr: u32) -> Option<u8> {
+        if self.superfx.is_none() {
+            return self.cart.read(addr);
+        }
+        self.sync_gsu();
+        self.superfx_cart_read(addr)
+    }
+
+    /// Super FX cartridge read without catching the GSU up.
+    fn superfx_cart_read(&self, addr: u32) -> Option<u8> {
+        let gsu = self.superfx.as_ref().map(|fx| &fx.gsu);
+        match self.cart.decode(addr) {
+            CartAddr::Rom(_) if gsu.is_some_and(Gsu::rom_owned) => {
+                Some(ROM_VECTORS[(addr & 0xF) as usize])
+            }
+            CartAddr::Sram(_) if gsu.is_some_and(Gsu::ram_owned) => None,
+            _ => self.cart.read(addr),
+        }
+    }
+
+    /// Cartridge write; Super FX boards drop RAM writes while the GSU
+    /// owns the RAM.
+    fn cart_write(&mut self, addr: u32, value: u8) {
+        if self.superfx.is_some() {
+            self.sync_gsu();
+            if self.superfx.as_ref().is_some_and(|fx| fx.gsu.ram_owned()) {
+                return;
+            }
+        }
+        self.cart.write(addr, value);
     }
 
     /// Master cycles HDMA took since the last call; the CPU should be
@@ -400,6 +496,10 @@ impl<A: ApuPort> SnesBus<A> {
         if bank & 0xFE == 0x7E {
             return Some(self.wram[(addr & 0x1FFFF) as usize]);
         }
+        if self.is_gsu_io(addr) {
+            self.sync_gsu();
+            return self.superfx.as_mut().map(|fx| fx.gsu.read_io(off));
+        }
         if let Some(dsp) = &mut self.dsp1
             && let Some(port) = dsp.port(addr)
         {
@@ -409,7 +509,7 @@ impl<A: ApuPort> SnesBus<A> {
             });
         }
         if bank & 0x40 != 0 {
-            return self.cart.read(addr);
+            return self.cart_read(addr);
         }
         match off {
             0x0000..=0x1FFF => Some(self.wram[usize::from(off)]),
@@ -419,7 +519,7 @@ impl<A: ApuPort> SnesBus<A> {
             0x4200..=0x421F => self.read_cpu_reg(off),
             0x4300..=0x437F => self.read_dma_reg(off),
             0x2000..=0x5FFF => None,
-            _ => self.cart.read(addr),
+            _ => self.cart_read(addr),
         }
     }
 
@@ -434,6 +534,13 @@ impl<A: ApuPort> SnesBus<A> {
             self.wram[(addr & 0x1FFFF) as usize] = value;
             return;
         }
+        if self.is_gsu_io(addr) {
+            self.sync_gsu();
+            if let Some(fx) = &mut self.superfx {
+                fx.gsu.write_io(off, value);
+            }
+            return;
+        }
         if let Some(dsp) = &mut self.dsp1
             && let Some(port) = dsp.port(addr)
         {
@@ -443,7 +550,7 @@ impl<A: ApuPort> SnesBus<A> {
             return;
         }
         if bank & 0x40 != 0 {
-            self.cart.write(addr, value);
+            self.cart_write(addr, value);
             return;
         }
         match off {
@@ -457,18 +564,27 @@ impl<A: ApuPort> SnesBus<A> {
             0x4200..=0x421F => self.write_cpu_reg(off, value),
             0x4300..=0x437F => self.write_dma_reg(off, value),
             0x2000..=0x5FFF => {}
-            _ => self.cart.write(addr, value),
+            _ => self.cart_write(addr, value),
         }
     }
 
     /// Reads without side effects where possible (debuggers, traces):
-    /// WRAM and cartridge only, I/O reads as open bus.
+    /// WRAM, cartridge and the Super FX registers (as last synced), other
+    /// I/O reads as open bus.
     pub fn peek(&self, addr: u32) -> u8 {
         let addr = addr & 0xFF_FFFF;
         let bank = (addr >> 16) as u8;
         let off = addr as u16;
         if bank & 0xFE == 0x7E {
             return self.wram[(addr & 0x1FFFF) as usize];
+        }
+        if let Some(fx) = &self.superfx {
+            if self.is_gsu_io(addr) {
+                return fx.gsu.peek_io(off);
+            }
+            if bank & 0x40 != 0 || off >= 0x6000 {
+                return self.superfx_cart_read(addr).unwrap_or(self.mdr);
+            }
         }
         if let Some(dsp) = &self.dsp1 {
             match dsp.port(addr) {
@@ -611,11 +727,16 @@ impl<A: ApuPort> SnesBus<A> {
     /// return to their power-on values, pending NMI/IRQ and DMA are
     /// dropped and the PPU enters forced blank. WRAM, VRAM, the DMA
     /// channel registers, the cartridge and the clock are kept, as on
-    /// hardware; a DSP-1 resets (its RESET pin follows the console's).
-    /// The sound side is reset by the caller.
+    /// hardware; a DSP-1 or Super FX resets (its RESET pin follows the
+    /// console's; the Game Pak RAM keeps its contents). The sound side
+    /// is reset by the caller.
     pub fn reset_io(&mut self) {
         if let Some(dsp) = &mut self.dsp1 {
             dsp.chip.reset();
+        }
+        if let Some(fx) = &mut self.superfx {
+            fx.gsu.reset();
+            fx.last_clock = self.master;
         }
         self.nmitimen = 0;
         self.wrio = 0xFF;
@@ -642,8 +763,10 @@ impl<A: ApuPort> SnesBus<A> {
     }
 }
 
-/// Save states. Layout: WRAM, cartridge SRAM, the DSP-1 (when the board
-/// has one), the PPU, both pads, the sound side, the DMA channels, the
+/// Save states. Layout: WRAM, cartridge SRAM (the Game Pak RAM on Super
+/// FX boards), the DSP-1 (when the board has one), the GSU and its
+/// catch-up clock and PAL remainder (Super FX boards only, no presence flag, so other
+/// boards keep the layout of version 1), the PPU, both pads, the sound side, the DMA channels, the
 /// CPU I/O registers in declaration order, then the clock (master
 /// cycle, position in the line, line, unpaid HDMA time). The cartridge
 /// ROM and the region are not stored: they come from the loaded ROM.
@@ -654,6 +777,11 @@ impl<A: ApuPort + Snapshot> Snapshot for SnesBus<A> {
         w.write_bool(self.dsp1.is_some());
         if let Some(dsp) = &self.dsp1 {
             dsp.chip.save(w);
+        }
+        if let Some(fx) = &self.superfx {
+            fx.gsu.save(w);
+            w.write_u64(fx.last_clock);
+            w.write_u64(fx.pal_frac);
         }
         self.ppu.save(w);
         for pad in &self.joypads {
@@ -700,6 +828,15 @@ impl<A: ApuPort + Snapshot> Snapshot for SnesBus<A> {
         ensure(r.read_bool()? == self.dsp1.is_some(), "DSP-1 presence")?;
         if let Some(dsp) = &mut self.dsp1 {
             dsp.chip.load(r)?;
+        }
+        if let Some(fx) = &mut self.superfx {
+            fx.gsu.load(r)?;
+            fx.last_clock = r.read_u64()?;
+            fx.pal_frac = r.read_u64()?;
+            ensure(
+                fx.pal_frac < u64::from(MASTER_CLOCK_PAL),
+                "PAL GSU clock remainder",
+            )?;
         }
         self.ppu.load(r)?;
         for pad in &mut self.joypads {

@@ -64,6 +64,8 @@ SNES
   DSP-1 games boot (#52).
 - `snes-superfx` Super FX (GSU-1/GSU-2) core: instruction set, code
   cache, ROM/RAM buffers, pixel caches and save states.
+- Super FX boards run in `snes-core`: memory map, RON/RAN bus
+  arbitration, GSU catch-up and IRQ, save states (Yoshi's Island).
 - Screenshot hash and `ControllerLatency` tests on krom's ROMs (#51).
 
 Frontends

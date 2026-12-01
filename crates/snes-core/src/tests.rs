@@ -85,13 +85,14 @@ fn flags_coprocessor_without_panicking() {
     rom[LOROM_HEADER + 0x16] = 0x15; // Super FX + RAM + battery
     let cart = Cartridge::from_bytes(&rom).unwrap();
     assert_eq!(cart.header.coprocessor, Some(Coprocessor::SuperFx));
-    assert_eq!(
-        cart.require_supported(),
-        Err(Error::UnsupportedCoprocessor(Coprocessor::SuperFx))
-    );
+    assert!(cart.require_supported().is_ok());
     rom[LOROM_HEADER + 0x16] = 0x35;
     let cart = Cartridge::from_bytes(&rom).unwrap();
     assert_eq!(cart.header.coprocessor, Some(Coprocessor::Sa1));
+    assert_eq!(
+        cart.require_supported(),
+        Err(Error::UnsupportedCoprocessor(Coprocessor::Sa1))
+    );
 }
 
 #[test]
@@ -155,6 +156,109 @@ fn hirom_mapping_and_sram() {
     cart.write(0x20_6001, 0x42);
     assert_eq!(cart.read(0xA0_6001), Some(0x42));
     assert_eq!(cart.sram()[1], 0x42);
+}
+
+// ---- Super FX -----------------------------------------------------------
+
+/// A 1M Super FX image (chipset `$15`) with the given expansion RAM
+/// size byte (`$FFBD`, used when `$FFDA` is `$33`) and SRAM byte.
+fn superfx_rom(exp: Option<u8>, sram_exp: u8) -> Vec<u8> {
+    let mut rom = make_rom(MapMode::LoRom, 0x10_0000, sram_exp, 1);
+    rom[LOROM_HEADER + 0x16] = 0x15;
+    if let Some(e) = exp {
+        rom[LOROM_HEADER + 0x1A] = 0x33;
+        rom[LOROM_HEADER - 3] = e;
+    }
+    rom
+}
+
+#[test]
+fn superfx_game_pak_ram_size_from_header() {
+    // Yoshi's Island: $FFD8 = 0, $FFBD = 5 (32K).
+    let cart = Cartridge::from_bytes(&superfx_rom(Some(5), 0)).unwrap();
+    assert_eq!(cart.header.expansion_ram_size, 0x8000);
+    assert_eq!(cart.sram().len(), 0x8000);
+    // `$FFBD` without the `$33` marker is not a size.
+    let mut rom = superfx_rom(Some(5), 0);
+    rom[LOROM_HEADER + 0x1A] = 0x01;
+    let cart = Cartridge::from_bytes(&rom).unwrap();
+    assert_eq!(cart.header.expansion_ram_size, 0);
+    assert_eq!(cart.sram().len(), DEFAULT_SUPERFX_RAM_SIZE);
+    // SRAM byte, and the 128K cap.
+    let cart = Cartridge::from_bytes(&superfx_rom(None, 6)).unwrap();
+    assert_eq!(cart.sram().len(), 0x1_0000);
+    let cart = Cartridge::from_bytes(&superfx_rom(Some(9), 0)).unwrap();
+    assert_eq!(cart.sram().len(), MAX_SUPERFX_RAM_SIZE);
+    // Plain boards ignore the expansion size.
+    let mut rom = superfx_rom(Some(5), 0);
+    rom[LOROM_HEADER + 0x16] = 0x02;
+    let cart = Cartridge::from_bytes(&rom).unwrap();
+    assert!(!cart.has_superfx());
+    assert!(cart.sram().is_empty());
+}
+
+#[test]
+fn superfx_memory_map() {
+    let mut rom = superfx_rom(Some(5), 0);
+    rom[0x1_8000 + 0x1234] = 0xAB; // LoROM $03:$9234, linear $41:$9234
+    let mut cart = Cartridge::from_bytes(&rom).unwrap();
+    assert_eq!(cart.read(0x03_9234), Some(0xAB));
+    assert_eq!(cart.read(0x83_9234), Some(0xAB));
+    assert_eq!(cart.read(0x41_9234), Some(0xAB));
+    assert_eq!(cart.read(0xC1_9234), Some(0xAB));
+    // Game Pak RAM at $70-$71 (32K mirrors), first 8K at $6000.
+    cart.write(0x70_1001, 0x11);
+    assert_eq!(cart.read(0x00_7001), Some(0x11));
+    assert_eq!(cart.read(0xBF_7001), Some(0x11));
+    assert_eq!(cart.read(0xF0_1001), Some(0x11));
+    assert_eq!(cart.read(0x71_9001), Some(0x11));
+    cart.write(0x20_6002, 0x22);
+    assert_eq!(cart.sram()[2], 0x22);
+    // Nothing at $00-$3F:$0000-$5FFF, $60-$6F, $72-$7D.
+    assert_eq!(cart.decode(0x00_4000), CartAddr::None);
+    assert_eq!(cart.decode(0x60_0000), CartAddr::None);
+    assert_eq!(cart.decode(0x72_0000), CartAddr::None);
+}
+
+#[test]
+fn superfx_registers_and_bus_arbitration() {
+    let mut rom = superfx_rom(Some(5), 0);
+    rom[0x7FEE] = 0x34;
+    let mut bus = SnesBus::new(Cartridge::from_bytes(&rom).unwrap());
+    assert!(bus.dsp1.is_none());
+    // R0 through both register windows; nothing in bank $40.
+    bus.write(0x00_3000, 0x12);
+    bus.write(0x80_3001, 0x34);
+    assert_eq!(bus.superfx.as_ref().unwrap().gsu.reg(0), 0x3412);
+    assert_eq!(bus.read(0xBF_3000), 0x12);
+    assert_eq!(bus.peek(0x00_3001), 0x34);
+    // Cache RAM window.
+    bus.write(0x00_3100, 0x5A);
+    assert_eq!(bus.read(0x00_3100), 0x5A);
+    bus.write(0x70_0000, 0x77);
+    assert_eq!(bus.read(0x00_FFEE), 0x34);
+    assert_eq!(bus.read(0x70_0000), 0x77);
+
+    // Start the GSU at R15 = $8000 with RON and RAN. The bus clock does
+    // not move in this test, so it stays running.
+    bus.write(0x00_303A, 0x18);
+    bus.write(0x00_301E, 0x00);
+    bus.write(0x00_301F, 0x80);
+    let fx = bus.superfx.as_ref().unwrap();
+    assert!(fx.gsu.running() && fx.gsu.rom_owned() && fx.gsu.ram_owned());
+    assert_eq!(bus.read(0x00_FFEE), 0x0C, "dummy IRQ vector");
+    assert_eq!(bus.read(0x40_FFEA), 0x08, "dummy NMI vector");
+    assert_eq!(bus.peek(0x00_FFEE), 0x0C);
+    bus.mdr = 0x99;
+    assert_eq!(bus.read(0x70_0000), 0x99, "RAM is open bus");
+    bus.write(0x70_0000, 0x55);
+    assert_eq!(bus.cart.sram()[0], 0x77, "RAM writes dropped");
+
+    // The console reset stops the GSU and hands the buses back.
+    bus.reset_io();
+    assert!(!bus.superfx.as_ref().unwrap().gsu.running());
+    assert_eq!(bus.read(0x00_FFEE), 0x34);
+    assert_eq!(bus.read(0x70_0000), 0x77);
 }
 
 // ---- Bus memory map ----------------------------------------------------

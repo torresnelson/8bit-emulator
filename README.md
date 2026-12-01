@@ -754,9 +754,19 @@ rendered for one second each.
 joypads). It mirrors `Nes` and `GameBoy`:
 
 - `Snes::new(rom)` loads a `.sfc`/`.smc` image (copier header optional)
-  and rejects coprocessor boards (Super FX, SA-1, DSP-2/3/4, ...) with
+  and rejects coprocessor boards (SA-1, DSP-2/3/4, ...) with
   `Error::UnsupportedCoprocessor`. DSP-1 boards run with `snes-dsp1`
-  (see below).
+  and Super FX boards with `snes-superfx` (see below).
+- Super FX boards (Yoshi's Island, Star Fox, ...): `SnesBus::superfx`
+  holds the GSU; its registers and cache sit at `$3000-$34FF`, the
+  Game Pak RAM (size from the extended header, `$FFBD`) is the
+  cartridge SRAM at `$70-$71` and `$6000-$7FFF`, and the ROM is mapped
+  LoROM style and linearly at `$40-$5F`. The GSU is caught up to the
+  master clock before each CPU instruction and each access to its
+  registers or the Game Pak (on its own 21.477 MHz clock on PAL
+  consoles); while it owns the ROM (`SCMR` RON) the SNES reads the
+  dummy vectors, while it owns the RAM (RAN) RAM is open bus. Its IRQ
+  goes to the CPU, and save states include it.
 - `run_frame()` runs to the next VBlank (capped at two frame times),
   `framebuffer()` is `width()` x `height()` `0x00RRGGBB` pixels: 256
   wide, or 512 when a line of the frame is hi-res (BG modes 5/6 or

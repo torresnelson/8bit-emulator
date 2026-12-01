@@ -3,7 +3,8 @@
 //! A state is the `retro-state` header (system tag `SNES`, version
 //! [`STATE_VERSION`], CRC-32 of the ROM without a copier header)
 //! followed by the 65816 registers and latches and then the whole bus:
-//! WRAM, SRAM, the DSP-1, the PPU with its frame buffer, the pads, the
+//! WRAM, SRAM (the Game Pak RAM on Super FX boards), the DSP-1, the
+//! Super FX GSU (registers, caches, buffers, catch-up clock), the PPU with its frame buffer, the pads, the
 //! sound module (SPC700, ARAM, S-SMP registers and timers, S-DSP voices
 //! and echo, catch-up counters), the DMA channels, the CPU I/O
 //! registers and the master clock position. The ROM itself is not
@@ -59,6 +60,15 @@ impl Snes {
                 && master - last <= 4 * u64::from(MASTER_CYCLES_PER_LINE * u32::from(LINES_PAL)),
             "APU clock position",
         )?;
+        // Same for the GSU (a long DMA can leave it behind).
+        if let Some(fx) = &next.bus.superfx {
+            ensure(
+                fx.last_clock <= master
+                    && master - fx.last_clock
+                        <= 4 * u64::from(MASTER_CYCLES_PER_LINE * u32::from(LINES_PAL)),
+                "GSU clock position",
+            )?;
+        }
         *self = next;
         Ok(())
     }

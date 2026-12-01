@@ -318,6 +318,41 @@ impl Cartridge {
         Ok(())
     }
 
+    /// True if the board has an MBC3 clock (cartridge types `$0F` and
+    /// `$10`).
+    pub fn has_rtc(&self) -> bool {
+        self.header.cart_type.rtc && self.mbc.rtc().is_some()
+    }
+
+    /// The 48-byte RTC footer for a `.sav` (see
+    /// [`mbc::encode_rtc_footer`]), or `None` without a clock.
+    pub fn rtc_footer(&self, now_unix: u64) -> Option<[u8; mbc::RTC_FOOTER_SIZE]> {
+        if !self.has_rtc() {
+            return None;
+        }
+        let live = self.mbc.rtc()?;
+        let latched = self.mbc.rtc_latched()?;
+        Some(mbc::encode_rtc_footer(&live, &latched, now_unix))
+    }
+
+    /// Restores the clock from a 48- or 44-byte footer and advances the
+    /// live clock by the host time since it was saved, unless halted.
+    /// A saved time after `now_unix` advances nothing.
+    pub fn load_rtc_footer(&mut self, footer: &[u8], now_unix: u64) -> Result<(), Error> {
+        if !self.has_rtc() {
+            return Err(Error::NoRtc);
+        }
+        let (mut live, latched, saved) =
+            mbc::decode_rtc_footer(footer).ok_or(Error::RtcFooterSize {
+                actual: footer.len(),
+            })?;
+        if !live.halt {
+            live.advance_seconds(now_unix.saturating_sub(saved));
+        }
+        self.mbc.set_rtc_registers(live, latched);
+        Ok(())
+    }
+
     /// All external RAM (empty without RAM).
     pub fn ram(&self) -> &[u8] {
         &self.mem.ram

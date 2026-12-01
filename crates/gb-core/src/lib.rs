@@ -162,6 +162,10 @@ pub enum Error {
     NoBatteryRam,
     /// A save file does not match the cartridge RAM size.
     SaveSize { expected: usize, actual: usize },
+    /// The cartridge has no real-time clock to load a footer into.
+    NoRtc,
+    /// An RTC footer is not 48 or 44 bytes long.
+    RtcFooterSize { actual: usize },
     /// The CPU hit an unused opcode (real hardware locks up).
     Cpu(sm83::Error),
 }
@@ -180,6 +184,10 @@ impl fmt::Display for Error {
             Error::NoBatteryRam => write!(f, "cartridge has no battery-backed RAM"),
             Error::SaveSize { expected, actual } => {
                 write!(f, "save is {actual} bytes, cartridge RAM is {expected}")
+            }
+            Error::NoRtc => write!(f, "cartridge has no real-time clock"),
+            Error::RtcFooterSize { actual } => {
+                write!(f, "RTC footer is {actual} bytes, expected 48 or 44")
             }
             Error::Cpu(e) => write!(f, "CPU stopped: {e}"),
         }

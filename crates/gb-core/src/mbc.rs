@@ -127,6 +127,67 @@ pub trait Mbc: fmt::Debug + MbcClone + Snapshot {
     fn set_rtc(&mut self, rtc: Rtc) {
         let _ = rtc;
     }
+
+    /// Latched RTC registers (what the CPU reads), on boards with a
+    /// clock.
+    fn rtc_latched(&self) -> Option<Rtc> {
+        None
+    }
+
+    /// Restores the live and latched RTC registers from a battery save
+    /// and restarts the current second (ignored without a clock).
+    fn set_rtc_registers(&mut self, live: Rtc, latched: Rtc) {
+        let _ = (live, latched);
+    }
+}
+
+/// Size of the RTC footer appended to a `.sav` (64-bit timestamp).
+pub const RTC_FOOTER_SIZE: usize = 48;
+/// Size of the older footer variant with a 32-bit timestamp.
+pub const RTC_FOOTER_SIZE_32: usize = 44;
+
+/// Encodes the VBA-M / BGB / mGBA / SameBoy RTC footer: little-endian
+/// `u32` S, M, H, DL, DH of the live clock, the same five for the
+/// latched clock, then the host time as a `u64` in seconds since the
+/// epoch. DH is the `$0C` register: bit 0 day bit 8, bit 6 halt,
+/// bit 7 day carry.
+pub fn encode_rtc_footer(live: &Rtc, latched: &Rtc, now_unix: u64) -> [u8; RTC_FOOTER_SIZE] {
+    let mut out = [0; RTC_FOOTER_SIZE];
+    let regs = (0x08..=0x0C)
+        .map(|r| live.register(r))
+        .chain((0x08..=0x0C).map(|r| latched.register(r)));
+    for (chunk, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(regs) {
+        chunk.copy_from_slice(&u32::from(value).to_le_bytes());
+    }
+    out[40..].copy_from_slice(&now_unix.to_le_bytes());
+    out
+}
+
+/// Decodes a 48-byte (`u64` timestamp) or 44-byte (`u32` timestamp)
+/// RTC footer into (live, latched, saved time). Register values are
+/// masked like CPU writes. `None` for any other length.
+pub fn decode_rtc_footer(footer: &[u8]) -> Option<(Rtc, Rtc, u64)> {
+    let word = |i: usize| {
+        let b = &footer[4 * i..4 * i + 4];
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    };
+    let saved = match footer.len() {
+        RTC_FOOTER_SIZE => {
+            let b = &footer[40..48];
+            u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+        }
+        RTC_FOOTER_SIZE_32 => u64::from(word(10)),
+        _ => return None,
+    };
+    let clock = |first: usize| {
+        let mut rtc = Rtc::default();
+        for (i, reg) in (0x08..=0x0C).enumerate() {
+            // Values are bytes stored in 32-bit slots; keep the low byte.
+            rtc.set_register(reg, word(first + i) as u8);
+        }
+        rtc
+    };
+    Some((clock(0), clock(5), saved))
 }
 
 /// Lets `Box<dyn Mbc>` be cloned; implemented for every `Clone` MBC.
@@ -390,6 +451,41 @@ impl Rtc {
             self.carry = true;
         }
     }
+
+    /// Counts `n` seconds at once (for host time that passed while the
+    /// emulator was off), with the same carries as `n` calls of
+    /// [`Rtc::advance_second`]. Any `n` is fine: the day counter wraps
+    /// at 512 and sets the carry flag, as on hardware.
+    pub fn advance_seconds(&mut self, mut n: u64) {
+        // Out-of-range counters count up to their bit limit and wrap
+        // without a carry: step one second at a time until all are in
+        // range (at most 8 hours of steps).
+        while n > 0 && (self.seconds >= 60 || self.minutes >= 60 || self.hours >= 24) {
+            self.advance_second();
+            n -= 1;
+        }
+        if n == 0 {
+            return;
+        }
+        let day = 24 * 60 * 60;
+        let mut days = n / day;
+        let mut time = u64::from(self.hours) * 3600
+            + u64::from(self.minutes) * 60
+            + u64::from(self.seconds)
+            + n % day;
+        if time >= day {
+            time -= day;
+            days += 1;
+        }
+        let days = u64::from(self.days) + days;
+        if days > 0x1FF {
+            self.carry = true;
+        }
+        self.days = (days & 0x1FF) as u16;
+        self.hours = (time / 3600) as u8;
+        self.minutes = (time / 60 % 60) as u8;
+        self.seconds = (time % 60) as u8;
+    }
 }
 
 /// MBC3: up to 2 MiB ROM, 32 KiB RAM (64 KiB on MBC30) and an optional
@@ -502,6 +598,16 @@ impl Mbc for Mbc3 {
 
     fn set_rtc(&mut self, rtc: Rtc) {
         self.rtc = rtc;
+    }
+
+    fn rtc_latched(&self) -> Option<Rtc> {
+        Some(self.latched)
+    }
+
+    fn set_rtc_registers(&mut self, live: Rtc, latched: Rtc) {
+        self.rtc = live;
+        self.latched = latched;
+        self.subsecond = 0;
     }
 }
 

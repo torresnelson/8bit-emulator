@@ -330,6 +330,157 @@ fn mbc3_rtc_state_is_readable_for_saves() {
     assert!(plain.mbc().rtc().is_none());
 }
 
+// ---- RTC .sav footer ----
+
+const T0: u64 = 1_700_000_000;
+
+/// Little-endian `u32` word `i` of a footer.
+fn footer_word(f: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([f[4 * i], f[4 * i + 1], f[4 * i + 2], f[4 * i + 3]])
+}
+
+/// A footer with live clock `live` (S, M, H, DL, DH), latched all zero.
+fn footer(live: [u32; 5], saved: u64) -> [u8; 48] {
+    let mut f = [0u8; 48];
+    for (i, v) in live.iter().enumerate() {
+        f[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    f[40..].copy_from_slice(&saved.to_le_bytes());
+    f
+}
+
+fn live_words(gb: &GameBoy, now: u64) -> [u32; 5] {
+    let f = gb.rtc_footer(now).unwrap();
+    core::array::from_fn(|i| footer_word(&f, i))
+}
+
+#[test]
+fn rtc_footer_round_trips_live_latched_and_time() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    assert!(gb.has_rtc());
+    // Live 1d 02:03:04 with day bit 8 set, latched 00:00:09.
+    let mut f = footer([4, 3, 2, 1, 0x01], T0);
+    f[20..24].copy_from_slice(&9u32.to_le_bytes());
+    gb.load_rtc_footer(&f, T0).unwrap();
+    assert_eq!(gb.rtc_footer(T0).unwrap(), f);
+    let mut other = GameBoy::new(&rom_image(0x0F, 1, 0)).unwrap();
+    assert!(other.has_rtc());
+    other
+        .load_rtc_footer(&gb.rtc_footer(T0 + 5).unwrap(), T0 + 5)
+        .unwrap();
+    assert_eq!(other.rtc_footer(T0 + 5), gb.rtc_footer(T0 + 5));
+    // The CPU reads the latched copy.
+    let mut cart = mbc3_rtc_cart();
+    cart.load_rtc_footer(&f, T0).unwrap();
+    assert_eq!(read_rtc(&mut cart, 0x08), 9);
+    latch(&mut cart);
+    assert_eq!(read_rtc(&mut cart, 0x08), 4);
+    assert_eq!(read_rtc(&mut cart, 0x0C), 0x01);
+}
+
+#[test]
+fn rtc_footer_advances_by_host_time_with_carries() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    // 0d 23:59:58 + 3 s -> 1d 00:00:01.
+    gb.load_rtc_footer(&footer([58, 59, 23, 0, 0], T0), T0 + 3)
+        .unwrap();
+    assert_eq!(live_words(&gb, T0), [1, 0, 0, 1, 0]);
+    // 255d 23:00:00 + 1 h 1 min 1 s -> day 256 (DH bit 0).
+    gb.load_rtc_footer(&footer([0, 0, 23, 255, 0], T0), T0 + 3661)
+        .unwrap();
+    assert_eq!(live_words(&gb, T0), [1, 1, 0, 0, 0x01]);
+    // 511d 23:59:59 + 2 s -> day 0 with the carry flag (DH bit 7).
+    gb.load_rtc_footer(&footer([59, 59, 23, 255, 0x01], T0), T0 + 2)
+        .unwrap();
+    assert_eq!(live_words(&gb, T0), [1, 0, 0, 0, 0x80]);
+    // Ten years away: wraps, carry set, time of day still exact.
+    let gap = 3650 * 86_400 + 7;
+    gb.load_rtc_footer(&footer([0, 0, 0, 0, 0], T0), T0 + gap)
+        .unwrap();
+    assert_eq!(live_words(&gb, T0), [7, 0, 0, 66, 0x80]);
+    // A save from the future does not run the clock backwards.
+    gb.load_rtc_footer(&footer([5, 0, 0, 0, 0], T0), T0 - 100)
+        .unwrap();
+    assert_eq!(live_words(&gb, T0), [5, 0, 0, 0, 0]);
+}
+
+#[test]
+fn rtc_advance_seconds_matches_single_steps() {
+    // Out-of-range counters wrap without carry before the fast path.
+    for start in [
+        Rtc {
+            seconds: 62,
+            minutes: 59,
+            hours: 23,
+            days: 0x1FF,
+            ..Rtc::default()
+        },
+        Rtc {
+            minutes: 61,
+            hours: 31,
+            ..Rtc::default()
+        },
+        Rtc {
+            seconds: 30,
+            minutes: 30,
+            hours: 12,
+            days: 7,
+            ..Rtc::default()
+        },
+    ] {
+        for n in [1u64, 59, 61, 3600, 86_399, 90_000, 100_000] {
+            let mut fast = start;
+            fast.advance_seconds(n);
+            let mut slow = start;
+            for _ in 0..n {
+                slow.advance_second();
+            }
+            assert_eq!(fast, slow, "{start:?} + {n}");
+        }
+    }
+}
+
+#[test]
+fn rtc_footer_halted_clock_does_not_advance() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    gb.load_rtc_footer(&footer([10, 20, 3, 4, 0x40], T0), T0 + 86_400)
+        .unwrap();
+    assert_eq!(live_words(&gb, T0), [10, 20, 3, 4, 0x40]);
+}
+
+#[test]
+fn rtc_footer_accepts_32_bit_timestamp_variant() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    let f = footer([0, 0, 0, 0, 0], T0);
+    let mut short = [0u8; 44];
+    short[..40].copy_from_slice(&f[..40]);
+    short[40..].copy_from_slice(&(T0 as u32).to_le_bytes());
+    gb.load_rtc_footer(&short, T0 + 125).unwrap();
+    assert_eq!(live_words(&gb, T0), [5, 2, 0, 0, 0]);
+    // Saving always writes the 48-byte form.
+    assert_eq!(&gb.rtc_footer(T0).unwrap()[40..], &T0.to_le_bytes());
+}
+
+#[test]
+fn rtc_footer_rejects_bad_lengths_and_carts_without_clock() {
+    let mut gb = GameBoy::new(&rom_image(0x10, 1, 3)).unwrap();
+    let before = gb.rtc_footer(T0);
+    for len in [0, 40, 43, 45, 47, 49, 96] {
+        assert_eq!(
+            gb.load_rtc_footer(&vec![0x11; len], T0),
+            Err(Error::RtcFooterSize { actual: len })
+        );
+    }
+    assert_eq!(gb.rtc_footer(T0), before, "unchanged after errors");
+    // MBC3 without a clock ($13), and MBC1.
+    for cart_type in [0x13, 0x03] {
+        let mut plain = GameBoy::new(&rom_image(cart_type, 1, 3)).unwrap();
+        assert!(!plain.has_rtc());
+        assert_eq!(plain.rtc_footer(T0), None);
+        assert_eq!(plain.load_rtc_footer(&[0; 48], T0), Err(Error::NoRtc));
+    }
+}
+
 // ---- MBC5 ----
 
 #[test]

@@ -23,7 +23,12 @@ each. With BATTERY_ROM fetched, the GBA battery save is checked
 replaces it and survives a page reload (EXPORT .SAV gives it back).
 check_gb_battery does the same for a Game Boy battery cartridge built in
 code (gb_battery_rom, no testdata needed): its RAM reaches IndexedDB and
-is restored after a GB (DMG) GAMES restart and a page reload. Then
+is restored after a GB (DMG) GAMES restart and a page reload.
+check_gb_clock runs that cartridge as MBC3+TIMER+RAM+BATTERY: the save
+ends with a 48-byte clock footer stamped with the wall clock, hiding the
+page stores a newer stamp, a reload restores it, an imported .sav with
+a 44-byte footer sets the clock, a wrong size is refused and EXPORT
+.SAV gives the RAM and the footer. Then
 checks save states (STATE_VIEWPORTS): the STATE menu opens over the
 picture with 9 empty slots (screenshot <out-dir>/state-<viewport>.png),
 SAVE stores slot 1 (its row shows the save time), F4 loads it, F3 opens
@@ -54,6 +59,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urljoin
@@ -742,13 +748,14 @@ def check_battery(page: Page, url: str, rom: Path) -> list[str]:
     return problems
 
 
-def gb_battery_rom() -> bytes:
-    '''A 32 KiB DMG-only MBC1+RAM+BATTERY cartridge with 8 KiB RAM that
-    counts its boots in $A000 and writes "SAV" at $A001, then idles.'''
+def gb_battery_rom(cart: int = 0x03) -> bytes:
+    '''A 32 KiB DMG-only MBC1+RAM+BATTERY cartridge (or `cart`, such as
+    $10 MBC3+TIMER+RAM+BATTERY) with 8 KiB RAM that counts its boots in
+    $A000 and writes "SAV" at $A001, then idles.'''
     rom = bytearray(0x8000)
     rom[0x100:0x104] = bytes([0x00, 0xC3, 0x50, 0x01])  # NOP; JP $0150
     rom[0x134:0x134 + 7] = b'RBXSAVE'
-    rom[0x147] = 0x03  # MBC1+RAM+BATTERY
+    rom[0x147] = cart
     rom[0x149] = 0x02  # 8 KiB
     code = bytes([
         0x3E, 0x0A, 0xEA, 0x00, 0x00,  # LD A,$0A; LD ($0000),A: RAM on
@@ -766,14 +773,14 @@ def gb_battery_rom() -> bytes:
     return bytes(rom)
 
 
-def wait_gb_save(page: Page, boots: int) -> list[str]:
+def wait_gb_save(page: Page, boots: int, size: int = 0x2000) -> list[str]:
     '''Waits for the one stored GB save to show `boots` boots.'''
     records: list = []
     for _ in range(30):
         records = page.evaluate(SAVE_RECORD_JS)
         if len(records) == 1 and records[0][1][:4] == [boots, *b'SAV']:
             print(f'  stored {records[0][0]!r}: {len(records[0][1])} bytes, {boots} boots')
-            return [] if len(records[0][1]) == 0x2000 else ['the save is not 8192 bytes']
+            return [] if len(records[0][1]) == size else [f'the save is not {size} bytes']
         page.wait_for_timeout(200)
     found = [(name, data[:4]) for name, data in records]
     return [f'want one save starting with {boots} boots and SAV, found {found}']
@@ -802,6 +809,97 @@ def check_gb_battery(page: Page, url: str) -> list[str]:
     page.set_input_files('#rom-input', rom)
     page.wait_for_selector('.screen.running', timeout=10_000)
     problems += wait_gb_save(page, 3)
+    return problems
+
+
+# Size of the MBC3 clock footer after the RAM in a .sav (the older form
+# with a 32-bit time stamp is 44 bytes).
+RTC_FOOTER = 48
+# Hides the page as switching tabs would: visibilityState reads hidden
+# and visibilitychange fires; then the real property shows through again.
+HIDE_PAGE_JS = '''() => {
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+  delete document.visibilityState;
+}'''
+
+
+def footer_clock(save: bytes | list[int]) -> tuple[int, int, int, int]:
+    '''Seconds, minutes, hours and the time stamp of the 48-byte clock
+    footer at the end of `save` (little-endian 32-bit registers S, M,
+    H, DL, DH, the latched copy, then a 64-bit stamp).'''
+    footer = bytes(save[-RTC_FOOTER:])
+    word = [int.from_bytes(footer[i:i + 4], 'little') for i in range(0, 12, 4)]
+    return word[0], word[1], word[2], int.from_bytes(footer[40:], 'little')
+
+
+def stored_save(page: Page) -> bytes:
+    '''The one stored battery save, or no bytes.'''
+    records = page.evaluate(SAVE_RECORD_JS)
+    return bytes(records[0][1]) if len(records) == 1 else b''
+
+
+def check_gb_clock(page: Page, url: str) -> list[str]:
+    '''The MBC3 clock in the Game Boy battery save: RAM plus a 48-byte
+    footer stamped with the wall clock, written again when the page is
+    hidden (the RAM unchanged), restored after a reload; IMPORT takes a
+    44-byte footer and refuses a wrong size; EXPORT gives both parts.'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    size = 0x2000 + RTC_FOOTER
+    rom = {'name': 'clock.gb', 'mimeType': 'application/octet-stream',
+           'buffer': gb_battery_rom(0x10)}
+    page.goto(url)
+    page.set_input_files('#rom-input', rom)
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    found = wait_gb_save(page, 1, size)
+    if found:
+        return problems + found
+    first = footer_clock(stored_save(page))[3]
+    print(f'  footer stamp {first}, wall clock {time.time():.0f}')
+    if abs(first - time.time()) > 60:
+        problems.append(f'footer stamp {first} is not the wall clock')
+    # Stamps are whole seconds: let one pass, then hide the page.
+    page.wait_for_timeout(1500)
+    page.evaluate(HIDE_PAGE_JS)
+    later = first
+    for _ in range(20):
+        later = footer_clock(stored_save(page))[3]
+        if later > first:
+            break
+        page.wait_for_timeout(100)
+    print(f'  hidden: footer stamp {later}')
+    if later <= first:
+        problems.append('hiding the page did not store a newer clock stamp')
+    page.reload()
+    page.set_input_files('#rom-input', rom)
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    problems += wait_gb_save(page, 2, size)
+    # A .sav of another emulator: RAM (9 boots) and the 44-byte footer
+    # with the clock at 0:05:00, stamped now.
+    now = int(time.time())
+    clock = [0, 5, 0, 0, 0] * 2
+    footer44 = b''.join(v.to_bytes(4, 'little') for v in clock) + now.to_bytes(4, 'little')
+    ram = bytes([9, *b'SAV']) + bytes(0x2000 - 4)
+    page.click('#state-open')
+    page.set_input_files('#state-input', {
+        'name': 'clock.sav', 'mimeType': 'application/octet-stream', 'buffer': ram + footer44})
+    problems += wait_toast(page, 'SAVE FILE LOADED')
+    problems += wait_gb_save(page, 10, size)
+    seconds, minutes, hours, stamp = footer_clock(stored_save(page))
+    print(f'  imported 44-byte footer: clock {hours}:{minutes:02}:{seconds:02}, stamp {stamp}')
+    if (hours, minutes) != (0, 5) or stamp < now:
+        problems.append(f'imported clock reads {hours}:{minutes:02}:{seconds:02} stamped '
+                        f'{stamp}, want 0:05:xx from {now}')
+    page.click('#state-open')
+    page.set_input_files('#state-input', {
+        'name': 'junk.sav', 'mimeType': 'application/octet-stream', 'buffer': ram + bytes(10)})
+    problems += wait_toast(page, 'SAVE FILE REJECTED: ')
+    exported = export_battery(page)
+    problems += wait_toast(page, 'SAVE FILE EXPORTED')
+    if exported is None or len(exported) != size or footer_clock(exported)[1] != 5:
+        length = None if exported is None else len(exported)
+        problems.append(f'EXPORT .SAV gave {length} bytes, want {size} with the clock')
     return problems
 
 
@@ -961,6 +1059,10 @@ def main(argv: list[str]) -> int:
                 page = browser.new_page()
                 print('GB battery save: built-in MBC1 battery cartridge')
                 problems += [f'GB battery save: {m}' for m in check_gb_battery(page, url)]
+                page.close()
+                page = browser.new_page(accept_downloads=True)
+                print('GB clock save: built-in MBC3+TIMER+RAM+BATTERY cartridge')
+                problems += [f'GB clock save: {m}' for m in check_gb_clock(page, url)]
                 page.close()
                 dmg_rom = root / DMG_MODE_ROM
                 if dmg_rom.is_file():

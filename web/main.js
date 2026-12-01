@@ -115,7 +115,7 @@ async function loadRom(file) {
   if (!file) return;
   closeStateMenu();
   // Keep what the outgoing game saved before replacing it.
-  flushBattery();
+  flushBattery(true);
   // Sound joins in whenever the audio graph is ready; the game does not
   // wait for it (it may never start, e.g. without an output device).
   startAudio().then(() => {
@@ -581,9 +581,14 @@ async function importState(file) {
 // states by the ROM hash, so not by the GB (DMG) GAMES mode),
 // restored before the game's first frame. While it runs, flushBattery
 // stores it at most every SAVE_FLUSH_MS after the game wrote to it, and
-// when the page is hidden or another ROM is loaded. EXPORT .SAV
-// downloads it; IMPORT (or a drop) of a `.sav` file replaces it and
-// restarts the game so it reads the new save.
+// when the page is hidden or another ROM is loaded. Game Boy MBC3 clock
+// carts end the save with the clock footer (the `.sav` RTC footer of
+// other emulators) stamped with the wall clock, so their save is stored
+// again on leaving even when the game wrote nothing, and the clock runs
+// on by the time the page was away. EXPORT .SAV downloads it; IMPORT
+// (or a drop) of a `.sav` file replaces it (RAM, plus a 48 or 44 byte
+// clock footer on clock carts) and restarts the game so it reads the
+// new save.
 const SAVE_DB = 'retrobox-saves';
 const SAVE_STORE = 'saves';
 const SAVE_FLUSH_MS = 1000;
@@ -594,10 +599,17 @@ function withSaves(mode, action) {
   return withStore(saveDb, SAVE_STORE, mode, action);
 }
 
-// The battery save of the running game, copied out of wasm memory.
+// Wall clock for the cartridge clock, Unix seconds (wasm has none).
+function unixNow() {
+  return Date.now() / 1000;
+}
+
+// The battery save of the running game, copied out of wasm memory. The
+// pointer call builds the save (it may grow memory): view after it.
 function batteryBytes() {
   const len = wasm.nes_battery_len();
-  return new Uint8Array(wasm.memory.buffer, wasm.nes_battery_ptr(), len).slice();
+  const ptr = wasm.nes_battery_ptr(unixNow());
+  return new Uint8Array(wasm.memory.buffer, ptr, len).slice();
 }
 
 // Uploads `data` as the running game's battery save; returns the core's
@@ -605,7 +617,7 @@ function batteryBytes() {
 function uploadBattery(data) {
   const ptr = wasm.nes_state_buffer(data.length);
   new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
-  return wasm.nes_load_battery() === 0 ? null : wasmMessage();
+  return wasm.nes_load_battery(unixNow()) === 0 ? null : wasmMessage();
 }
 
 // Restores the stored battery save of game `key` into the loaded game.
@@ -623,10 +635,12 @@ async function restoreBattery(key) {
   if (error) toast(`SAVE FILE REJECTED: ${error.toUpperCase()}`);
 }
 
-// Stores the battery save if the game changed it. The bytes are copied
-// at once, so a game switch while IndexedDB answers cannot mix games.
-async function flushBattery() {
-  if (!running || !wasm.nes_battery_dirty()) return;
+// Stores the battery save if the game changed it, or when `leaving`
+// (the page is hidden or another game loads) on a clock cart, so its
+// stored clock stamp is current. The bytes are copied at once, so a
+// game switch while IndexedDB answers cannot mix games.
+async function flushBattery(leaving = false) {
+  if (!running || !(wasm.nes_battery_dirty() || (leaving && wasm.nes_battery_clock()))) return;
   const { key, name } = game;
   const data = batteryBytes();
   wasm.nes_battery_clear_dirty();
@@ -636,10 +650,10 @@ async function flushBattery() {
     toast(`GAME SAVE FAILED: ${errorText(e)}`);
   }
 }
-setInterval(flushBattery, SAVE_FLUSH_MS);
-addEventListener('pagehide', flushBattery);
+setInterval(() => flushBattery(), SAVE_FLUSH_MS);
+addEventListener('pagehide', () => flushBattery(true));
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') flushBattery();
+  if (document.visibilityState === 'hidden') flushBattery(true);
 });
 
 function exportBattery() {

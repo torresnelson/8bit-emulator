@@ -4,6 +4,8 @@ use alloc::vec::Vec;
 
 use super::*;
 
+mod save_state;
+
 /// Builds an iNES image. PRG bank `n` is filled with byte `n + 1`, CHR
 /// with `$CC`; the last PRG bank holds the reset vector `$8000` unless
 /// overwritten by the caller.
@@ -485,6 +487,21 @@ impl mapper::Mapper for ProbeMapper {
             self.a12_rises += 1;
         }
         self.a12_high = high;
+    }
+}
+
+impl retro_state::Snapshot for ProbeMapper {
+    fn save(&self, w: &mut retro_state::StateWriter) {
+        w.write_bool(self.irq);
+        w.write_bool(self.a12_high);
+        w.write_u16(self.a12_rises);
+    }
+
+    fn load(&mut self, r: &mut retro_state::StateReader<'_>) -> Result<(), StateError> {
+        self.irq = r.read_bool()?;
+        self.a12_high = r.read_bool()?;
+        self.a12_rises = r.read_u16()?;
+        Ok(())
     }
 }
 

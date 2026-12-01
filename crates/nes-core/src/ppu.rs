@@ -31,6 +31,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
 
 use crate::cartridge::{Cartridge, Mirroring};
 
@@ -793,5 +794,106 @@ impl Ppu {
             color &= 0x30;
         }
         self.frame_buffer[usize::from(self.scanline) * SCREEN_WIDTH + x] = color & 0x3F;
+    }
+}
+
+/// Saves every register, memory, latch and the frame buffer, so a frontend
+/// can show the saved picture before running a frame. Loaded positions
+/// and indices are range checked.
+impl Snapshot for Ppu {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.ctrl);
+        w.write_u8(self.mask);
+        w.write_u8(self.status);
+        w.write_u8(self.oam_addr);
+        w.write_u16(self.v);
+        w.write_u16(self.t);
+        w.write_u8(self.x);
+        w.write_bool(self.w);
+        w.write_u8(self.read_buffer);
+        w.write_u8(self.io_latch);
+        w.write_array(&self.vram);
+        w.write_array(&self.palette);
+        w.write_array(&self.oam);
+        w.write_u16(self.scanline);
+        w.write_u16(self.dot);
+        w.write_bool(self.odd_frame);
+        w.write_u64(self.frame);
+        w.write_u64(self.cycle);
+        w.write_bool(self.nmi_pending);
+        w.write_u8(self.nt_latch);
+        w.write_u8(self.at_latch);
+        w.write_u8(self.pattern_lo_latch);
+        w.write_u8(self.pattern_hi_latch);
+        w.write_u16(self.bg_shift_lo);
+        w.write_u16(self.bg_shift_hi);
+        w.write_u16(self.at_shift_lo);
+        w.write_u16(self.at_shift_hi);
+        for sprite in &self.sprites {
+            w.write_u8(sprite.x);
+            w.write_u8(sprite.attr);
+            w.write_u8(sprite.lo);
+            w.write_u8(sprite.hi);
+            w.write_bool(sprite.is_sprite_zero);
+        }
+        // At most 8, checked on load.
+        w.write_u8(self.sprite_count as u8);
+        for &addr in &self.sprite_fetch_addrs {
+            w.write_u16(addr);
+        }
+        w.write_array(&self.frame_buffer);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.ctrl = r.read_u8()?;
+        self.mask = r.read_u8()?;
+        self.status = r.read_u8()?;
+        self.oam_addr = r.read_u8()?;
+        self.v = r.read_u16()? & 0x7FFF;
+        self.t = r.read_u16()? & 0x7FFF;
+        self.x = r.read_u8()?;
+        ensure(self.x < 8, "PPU fine X")?;
+        self.w = r.read_bool()?;
+        self.read_buffer = r.read_u8()?;
+        self.io_latch = r.read_u8()?;
+        r.read_array_into(&mut self.vram)?;
+        r.read_array_into(&mut self.palette)?;
+        for entry in &mut self.palette {
+            *entry &= 0x3F;
+        }
+        r.read_array_into(&mut self.oam)?;
+        self.scanline = r.read_u16()?;
+        ensure(self.scanline < SCANLINES_PER_FRAME, "PPU scanline")?;
+        self.dot = r.read_u16()?;
+        ensure(self.dot < DOTS_PER_SCANLINE, "PPU dot")?;
+        self.odd_frame = r.read_bool()?;
+        self.frame = r.read_u64()?;
+        self.cycle = r.read_u64()?;
+        self.nmi_pending = r.read_bool()?;
+        self.nt_latch = r.read_u8()?;
+        self.at_latch = r.read_u8()?;
+        self.pattern_lo_latch = r.read_u8()?;
+        self.pattern_hi_latch = r.read_u8()?;
+        self.bg_shift_lo = r.read_u16()?;
+        self.bg_shift_hi = r.read_u16()?;
+        self.at_shift_lo = r.read_u16()?;
+        self.at_shift_hi = r.read_u16()?;
+        for sprite in &mut self.sprites {
+            sprite.x = r.read_u8()?;
+            sprite.attr = r.read_u8()?;
+            sprite.lo = r.read_u8()?;
+            sprite.hi = r.read_u8()?;
+            sprite.is_sprite_zero = r.read_bool()?;
+        }
+        self.sprite_count = usize::from(r.read_u8()?);
+        ensure(self.sprite_count <= self.sprites.len(), "PPU sprite count")?;
+        for addr in &mut self.sprite_fetch_addrs {
+            *addr = r.read_u16()?;
+        }
+        r.read_array_into(&mut self.frame_buffer)?;
+        for pixel in &mut self.frame_buffer {
+            *pixel &= 0x3F;
+        }
+        Ok(())
     }
 }

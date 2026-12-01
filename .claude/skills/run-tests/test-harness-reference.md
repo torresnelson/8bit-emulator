@@ -104,6 +104,7 @@ workspace; there is no Python code or pytest here.
 | CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (about 50 s with a warm build, mostly the SNES smoke run) |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
 | APU unit tests | `cargo test -p nes-core apu::` |
+| NES save states | `cargo test -p nes-core save_state -- --nocapture` (unit tests plus `tests/save_state.rs` with the NES data present) |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
@@ -165,7 +166,7 @@ case weekly and when `crates/mos6502` changes.
 ## Known Outcomes
 
 - `chip8-core`: 46 unit tests, all passing.
-- `mos6502`: 72 unit tests plus 3 tests in `tests/klaus.rs` and 2 in
+- `mos6502`: 73 unit tests plus 3 tests in `tests/klaus.rs` and 2 in
   `tests/single_step.rs`, all passing. With the data present (check with
   `--nocapture`): the functional test reaches the success trap `$3469`
   after 30,646,177 instructions (about 1.5 s), the decimal test ends with
@@ -200,11 +201,14 @@ case weekly and when `crates/mos6502` changes.
   passing. With the data present it passes 256,000 / 256,000 cases (all
   256 opcodes: registers, RAM, cycle count and every bus cycle) in about
   0.5 s; without it, it prints `skipping SingleStepTests spc700: ...`.
-- `nes-core`: 155 unit tests (including the mapper tests, the A12/IRQ
-  wiring checks with a probe mapper and 34 APU tests in
-  `src/apu/tests.rs`) plus 2 integration tests in
-  `tests/nestest.rs`, 1 in `tests/render.rs` and 1 in
-  `tests/apu_test.rs`, all passing. With the data present,
+- `nes-core`: 162 unit tests (including the mapper tests, the A12/IRQ
+  wiring checks with a probe mapper, 34 APU tests in
+  `src/apu/tests.rs` and 7 save-state tests in
+  `src/tests/save_state.rs`) plus 2 integration tests in
+  `tests/nestest.rs`, 1 in `tests/render.rs`, 1 in
+  `tests/apu_test.rs` and 2 in `tests/save_state.rs` (replay of
+  nestest, `mmc3_test_2/4-scanline_timing` and `apu_test/4-jitter`,
+  about 1 s), all passing. With the data present,
   `blargg_apu_test` passes all 8 `apu_test` ROMs (about 0.5 s in debug);
   without it, it prints `skipping apu_test: ...`. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles

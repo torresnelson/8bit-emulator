@@ -1,0 +1,279 @@
+//! Save-state tests on a generated ROM (no test data needed) and on
+//! every mapper.
+
+use alloc::vec::Vec;
+
+use retro_state::{
+    HEADER_SIZE as STATE_HEADER_SIZE, StateHeader, StateReader, StateWriter, system,
+};
+
+use super::*;
+
+/// Address of the NMI handler in [`PROGRAM`].
+const NMI: u16 = 0x8022;
+
+/// Turns on NMI, rendering, pulse 1 and noise, then spins. The NMI
+/// handler changes the pulse and noise periods, the backdrop color and
+/// the scroll every frame and reads controller 1 into `$01`.
+const PROGRAM: &[u8] = &[
+    0x78, // $8000 SEI
+    0xA2, 0xFF, // LDX #$FF
+    0x9A, // TXS
+    0xA9, 0x0F, 0x8D, 0x15, 0x40, // LDA #$0F, STA $4015
+    0xA9, 0xBF, 0x8D, 0x00, 0x40, // LDA #$BF, STA $4000
+    0xA9, 0x3F, 0x8D, 0x0C, 0x40, // LDA #$3F, STA $400C
+    0xA9, 0x80, 0x8D, 0x00, 0x20, // LDA #$80, STA $2000
+    0xA9, 0x1E, 0x8D, 0x01, 0x20, // LDA #$1E, STA $2001
+    0xE6, 0x10, // $801D INC $10
+    0x4C, 0x1D, 0x80, // JMP $801D
+    0xE6, 0x00, // $8022 INC $00
+    0xA5, 0x00, // LDA $00
+    0x8D, 0x02, 0x40, // STA $4002
+    0x8D, 0x0E, 0x40, // STA $400E
+    0xA9, 0x09, 0x8D, 0x03, 0x40, // LDA #$09, STA $4003
+    0x8D, 0x0F, 0x40, // STA $400F
+    0xA9, 0x3F, 0x8D, 0x06, 0x20, // LDA #$3F, STA $2006
+    0xA9, 0x00, 0x8D, 0x06, 0x20, // LDA #$00, STA $2006
+    0xA5, 0x00, 0x29, 0x3F, 0x8D, 0x07, 0x20, // LDA $00, AND #$3F, STA $2007
+    0xA9, 0x01, 0x8D, 0x16, 0x40, // LDA #$01, STA $4016
+    0xA9, 0x00, 0x8D, 0x16, 0x40, // LDA #$00, STA $4016
+    0xAD, 0x16, 0x40, 0x85, 0x01, // LDA $4016, STA $01
+    0xA5, 0x00, 0x8D, 0x05, 0x20, // LDA $00, STA $2005
+    0x8D, 0x05, 0x20, // STA $2005
+    0x40, // RTI
+];
+
+/// NROM-128 image running [`PROGRAM`].
+fn rom() -> Vec<u8> {
+    let mut data = ines(1, 1, 0, 0);
+    let start = prg_offset(0);
+    data[start..start + PROGRAM.len()].copy_from_slice(PROGRAM);
+    assert_eq!(PROGRAM[usize::from(NMI - 0x8000)], 0xE6, "NMI label");
+    let vectors = prg_offset(PRG_UNIT - 6);
+    data[vectors..vectors + 2].copy_from_slice(&NMI.to_le_bytes());
+    data[vectors + 2..vectors + 4].copy_from_slice(&0x8000u16.to_le_bytes());
+    data[vectors + 4..vectors + 6].copy_from_slice(&0x8000u16.to_le_bytes());
+    data
+}
+
+/// A machine running [`rom`], stopped mid-frame with no audio queued.
+fn running_nes() -> Nes {
+    let mut nes = Nes::from_ines(&rom()).unwrap();
+    for _ in 0..5 {
+        nes.run_frame().unwrap();
+    }
+    for _ in 0..1000 {
+        nes.step().unwrap();
+    }
+    nes.take_audio(&mut Vec::new());
+    nes
+}
+
+/// Frame hashes (FNV-1a), audio sample bits and the frame counter at
+/// `$00` over `frames` frames, pressing A on odd frames.
+fn record(nes: &mut Nes, frames: u8) -> (Vec<u64>, Vec<u32>, u8) {
+    let mut hashes = Vec::new();
+    let mut audio = Vec::new();
+    let mut samples = Vec::new();
+    for frame in 0..frames {
+        nes.set_buttons(0, if frame & 1 != 0 { buttons::A } else { 0 });
+        nes.run_frame().unwrap();
+        hashes.push(
+            nes.frame_buffer()
+                .iter()
+                .fold(0xCBF2_9CE4_8422_2325u64, |h, &b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
+                }),
+        );
+        nes.take_audio(&mut samples);
+        audio.extend(samples.drain(..).map(f32::to_bits));
+    }
+    (hashes, audio, nes.bus.peek(0x00))
+}
+
+#[test]
+fn save_state_replays_identically() {
+    let mut nes = running_nes();
+    let state = nes.save_state();
+    let original = record(&mut nes, 20);
+    // The program really changes the picture and makes sound.
+    assert!(original.0.windows(2).any(|w| w[0] != w[1]));
+    assert!(original.1.iter().any(|&s| f32::from_bits(s).abs() > 0.01));
+
+    nes.load_state(&state).unwrap();
+    assert_eq!(nes.save_state(), state, "load then save is not identity");
+    assert_eq!(record(&mut nes, 20), original);
+
+    let mut fresh = Nes::from_ines(&rom()).unwrap();
+    fresh.load_state(&state).unwrap();
+    assert_eq!(record(&mut fresh, 20), original);
+}
+
+#[test]
+fn save_state_header_and_size() {
+    let nes = running_nes();
+    let state = nes.save_state();
+    let header = StateHeader::parse(&state).unwrap();
+    assert_eq!(header.system, system::NES);
+    assert_eq!(header.version, SAVE_STATE_VERSION);
+    assert_eq!(header.rom_fingerprint, nes.bus.cartridge.rom_fingerprint());
+    // Neither ROM is stored: about 2K RAM, 4K VRAM, 60K frame buffer and
+    // 8K PRG RAM.
+    assert!(state.len() < 80 * 1024, "state is {} bytes", state.len());
+}
+
+#[test]
+fn load_state_rejects_other_rom_and_leaves_machine_untouched() {
+    let saved = running_nes().save_state();
+    let mut other_rom = rom();
+    other_rom[prg_offset(0x1000)] ^= 1;
+    let mut other = Nes::from_ines(&other_rom).unwrap();
+    other.run_frame().unwrap();
+    let before = other.save_state();
+    assert!(matches!(
+        other.load_state(&saved),
+        Err(StateError::RomMismatch { .. })
+    ));
+    assert_eq!(other.save_state(), before);
+}
+
+#[test]
+fn load_state_rejects_bad_headers() {
+    let mut nes = running_nes();
+    let state = nes.save_state();
+    let mut bad = state.clone();
+    bad[0] = b'X';
+    assert_eq!(nes.load_state(&bad), Err(StateError::BadMagic));
+    let mut bad = state.clone();
+    bad[4..8].copy_from_slice(&system::GB);
+    assert!(matches!(
+        nes.load_state(&bad),
+        Err(StateError::WrongSystem { .. })
+    ));
+    let mut bad = state.clone();
+    bad[8..10].copy_from_slice(&(SAVE_STATE_VERSION + 1).to_le_bytes());
+    assert!(matches!(
+        nes.load_state(&bad),
+        Err(StateError::UnsupportedVersion { .. })
+    ));
+    let mut long = state.clone();
+    long.push(0);
+    assert!(matches!(nes.load_state(&long), Err(StateError::Invalid(_))));
+    assert_eq!(nes.save_state(), state);
+}
+
+#[test]
+fn load_state_rejects_truncated_data_atomically() {
+    let mut nes = running_nes();
+    let state = nes.save_state();
+    for len in (0..64).chain((64..state.len()).step_by(997)) {
+        assert_eq!(
+            nes.load_state(&state[..len]),
+            Err(StateError::Truncated),
+            "length {len}"
+        );
+    }
+    // The failed loads, including partly decoded ones, changed nothing.
+    let mut reference = running_nes();
+    assert_eq!(nes.save_state(), state);
+    assert_eq!(record(&mut nes, 3), record(&mut reference, 3));
+}
+
+#[test]
+fn corrupt_states_never_panic() {
+    let mut nes = running_nes();
+    let state = nes.save_state();
+    let mut x = 0x2545_F491u32;
+    let mut loaded = 0;
+    for pos in (STATE_HEADER_SIZE..state.len()).step_by(97) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let mut bad = state.clone();
+        bad[pos] = x as u8;
+        bad[pos - 1] ^= 0xFF;
+        let mut target = nes.clone();
+        if target.load_state(&bad).is_ok() {
+            loaded += 1;
+            // An accepted corrupt state may stop on an illegal opcode,
+            // but never panics.
+            let _ = target.run_frame();
+        }
+    }
+    assert!(loaded > 0);
+    // Valid header, garbage body.
+    let mut garbage = state[..STATE_HEADER_SIZE].to_vec();
+    garbage.extend((0..state.len()).map(|i| (i * 7 + 3) as u8));
+    assert!(nes.load_state(&garbage).is_err());
+    assert_eq!(nes.save_state(), state);
+}
+
+/// Feeds `cart` a pseudo-random stream of register, PRG RAM and CHR
+/// writes and A12 edges.
+fn exercise(cart: &mut Cartridge, seed: u32, count: usize) {
+    let mut x = seed;
+    let mut cycle = 0u64;
+    for _ in 0..count {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        cycle += 10;
+        cart.begin_instruction(cycle);
+        cart.cpu_write(0x6000 + (x as u16 % 0xA000), (x >> 16) as u8);
+        cart.chr_write((x >> 8) as u16 & 0x1FFF, x as u8);
+        cart.notify_ppu_a12(0x0000, cycle * 3);
+        cart.notify_ppu_a12(0x1000, cycle * 3 + 20);
+    }
+}
+
+/// What the console can observe of a cartridge.
+type CartView = (Vec<Option<u8>>, Vec<u8>, Mirroring, bool);
+
+fn view(cart: &Cartridge) -> CartView {
+    let cpu = (0x6000..=0xFFFFu16)
+        .step_by(0x3F)
+        .map(|a| cart.cpu_read(a))
+        .collect();
+    let chr = (0..0x2000u16)
+        .step_by(0x1F)
+        .map(|a| cart.chr_read(a))
+        .collect();
+    (cpu, chr, cart.mirroring(), cart.irq_pending())
+}
+
+#[test]
+fn every_mapper_round_trips_its_state() {
+    // (mapper, 16K PRG banks, 8K CHR banks, flags 6)
+    let boards: &[(u8, u8, u8, u8)] = &[
+        (0, 2, 0, 0),
+        (1, 16, 4, 0),
+        (1, 32, 0, 0x02), // SUROM, CHR RAM
+        (2, 8, 0, 0),
+        (3, 2, 4, 0),
+        (4, 16, 16, 0),
+        (4, 16, 0, 0x08), // CHR RAM, four-screen
+        (7, 8, 0, 0),
+        (227, 32, 0, 0),
+        (227, 32, 0, 0x02),
+    ];
+    for &(mapper, prg, chr, flags6) in boards {
+        let data = mapper_image(mapper, prg, chr, flags6);
+        let mut cart = Cartridge::from_ines(&data).unwrap();
+        exercise(&mut cart, 0x1234_5678 ^ u32::from(mapper), 300);
+        let mut w = StateWriter::new();
+        cart.save(&mut w);
+        let state = w.finish();
+
+        let mut copy = Cartridge::from_ines(&data).unwrap();
+        assert_ne!(view(&copy), view(&cart), "mapper {mapper}: no change");
+        let mut r = StateReader::new(&state);
+        copy.load(&mut r).unwrap();
+        r.finish().unwrap();
+        assert_eq!(view(&copy), view(&cart), "mapper {mapper}");
+        // Hidden state (MMC1 shift register, MMC3 IRQ counter) shows once
+        // both carts see the same further writes.
+        exercise(&mut cart, 0xCAFE_F00D, 200);
+        exercise(&mut copy, 0xCAFE_F00D, 200);
+        assert_eq!(view(&copy), view(&cart), "mapper {mapper} later");
+    }
+}

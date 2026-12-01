@@ -5,6 +5,8 @@
 //! maps 8K of PRG RAM at `$6000-$7FFF` (only Family Basic has it on real
 //! NROM boards, but emulators commonly provide it).
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::{CartMemory, Mapper};
 use crate::Error;
 use crate::cartridge::{Header, PRG_UNIT};
@@ -36,5 +38,14 @@ impl Mapper for Nrom {
         if let 0x6000..=0x7FFF = addr {
             mem.prg_ram_write(addr, value);
         }
+    }
+}
+
+/// No registers: nothing to save.
+impl Snapshot for Nrom {
+    fn save(&self, _w: &mut StateWriter) {}
+
+    fn load(&mut self, _r: &mut StateReader<'_>) -> Result<(), StateError> {
+        Ok(())
     }
 }

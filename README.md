@@ -334,12 +334,17 @@ the browser supports it. It takes touch, the keyboard (player 1 keys below) and
 gamepads, and plays sound through an `AudioWorklet`. ROMs never leave the
 browser. `?rom=<url>` loads a ROM from a URL (same origin or CORS).
 
-`STATE` (top right) pauses the game and opens the save state menu:
-`SAVE` keeps one snapshot per game in the browser's IndexedDB (keyed by
-the SHA-256 of the ROM, so renaming the file keeps its slot), `LOAD`
-restores it, `EXPORT` downloads the current moment as `<rom name>.state`
-and `IMPORT` loads a `.state` file (dropping one on the page works
-too). `F2` saves and `F4` loads without the menu, as on the desktop. A state of another game
+`STATE` (top right) or `F3` pauses the game and opens the save state
+menu, whose list of 9 slots per game (each with its save time, like
+`2026-12-01 14:05`, or `EMPTY`) is the slot selector: tap a slot, or
+use ArrowUp/ArrowDown or 1-9, and Enter goes back to the game (slot 1
+on every game load). `SAVE` keeps a snapshot in the
+selected slot in the browser's IndexedDB (keyed by the SHA-256 of the
+ROM, so renaming the file keeps its slots), `LOAD` restores it,
+`DELETE` (tap twice) empties it, `EXPORT` downloads the current moment
+as `<rom name>.state` and `IMPORT` loads a `.state` file (dropping one
+on the page works too). `F2` saves and `F4` loads the selected slot
+without the menu, as on the desktop. A state of another game
 is refused with `LOAD FAILED: ...` and the game keeps running. Clearing
 the site data deletes the saved states; export the ones to keep.
 

@@ -401,8 +401,11 @@ body {
 
 .screen.running .screen-msg { display: none; }
 
-/* Save state menu: a dark panel over the picture with four keys in the
-   screen's monospace print. */
+/* Save state menu: a dark panel over the picture in the screen's
+   monospace print: a short info line, then the slot selector (9 rows,
+   number and save time) beside a column of actions. Sized from
+   --canvas-h so it fits the 89% high picture of a 360 px tall
+   landscape phone. */
 .state-menu {
   position: absolute;
   inset: 0;
@@ -411,8 +414,8 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: calc(var(--canvas-h) * 0.05);
-  padding: calc(var(--canvas-h) * 0.05);
+  gap: calc(var(--canvas-h) * 0.025);
+  padding: calc(var(--canvas-h) * 0.035);
   background: rgb(20 22 30 / 0.9);
   color: #e6e3d8;
   font-family: "Courier New", monospace;
@@ -422,16 +425,62 @@ body {
 
 .state-info { margin: 0; text-align: center; color: #b5b9c8; }
 
+.state-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: calc(var(--canvas-h) * 0.03);
+}
+
+.state-slots {
+  display: grid;
+  grid-template-rows: repeat(9, minmax(0, 1fr));
+  gap: calc(var(--canvas-h) * 0.012);
+}
+
 .state-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: calc(var(--canvas-h) * 0.04);
-  width: min(100%, calc(var(--canvas-h) * 0.9));
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+  gap: calc(var(--canvas-h) * 0.02);
 }
+
+/* A slot row: its number and save time (or EMPTY); the selected one lit
+   in the screen's green. */
+.state-slot {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.8em;
+  padding: 0 0.6em;
+  border: 2px solid #4a4d5c;
+  border-radius: calc(var(--canvas-h) * 0.015);
+  background: rgb(255 255 255 / 0.06);
+  color: #e6e3d8;
+  font: inherit;
+  font-size: 0.9em;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.state-slot span { overflow: hidden; text-overflow: ellipsis; }
+.state-slot.empty span { color: #80849a; }
+.state-slot[aria-pressed="true"] {
+  border-color: #c7d98a;
+  background: var(--screen-off);
+  color: #1d2410;
+}
+.state-slot.empty[aria-pressed="true"] span { color: #3a4521; }
+.state-slot.disabled { opacity: 0.45; }
 
 .state-action, .state-close {
   position: relative;
-  min-height: max(calc(var(--canvas-h) * 0.15), 36px);
+  min-width: 0;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -448,10 +497,10 @@ body {
 .state-action:active { background: linear-gradient(var(--pill-dark), var(--pill)); }
 .state-action.disabled { opacity: 0.45; }
 .state-action input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+/* DELETE waiting for its confirming second tap. */
+.state-action.armed { border-color: var(--led-on); background: #8c2a2a; }
 
 .state-close {
-  min-height: max(calc(var(--canvas-h) * 0.11), 32px);
-  padding: 0 1.2em;
   background: none;
   color: #b5b9c8;
 }

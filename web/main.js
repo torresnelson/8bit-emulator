@@ -363,9 +363,9 @@ if (romUrl) {
 }
 
 // Save states: SLOT_COUNT slots per game in IndexedDB (database
-// STATE_DB), saved and loaded from the STATE menu or with F2 and F4 (the
-// desktop keys; F3 selects the next slot), plus export to and import
-// from `.state` files. The blob comes from the core and names the ROM it
+// STATE_DB), saved and loaded from the STATE menu (F3, its slot list is
+// the selector) or with F2 and F4 (the desktop keys), plus export to and
+// import from `.state` files. The blob comes from the core and names the ROM it
 // belongs to, so the core refuses another game's state with a message
 // and keeps running. Its own database name keeps it clear of other
 // stores of the page.
@@ -375,6 +375,7 @@ const SLOT_COUNT = 9;
 const TOAST_MS = 2000;
 // A second DELETE tap within this time deletes the slot.
 const DELETE_CONFIRM_MS = 3000;
+const NO_STORAGE = 'NO STORAGE IN THIS BROWSER';
 const stateMenu = $('state-menu');
 const stateInfo = $('state-info');
 const stateOpen = $('state-open');
@@ -550,16 +551,15 @@ async function importState(file) {
   restore(new Uint8Array(await file.arrayBuffer()), 'STATE LOADED');
 }
 
-// Short save time on a slot button: the time of day when saved today,
-// else the date.
-function shortTime(ms) {
-  const date = new Date(ms);
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+// Save time on a slot row, local time: `2026-12-01 14:05`.
+function slotTime(ms) {
+  const d = new Date(ms);
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} `
+    + `${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-// The slot buttons, built once: the number, then the save time or EMPTY.
+// The slot rows, built once: the number, then the save time or EMPTY.
 const slotButtons = Array.from({ length: SLOT_COUNT }, (_, i) => {
   const button = document.createElement('button');
   button.type = 'button';
@@ -572,19 +572,15 @@ const slotButtons = Array.from({ length: SLOT_COUNT }, (_, i) => {
   return button;
 });
 
-// Paints the slot list and the info line from slotSaved and slot.
+// Paints the slot rows and the info line from slotSaved and slot.
 function paintSlots() {
   slotButtons.forEach((button, i) => {
     const saved = slotSaved[i];
     button.setAttribute('aria-pressed', String(i + 1 === slot));
     button.classList.toggle('empty', saved === null);
-    button.lastChild.textContent = saved === null ? 'EMPTY' : shortTime(saved);
+    button.lastChild.textContent = saved === null ? 'EMPTY' : slotTime(saved);
   });
-  if (!running) return;
-  const saved = slotSaved[slot - 1];
-  stateInfo.textContent = saved === null
-    ? `SLOT ${slot}: EMPTY`
-    : `SLOT ${slot}: ${new Date(saved).toLocaleString()}`;
+  if (running && stateInfo.textContent !== NO_STORAGE) stateInfo.textContent = `SLOT ${slot}`;
 }
 
 // Reads the game's slots in one transaction and repaints the menu.
@@ -598,7 +594,7 @@ async function refreshSlots() {
     entries = await withStates('readonly', (s) =>
       slotButtons.map((_, i) => s.get(slotKey(key, i + 1))));
   } catch (e) {
-    stateInfo.textContent = 'NO STORAGE IN THIS BROWSER';
+    stateInfo.textContent = NO_STORAGE;
     return;
   }
   if (game?.key !== key || stateMenu.hidden) return;
@@ -613,22 +609,6 @@ function selectSlot(n) {
   paintSlots();
 }
 
-// F3: the next slot (9 wraps to 1), toasting whether it holds a state.
-async function nextSlot() {
-  if (!running) return toast('LOAD A ROM FIRST');
-  selectSlot((slot % SLOT_COUNT) + 1);
-  const { key } = game;
-  const n = slot;
-  let count = 1;
-  try {
-    count = await withStates('readonly', (s) => s.count(slotKey(key, n)));
-  } catch (e) {
-    // No storage: name the slot only.
-  }
-  if (game?.key !== key || slot !== n) return;
-  toast(count ? `SLOT ${n}` : `SLOT ${n} (EMPTY)`);
-}
-
 function openStateMenu() {
   stateOpen.blur();
   paused = true;
@@ -638,7 +618,7 @@ function openStateMenu() {
   for (const el of stateMenu.querySelectorAll('.state-action, .state-slot')) {
     el.classList.toggle('disabled', !running);
   }
-  stateInfo.textContent = 'LOAD A ROM FIRST';
+  stateInfo.textContent = running ? `SLOT ${slot}` : 'LOAD A ROM FIRST';
   refreshSlots();
 }
 
@@ -650,24 +630,40 @@ function closeStateMenu() {
   last = performance.now();
 }
 
-// F2 saves and F4 loads the selected slot (as on the desktop), F3
-// selects the next slot, Escape closes the menu. Returns whether the key
-// was taken; held keys do not repeat.
-function onHotkey(e) {
-  if (e.repeat && (e.code === 'F2' || e.code === 'F3' || e.code === 'F4')) {
-    e.preventDefault();
-    return true;
-  }
-  if (e.code === 'F2') saveState();
-  else if (e.code === 'F3') nextSlot();
-  else if (e.code === 'F4') loadState();
-  else if (e.code === 'Escape' && !stateMenu.hidden) closeStateMenu();
+function toggleStateMenu() {
+  if (stateMenu.hidden) openStateMenu();
+  else closeStateMenu();
+}
+
+// Keys of the open menu, the slot selector: ArrowUp/ArrowDown move the
+// selection (wrapping), 1-9 jump to a slot, Enter or Escape go back to
+// the game with that slot selected. Returns whether the key was taken.
+function onMenuKey(e) {
+  const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+  if (digit && Number(digit[1]) <= SLOT_COUNT) selectSlot(Number(digit[1]));
+  else if (e.code === 'ArrowUp') selectSlot(((slot + SLOT_COUNT - 2) % SLOT_COUNT) + 1);
+  else if (e.code === 'ArrowDown') selectSlot((slot % SLOT_COUNT) + 1);
+  else if (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Escape') closeStateMenu();
   else return false;
+  return true;
+}
+
+// F2 saves and F4 loads the selected slot (as on the desktop), F3 opens
+// or closes the slot menu. Returns whether the key was taken; held keys
+// do not repeat.
+function onHotkey(e) {
+  const fkey = e.code === 'F2' || e.code === 'F3' || e.code === 'F4';
+  if (fkey && e.repeat) {
+    // Taken, nothing to do.
+  } else if (e.code === 'F2') saveState();
+  else if (e.code === 'F3') toggleStateMenu();
+  else if (e.code === 'F4') loadState();
+  else if (stateMenu.hidden || !onMenuKey(e)) return false;
   e.preventDefault();
   return true;
 }
 
-stateOpen.addEventListener('click', () => (stateMenu.hidden ? openStateMenu() : closeStateMenu()));
+stateOpen.addEventListener('click', toggleStateMenu);
 $('state-save').addEventListener('click', saveState);
 $('state-load').addEventListener('click', loadState);
 stateDelete.addEventListener('click', deleteState);

@@ -57,6 +57,9 @@ fn post_boot_registers_per_model() {
             Model::Sgb2,
             [0xFF, 0x00, 0x00, 0x14, 0x00, 0x00, 0xC0, 0x60],
         ),
+        // DMG cartridge: compatibility mode, B and F from the final
+        // `INC B` (Mooneye `boot_regs-A`).
+        (Model::Agb, [0x11, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00, 0x7C]),
     ] {
         let mut gb = GameBoy::with_model(&rom, model).unwrap();
         let c = &gb.cpu;
@@ -67,6 +70,19 @@ fn post_boot_registers_per_model() {
         assert_eq!(gb.model(), model, "reset keeps the model");
         assert_eq!(gb.cpu.a, regs[0]);
     }
+}
+
+#[test]
+fn agb_post_boot_registers_in_cgb_mode() {
+    // Pan Docs "Power Up Sequence", AGB (CGB mode): the CGB values with
+    // B = 1 and the flags of `INC B` (all clear).
+    let gb = GameBoy::with_model(&rom(0x00, 0, 0x80, &SPIN), Model::Agb).unwrap();
+    assert!(gb.bus.cgb_mode());
+    let c = &gb.cpu;
+    assert_eq!(
+        [c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l],
+        [0x11, 0x00, 0x01, 0x00, 0xFF, 0x56, 0x00, 0x0D]
+    );
 }
 
 #[test]

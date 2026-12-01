@@ -190,6 +190,27 @@ fn post_boot_state_per_model() {
 }
 
 #[test]
+fn agb_runs_as_a_cgb_one_mcycle_later() {
+    // The AGB boot ROM is the CGB's plus one `INC B`: DIV and the PPU
+    // are one M-cycle further along (Mooneye `boot_div-A` vs
+    // `boot_div-cgbABCDE`).
+    assert!(Model::Agb.is_cgb() && Model::Cgb.is_cgb());
+    assert!(!Model::Dmg.is_cgb() && !Model::Sgb.is_cgb());
+    let mut cgb_rom = rom_image(0, 0, 0);
+    cgb_rom[0x0143] = 0x80;
+    for (rom, cgb_mode) in [(rom_image(0, 0, 0), false), (cgb_rom, true)] {
+        let cgb = model_bus(Model::Cgb, &rom);
+        let agb = model_bus(Model::Agb, &rom);
+        assert_eq!(agb.model(), Model::Agb);
+        assert_eq!(agb.cgb_mode(), cgb_mode);
+        assert_eq!(agb.timer.counter(), cgb.timer.counter() + 4);
+        assert_eq!(agb.ppu.line(), cgb.ppu.line());
+        assert_eq!(agb.ppu.dot(), cgb.ppu.dot() + 4);
+        assert_eq!(agb.apu.model(), gb_apu::Model::Cgb);
+    }
+}
+
+#[test]
 fn sgb_boot_time_follows_header_zero_bits() {
     // Each 0 bit sent to the SNES costs one M-cycle, modulo the boot
     // ROM's 8 M-cycle LY polling loop.

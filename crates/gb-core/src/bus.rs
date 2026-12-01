@@ -72,6 +72,11 @@ const POST_BOOT_DMG0_PPU_DOTS: u32 = 145 * DOTS_PER_LINE + 168;
 /// dots. Every offset is a multiple of 4 dots: the PPU's dot phase
 /// within an M-cycle is fixed by the hardware, not by the boot ROM.
 const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
+/// M-cycles the AGB boot ROM runs after the CGB one would hand over:
+/// its extra `INC B` (Pan Docs "Power Up Sequence"). Mooneye's
+/// `boot_div-A` reads DIV one M-cycle earlier than `boot_div-cgbABCDE`
+/// for the same values.
+const AGB_BOOT_EXTRA_MCYCLES: u16 = 1;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
@@ -84,6 +89,7 @@ fn post_boot_counter(model: Model, cartridge: &Cartridge) -> u16 {
             POST_BOOT_SGB_COUNTER + 4 * u16::from(sgb_boot_phase(cartridge))
         }
         Model::Cgb => 0x1EA0,
+        Model::Agb => post_boot_counter(Model::Cgb, cartridge) + 4 * AGB_BOOT_EXTRA_MCYCLES,
     }
 }
 
@@ -173,12 +179,12 @@ impl GbBus {
         Ok(Self::new(Cartridge::from_rom(data)?))
     }
 
-    /// Builds the bus for a given model. A CGB runs CGB-aware cartridges
-    /// in CGB mode; DMG-only cartridges run in DMG mode with the DMG
-    /// shades (the CGB boot ROM's compatibility palettes are not
+    /// Builds the bus for a given model. A CGB or AGB runs CGB-aware
+    /// cartridges in CGB mode; DMG-only cartridges run in DMG mode with
+    /// the DMG shades (the CGB boot ROM's compatibility palettes are not
     /// emulated).
     pub fn with_model(cartridge: Cartridge, model: Model) -> Self {
-        let cgb_mode = model == Model::Cgb && cartridge.header().cgb != CgbSupport::DmgOnly;
+        let cgb_mode = model.is_cgb() && cartridge.header().cgb != CgbSupport::DmgOnly;
         let counter = post_boot_counter(model, &cartridge);
         let mut ppu = Ppu::new(cgb_mode);
         // Line 0 dot 3 is where the DMG-ABC boot ROM leaves the PPU;
@@ -189,6 +195,8 @@ impl GbBus {
                 POST_BOOT_SGB_PPU_DOTS + 4 * u32::from(sgb_boot_phase(&cartridge))
             }
             Model::Dmg | Model::Mgb | Model::Cgb => 0,
+            // The CGB's position plus the extra `INC B`.
+            Model::Agb => 4 * u32::from(AGB_BOOT_EXTRA_MCYCLES),
         };
         ppu.tick(ppu_dots);
         ppu.take_interrupts();
@@ -205,7 +213,7 @@ impl GbBus {
             ppu,
             timer: Timer::new(counter),
             joypad,
-            serial: Serial::new(model == Model::Cgb),
+            serial: Serial::new(model.is_cgb()),
             apu: apu::post_boot(model),
             wram: vec![0; WRAM_SIZE],
             hram: [0; HRAM_SIZE],
@@ -348,7 +356,7 @@ impl GbBus {
 
     fn tick_mcycle(&mut self) {
         self.mcycles += 1;
-        let cgb = self.model == Model::Cgb;
+        let cgb = self.model.is_cgb();
         if cgb {
             self.halt_sampled_if = self.interrupt_flag;
         }
@@ -648,6 +656,7 @@ impl Snapshot for GbBus {
             Model::Mgb => 3,
             Model::Sgb => 4,
             Model::Sgb2 => 5,
+            Model::Agb => 7,
         });
         w.write_bool(self.cgb_mode);
         self.cartridge.save(w);
@@ -688,6 +697,7 @@ impl Snapshot for GbBus {
             3 => Model::Mgb,
             4 => Model::Sgb,
             5 => Model::Sgb2,
+            7 => Model::Agb,
             _ => return Err(StateError::Invalid("model")),
         };
         self.cgb_mode = r.read_bool()?;
@@ -721,7 +731,7 @@ impl Snapshot for GbBus {
         self.stall = r.read_u32()?;
         self.mcycles = r.read_u64()?;
         self.halt_sampled_if = r.read_u8()? & interrupt::ALL;
-        let cgb = self.model == Model::Cgb;
+        let cgb = self.model.is_cgb();
         ensure(
             (cgb || !self.cgb_mode)
                 && self.ppu.is_cgb() == self.cgb_mode

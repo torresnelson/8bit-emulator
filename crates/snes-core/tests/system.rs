@@ -33,10 +33,12 @@ fn rom(program: &[u8]) -> Vec<u8> {
 
 #[test]
 fn rejects_coprocessor_boards() {
-    // Chipset $13: Super FX with RAM.
-    let err = Snes::new(&rom_with(&[0x78], &[0x40], 0x13, 0x01)).unwrap_err();
-    assert_eq!(err, Error::UnsupportedCoprocessor(Coprocessor::SuperFx));
-    assert!(err.to_string().contains("SuperFx"));
+    // Chipset $35: SA-1 with RAM and battery.
+    let err = Snes::new(&rom_with(&[0x78], &[0x40], 0x35, 0x01)).unwrap_err();
+    assert_eq!(err, Error::UnsupportedCoprocessor(Coprocessor::Sa1));
+    assert!(err.to_string().contains("Sa1"));
+    // Chipset $13: Super FX with RAM (emulated).
+    assert!(Snes::new(&rom_with(&[0x78], &[0x40], 0x13, 0x01)).is_ok());
     // Chipset $03: DSP (DSP-1, emulated).
     assert!(Snes::new(&rom_with(&[0x78], &[0x40], 0x03, 0x01)).is_ok());
     assert!(matches!(

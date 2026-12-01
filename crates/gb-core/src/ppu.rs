@@ -231,6 +231,25 @@ pub struct Ppu {
     hblank: bool,
 }
 
+/// Bitplane-0 rows of the (R) tile the DMG boot ROM copies from its own
+/// data to tile 25 (`$8190`, even bytes). Gambatte's dump
+/// (`libgambatte/src/mem_dumps.h`, `setInitialVram`, the last eight
+/// entries of `even_numbered_8010_to_81a0_dump`) and SameBoy's
+/// `BootROMs/dmg_boot.asm` (`TrademarkSymbol`) agree on these rows.
+const BOOT_TRADEMARK_TILE: [u8; 8] = [0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C];
+
+/// Doubles each of the 4 bits of `nibble` into an 8-bit row
+/// (`%abcd` -> `%aabbccdd`), as the boot ROM scales the logo.
+fn double_bits(nibble: u8) -> u8 {
+    (0..4).fold(0, |row, bit| {
+        if nibble & (1 << bit) != 0 {
+            row | (0b11 << (2 * bit))
+        } else {
+            row
+        }
+    })
+}
+
 impl Ppu {
     /// A PPU as the boot ROM leaves it right after turning the LCD on
     /// (LCDC = `$91`, BGP = `$FC`): at dot 3 of line 0, in the dot
@@ -350,6 +369,35 @@ impl Ppu {
 
     pub fn oam(&self) -> &[u8; OAM_SIZE] {
         &self.oam
+    }
+
+    /// Writes the VRAM the DMG and MGB boot ROMs leave behind: the
+    /// 48-byte header logo `logo` (`$0104-$0133`) decompressed into
+    /// tiles 1-24, the (R) tile 25 and the logo's tile map. Each logo
+    /// nibble becomes one 8-pixel row in bitplane 0 (bitplane 1 stays
+    /// 0), written twice, so a byte pair makes the top or bottom half
+    /// of a tile. The map holds `$01-$0C` at `$9904`, `$0D-$18` at
+    /// `$9924` and `$19` at `$9910` (Pan Docs, "Power Up Sequence";
+    /// SameBoy `BootROMs/dmg_boot.asm`; Gambatte `setInitialVram`,
+    /// whose dump matches this for the standard logo).
+    pub(crate) fn load_dmg_boot_vram(&mut self, logo: &[u8; 48]) {
+        let mut addr = 0x0010;
+        for &byte in logo {
+            for nibble in [byte >> 4, byte & 0x0F] {
+                let row = double_bits(nibble);
+                self.vram[addr] = row;
+                self.vram[addr + 2] = row;
+                addr += 4;
+            }
+        }
+        for (i, &row) in BOOT_TRADEMARK_TILE.iter().enumerate() {
+            self.vram[0x0190 + 2 * i] = row;
+        }
+        for i in 0..12u8 {
+            self.vram[0x1904 + usize::from(i)] = 0x01 + i;
+            self.vram[0x1924 + usize::from(i)] = 0x0D + i;
+        }
+        self.vram[0x1910] = 0x19;
     }
 
     /// Both VRAM banks (bank 1 at offset `$2000`; unused on DMG).

@@ -139,6 +139,7 @@ async function loadRom(file) {
   wasm.nes_set_sample_rate(audio ? audio.ctx.sampleRate : 0);
   const base = file.name.replace(/\.[^.]+$/, '');
   game = { key, name: file.name, base };
+  slot = 1;
   document.title = `${base} - retrobox`;
   screenBox.classList.add('running');
   led.classList.add('on');
@@ -361,24 +362,37 @@ if (romUrl) {
     .catch((e) => showMessage(`CANNOT FETCH ROM: ${e.message}`));
 }
 
-// Save states: one slot per game in IndexedDB (database STATE_DB, key
-// romKey(rom)), saved and loaded from the STATE menu or with F2 and F4
-// (the desktop keys), plus export to and import from `.state` files.
-// The blob comes from the core and names the ROM it belongs to, so the
-// core refuses another game's state with a message and keeps running.
-// Its own database name keeps it clear of other stores of the page.
+// Save states: SLOT_COUNT slots per game in IndexedDB (database
+// STATE_DB), saved and loaded from the STATE menu or with F2 and F4 (the
+// desktop keys; F3 selects the next slot), plus export to and import
+// from `.state` files. The blob comes from the core and names the ROM it
+// belongs to, so the core refuses another game's state with a message
+// and keeps running. Its own database name keeps it clear of other
+// stores of the page.
 const STATE_DB = 'retrobox-states';
 const STATE_STORE = 'states';
+const SLOT_COUNT = 9;
 const TOAST_MS = 2000;
+// A second DELETE tap within this time deletes the slot.
+const DELETE_CONFIRM_MS = 3000;
 const stateMenu = $('state-menu');
 const stateInfo = $('state-info');
 const stateOpen = $('state-open');
+const stateSlots = $('state-slots');
+const stateDelete = $('state-delete');
 const toastBox = $('toast');
 let toastTimer = 0;
 let stateDb = null;
+// Selected slot, 1..=SLOT_COUNT; back to 1 on every game load.
+let slot = 1;
+// performance.now() of the first DELETE tap, 0 when not armed.
+let deleteArmed = 0;
+// Save time (ms) per slot, index slot - 1, null when empty; filled by
+// refreshSlots while the menu is open.
+let slotSaved = Array(SLOT_COUNT).fill(null);
 
 // A state is 76 KB (NES) to 1.3 MB (SNES): IndexedDB, not localStorage.
-// Slot key of a ROM: SHA-256 of its bytes, or FNV-1a and the length on
+// Key of a ROM: SHA-256 of its bytes, or FNV-1a and the length on
 // plain-http pages (a LAN address), where crypto.subtle is missing.
 async function romKey(data) {
   if (globalThis.crypto?.subtle) {
@@ -390,6 +404,13 @@ async function romKey(data) {
   return `fnv1a-${(h >>> 0).toString(16)}-${data.length}`;
 }
 
+// Record key of slot `n` of a game: slot 1 keeps the plain ROM key of
+// the one-slot version, so those saves still load; slot N >= 2 appends
+// `/N`. The desktop `nes` numbers its slots the same way.
+function slotKey(key, n) {
+  return n === 1 ? key : `${key}/${n}`;
+}
+
 function toast(text) {
   toastBox.textContent = text;
   toastBox.classList.add('show');
@@ -397,8 +418,13 @@ function toast(text) {
   toastTimer = setTimeout(() => toastBox.classList.remove('show'), TOAST_MS);
 }
 
-// Runs `action(store)` in one transaction and resolves with its request's
-// result once the transaction commits.
+function errorText(e) {
+  return String(e?.message ?? e).toUpperCase();
+}
+
+// Runs `action(store)` in one transaction and resolves, once it commits,
+// with the result of the request `action` returned, or the results of
+// an array of requests (one bulk read instead of a transaction each).
 async function withStates(mode, action) {
   stateDb ??= new Promise((resolve, reject) => {
     const req = indexedDB.open(STATE_DB, 1);
@@ -409,7 +435,7 @@ async function withStates(mode, action) {
   const tx = (await stateDb).transaction(STATE_STORE, mode);
   const req = action(tx.objectStore(STATE_STORE));
   return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve(req.result);
+    tx.oncomplete = () => resolve(Array.isArray(req) ? req.map((r) => r.result) : req.result);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
@@ -422,8 +448,8 @@ function snapshot() {
   return new Uint8Array(wasm.memory.buffer, wasm.nes_state_ptr(), len).slice();
 }
 
-// Restores a snapshot; the toast tells how it went.
-function restore(data) {
+// Restores a snapshot; toasts `done`, or the core's error.
+function restore(data, done) {
   const ptr = wasm.nes_state_buffer(data.length);
   new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
   if (wasm.nes_load_state() !== 0) {
@@ -433,19 +459,20 @@ function restore(data) {
   budget = 0;
   // The core dropped its buffered sound; drop the queued old moment too.
   audio?.node.port.postMessage('flush');
-  toast('STATE LOADED');
+  toast(done);
 }
 
 async function saveState() {
   closeStateMenu();
   if (!running) return toast('LOAD A ROM FIRST');
   const { key, name } = game;
+  const n = slot;
   try {
     const data = snapshot();
-    await withStates('readwrite', (s) => s.put({ name, saved: Date.now(), data }, key));
-    toast('STATE SAVED');
+    await withStates('readwrite', (s) => s.put({ name, saved: Date.now(), data }, slotKey(key, n)));
+    toast(`SLOT ${n} SAVED`);
   } catch (e) {
-    toast(`SAVE FAILED: ${String(e.message ?? e).toUpperCase()}`);
+    toast(`SAVE FAILED: ${errorText(e)}`);
   }
 }
 
@@ -453,16 +480,50 @@ async function loadState() {
   closeStateMenu();
   if (!running) return toast('LOAD A ROM FIRST');
   const { key } = game;
+  const n = slot;
   let entry;
   try {
-    entry = await withStates('readonly', (s) => s.get(key));
+    entry = await withStates('readonly', (s) => s.get(slotKey(key, n)));
   } catch (e) {
-    return toast(`LOAD FAILED: ${String(e.message ?? e).toUpperCase()}`);
+    return toast(`LOAD FAILED: ${errorText(e)}`);
   }
   // The player may have switched games while the database answered.
   if (game?.key !== key) return;
-  if (!entry) return toast('NO SAVED STATE');
-  restore(entry.data);
+  if (!entry) return toast(`SLOT ${n} IS EMPTY`);
+  restore(entry.data, `SLOT ${n} LOADED`);
+}
+
+// DELETE asks for a second tap (the label turns to SURE?) within
+// DELETE_CONFIRM_MS, then removes the selected slot; the menu stays open
+// on the updated list.
+async function deleteState() {
+  if (!running) return;
+  if (!deleteArmed || performance.now() - deleteArmed > DELETE_CONFIRM_MS) {
+    deleteArmed = performance.now();
+    stateDelete.textContent = 'SURE?';
+    stateDelete.classList.add('armed');
+    return;
+  }
+  disarmDelete();
+  const { key } = game;
+  const n = slot;
+  try {
+    const found = await withStates('readwrite', (s) => {
+      const count = s.count(slotKey(key, n));
+      s.delete(slotKey(key, n));
+      return count;
+    });
+    toast(found ? `SLOT ${n} DELETED` : `SLOT ${n} IS EMPTY`);
+  } catch (e) {
+    toast(`DELETE FAILED: ${errorText(e)}`);
+  }
+  if (!stateMenu.hidden) refreshSlots();
+}
+
+function disarmDelete() {
+  deleteArmed = 0;
+  stateDelete.textContent = 'DELETE';
+  stateDelete.classList.remove('armed');
 }
 
 function exportState() {
@@ -472,7 +533,7 @@ function exportState() {
   try {
     data = snapshot();
   } catch (e) {
-    return toast(`SAVE FAILED: ${e.message.toUpperCase()}`);
+    return toast(`SAVE FAILED: ${errorText(e)}`);
   }
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
@@ -486,42 +547,119 @@ async function importState(file) {
   closeStateMenu();
   if (!file) return;
   if (!running) return toast('LOAD A ROM FIRST');
-  restore(new Uint8Array(await file.arrayBuffer()));
+  restore(new Uint8Array(await file.arrayBuffer()), 'STATE LOADED');
 }
 
-async function openStateMenu() {
+// Short save time on a slot button: the time of day when saved today,
+// else the date.
+function shortTime(ms) {
+  const date = new Date(ms);
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+// The slot buttons, built once: the number, then the save time or EMPTY.
+const slotButtons = Array.from({ length: SLOT_COUNT }, (_, i) => {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'state-slot';
+  const number = document.createElement('b');
+  number.textContent = String(i + 1);
+  button.append(number, document.createElement('span'));
+  button.addEventListener('click', () => selectSlot(i + 1));
+  stateSlots.append(button);
+  return button;
+});
+
+// Paints the slot list and the info line from slotSaved and slot.
+function paintSlots() {
+  slotButtons.forEach((button, i) => {
+    const saved = slotSaved[i];
+    button.setAttribute('aria-pressed', String(i + 1 === slot));
+    button.classList.toggle('empty', saved === null);
+    button.lastChild.textContent = saved === null ? 'EMPTY' : shortTime(saved);
+  });
+  if (!running) return;
+  const saved = slotSaved[slot - 1];
+  stateInfo.textContent = saved === null
+    ? `SLOT ${slot}: EMPTY`
+    : `SLOT ${slot}: ${new Date(saved).toLocaleString()}`;
+}
+
+// Reads the game's slots in one transaction and repaints the menu.
+async function refreshSlots() {
+  slotSaved = Array(SLOT_COUNT).fill(null);
+  paintSlots();
+  if (!running) return;
+  const { key } = game;
+  let entries;
+  try {
+    entries = await withStates('readonly', (s) =>
+      slotButtons.map((_, i) => s.get(slotKey(key, i + 1))));
+  } catch (e) {
+    stateInfo.textContent = 'NO STORAGE IN THIS BROWSER';
+    return;
+  }
+  if (game?.key !== key || stateMenu.hidden) return;
+  slotSaved = entries.map((entry) => entry?.saved ?? null);
+  paintSlots();
+}
+
+function selectSlot(n) {
+  if (!running) return;
+  slot = n;
+  disarmDelete();
+  paintSlots();
+}
+
+// F3: the next slot (9 wraps to 1), toasting whether it holds a state.
+async function nextSlot() {
+  if (!running) return toast('LOAD A ROM FIRST');
+  selectSlot((slot % SLOT_COUNT) + 1);
+  const { key } = game;
+  const n = slot;
+  let count = 1;
+  try {
+    count = await withStates('readonly', (s) => s.count(slotKey(key, n)));
+  } catch (e) {
+    // No storage: name the slot only.
+  }
+  if (game?.key !== key || slot !== n) return;
+  toast(count ? `SLOT ${n}` : `SLOT ${n} (EMPTY)`);
+}
+
+function openStateMenu() {
   stateOpen.blur();
   paused = true;
   keyMask = 0;
   stateMenu.hidden = false;
-  for (const el of stateMenu.querySelectorAll('.state-action')) {
+  disarmDelete();
+  for (const el of stateMenu.querySelectorAll('.state-action, .state-slot')) {
     el.classList.toggle('disabled', !running);
   }
-  stateInfo.textContent = running ? 'NO SAVED STATE YET' : 'LOAD A ROM FIRST';
-  if (!running) return;
-  const { key } = game;
-  try {
-    const entry = await withStates('readonly', (s) => s.get(key));
-    if (entry && game?.key === key && !stateMenu.hidden) {
-      stateInfo.textContent = `SAVED ${new Date(entry.saved).toLocaleString()}`;
-    }
-  } catch (e) {
-    stateInfo.textContent = 'NO STORAGE IN THIS BROWSER';
-  }
+  stateInfo.textContent = 'LOAD A ROM FIRST';
+  refreshSlots();
 }
 
 function closeStateMenu() {
   if (stateMenu.hidden) return;
   stateMenu.hidden = true;
+  disarmDelete();
   paused = false;
   last = performance.now();
 }
 
-// F2 saves and F4 loads (as on the desktop), Escape closes the menu.
-// Returns whether the key was taken.
+// F2 saves and F4 loads the selected slot (as on the desktop), F3
+// selects the next slot, Escape closes the menu. Returns whether the key
+// was taken; held keys do not repeat.
 function onHotkey(e) {
-  if (e.repeat && (e.code === 'F2' || e.code === 'F4')) return true;
+  if (e.repeat && (e.code === 'F2' || e.code === 'F3' || e.code === 'F4')) {
+    e.preventDefault();
+    return true;
+  }
   if (e.code === 'F2') saveState();
+  else if (e.code === 'F3') nextSlot();
   else if (e.code === 'F4') loadState();
   else if (e.code === 'Escape' && !stateMenu.hidden) closeStateMenu();
   else return false;
@@ -532,6 +670,7 @@ function onHotkey(e) {
 stateOpen.addEventListener('click', () => (stateMenu.hidden ? openStateMenu() : closeStateMenu()));
 $('state-save').addEventListener('click', saveState);
 $('state-load').addEventListener('click', loadState);
+stateDelete.addEventListener('click', deleteState);
 $('state-export').addEventListener('click', exportState);
 $('state-close').addEventListener('click', closeStateMenu);
 $('state-input').addEventListener('change', (e) => {

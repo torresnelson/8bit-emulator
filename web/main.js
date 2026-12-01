@@ -42,6 +42,10 @@ let budget = 0;
 let last = 0;
 let framePeriod = 1000 / (39375000 / 655171);
 let fourButtons = false;
+// The state menu is open: emulation waits.
+let paused = false;
+// The running game: { key, name, base } (see romKey), null before a load.
+let game = null;
 
 // Sizes the canvas to the machine's current picture and the screen aspect
 // (style.css --ar-w / --ar-h) to its display size: the SNES can switch
@@ -109,6 +113,7 @@ async function startAudio() {
 
 async function loadRom(file) {
   if (!file) return;
+  closeStateMenu();
   // Sound joins in whenever the audio graph is ready; the game does not
   // wait for it (it may never start, e.g. without an output device).
   startAudio().then(() => {
@@ -122,6 +127,7 @@ async function loadRom(file) {
     return;
   }
   const data = new Uint8Array(await file.arrayBuffer());
+  const key = await romKey(data);
   const ptr = wasm.nes_rom_buffer(data.length);
   new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
   const ext = file.name.split('.').pop().toLowerCase();
@@ -131,7 +137,9 @@ async function loadRom(file) {
   }
   applyMachine();
   wasm.nes_set_sample_rate(audio ? audio.ctx.sampleRate : 0);
-  document.title = `${file.name.replace(/\.[^.]+$/, '')} - retrobox`;
+  const base = file.name.replace(/\.[^.]+$/, '');
+  game = { key, name: file.name, base };
+  document.title = `${base} - retrobox`;
   screenBox.classList.add('running');
   led.classList.add('on');
   budget = 0;
@@ -177,7 +185,7 @@ function draw() {
 
 function tick(now) {
   requestAnimationFrame(tick);
-  if (!running) return;
+  if (!running || paused) return;
   budget += Math.min(Math.max(now - last, 0), MAX_STEP_MS);
   last = now;
   pollInput();
@@ -202,6 +210,7 @@ function tick(now) {
 
 // Keyboard.
 function onKey(e, down) {
+  if (down && onHotkey(e)) return;
   const name = KEYS[e.code];
   if (!name) return;
   e.preventDefault();
@@ -292,7 +301,9 @@ addEventListener('dragleave', () => document.body.classList.remove('dragging'));
 addEventListener('drop', (e) => {
   e.preventDefault();
   document.body.classList.remove('dragging');
-  loadRom(e.dataTransfer.files[0]);
+  const file = e.dataTransfer.files[0];
+  if (file?.name.toLowerCase().endsWith('.state')) importState(file);
+  else loadRom(file);
 });
 
 // Fullscreen hides the browser bars on phones. Hidden where the page
@@ -349,5 +360,183 @@ if (romUrl) {
     .then((blob) => loadRom(new File([blob], decodeURIComponent(romUrl.split('/').pop()))))
     .catch((e) => showMessage(`CANNOT FETCH ROM: ${e.message}`));
 }
+
+// Save states: one slot per game in IndexedDB (database STATE_DB, key
+// romKey(rom)), saved and loaded from the STATE menu or with F2 and F4
+// (the desktop keys), plus export to and import from `.state` files.
+// The blob comes from the core and names the ROM it belongs to, so the
+// core refuses another game's state with a message and keeps running.
+// Its own database name keeps it clear of other stores of the page.
+const STATE_DB = 'retrobox-states';
+const STATE_STORE = 'states';
+const TOAST_MS = 2000;
+const stateMenu = $('state-menu');
+const stateInfo = $('state-info');
+const stateOpen = $('state-open');
+const toastBox = $('toast');
+let toastTimer = 0;
+let stateDb = null;
+
+// A state is 76 KB (NES) to 1.3 MB (SNES): IndexedDB, not localStorage.
+// Slot key of a ROM: SHA-256 of its bytes, or FNV-1a and the length on
+// plain-http pages (a LAN address), where crypto.subtle is missing.
+async function romKey(data) {
+  if (globalThis.crypto?.subtle) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    return `sha256-${Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  let h = 0x811c9dc5;
+  for (const b of data) h = Math.imul(h ^ b, 0x01000193);
+  return `fnv1a-${(h >>> 0).toString(16)}-${data.length}`;
+}
+
+function toast(text) {
+  toastBox.textContent = text;
+  toastBox.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastBox.classList.remove('show'), TOAST_MS);
+}
+
+// Runs `action(store)` in one transaction and resolves with its request's
+// result once the transaction commits.
+async function withStates(mode, action) {
+  stateDb ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open(STATE_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STATE_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const tx = (await stateDb).transaction(STATE_STORE, mode);
+  const req = action(tx.objectStore(STATE_STORE));
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+// The core's snapshot of the running game, copied out of wasm memory.
+function snapshot() {
+  if (wasm.nes_save_state() !== 0) throw new Error(wasmMessage());
+  const len = wasm.nes_state_len();
+  return new Uint8Array(wasm.memory.buffer, wasm.nes_state_ptr(), len).slice();
+}
+
+// Restores a snapshot; the toast tells how it went.
+function restore(data) {
+  const ptr = wasm.nes_state_buffer(data.length);
+  new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
+  if (wasm.nes_load_state() !== 0) {
+    toast(`LOAD FAILED: ${wasmMessage().toUpperCase()}`);
+    return;
+  }
+  budget = 0;
+  // The core dropped its buffered sound; drop the queued old moment too.
+  audio?.node.port.postMessage('flush');
+  toast('STATE LOADED');
+}
+
+async function saveState() {
+  closeStateMenu();
+  if (!running) return toast('LOAD A ROM FIRST');
+  const { key, name } = game;
+  try {
+    const data = snapshot();
+    await withStates('readwrite', (s) => s.put({ name, saved: Date.now(), data }, key));
+    toast('STATE SAVED');
+  } catch (e) {
+    toast(`SAVE FAILED: ${String(e.message ?? e).toUpperCase()}`);
+  }
+}
+
+async function loadState() {
+  closeStateMenu();
+  if (!running) return toast('LOAD A ROM FIRST');
+  const { key } = game;
+  let entry;
+  try {
+    entry = await withStates('readonly', (s) => s.get(key));
+  } catch (e) {
+    return toast(`LOAD FAILED: ${String(e.message ?? e).toUpperCase()}`);
+  }
+  // The player may have switched games while the database answered.
+  if (game?.key !== key) return;
+  if (!entry) return toast('NO SAVED STATE');
+  restore(entry.data);
+}
+
+function exportState() {
+  closeStateMenu();
+  if (!running) return toast('LOAD A ROM FIRST');
+  let data;
+  try {
+    data = snapshot();
+  } catch (e) {
+    return toast(`SAVE FAILED: ${e.message.toUpperCase()}`);
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+  link.download = `${game.base}.state`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+  toast('STATE EXPORTED');
+}
+
+async function importState(file) {
+  closeStateMenu();
+  if (!file) return;
+  if (!running) return toast('LOAD A ROM FIRST');
+  restore(new Uint8Array(await file.arrayBuffer()));
+}
+
+async function openStateMenu() {
+  stateOpen.blur();
+  paused = true;
+  keyMask = 0;
+  stateMenu.hidden = false;
+  for (const el of stateMenu.querySelectorAll('.state-action')) {
+    el.classList.toggle('disabled', !running);
+  }
+  stateInfo.textContent = running ? 'NO SAVED STATE YET' : 'LOAD A ROM FIRST';
+  if (!running) return;
+  const { key } = game;
+  try {
+    const entry = await withStates('readonly', (s) => s.get(key));
+    if (entry && game?.key === key && !stateMenu.hidden) {
+      stateInfo.textContent = `SAVED ${new Date(entry.saved).toLocaleString()}`;
+    }
+  } catch (e) {
+    stateInfo.textContent = 'NO STORAGE IN THIS BROWSER';
+  }
+}
+
+function closeStateMenu() {
+  if (stateMenu.hidden) return;
+  stateMenu.hidden = true;
+  paused = false;
+  last = performance.now();
+}
+
+// F2 saves and F4 loads (as on the desktop), Escape closes the menu.
+// Returns whether the key was taken.
+function onHotkey(e) {
+  if (e.repeat && (e.code === 'F2' || e.code === 'F4')) return true;
+  if (e.code === 'F2') saveState();
+  else if (e.code === 'F4') loadState();
+  else if (e.code === 'Escape' && !stateMenu.hidden) closeStateMenu();
+  else return false;
+  e.preventDefault();
+  return true;
+}
+
+stateOpen.addEventListener('click', () => (stateMenu.hidden ? openStateMenu() : closeStateMenu()));
+$('state-save').addEventListener('click', saveState);
+$('state-load').addEventListener('click', loadState);
+$('state-export').addEventListener('click', exportState);
+$('state-close').addEventListener('click', closeStateMenu);
+$('state-input').addEventListener('change', (e) => {
+  importState(e.target.files[0]);
+  e.target.value = '';
+});
 
 requestAnimationFrame(tick);

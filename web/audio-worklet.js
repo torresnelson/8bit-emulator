@@ -1,6 +1,7 @@
 // Plays the mono samples posted by main.js from a ring buffer. Underruns
 // output silence; when more than MAX_QUEUE samples are waiting (the page
 // ran ahead, e.g. after a stall) the oldest are dropped to keep latency low.
+// A 'flush' message drops everything queued (after loading a save state).
 const CAPACITY = 1 << 15;
 
 class NesAudio extends AudioWorkletProcessor {
@@ -10,7 +11,10 @@ class NesAudio extends AudioWorkletProcessor {
     this.read = 0;
     this.size = 0;
     this.maxQueue = Math.round(sampleRate * 0.12);
-    this.port.onmessage = (e) => this.push(e.data);
+    this.port.onmessage = (e) => {
+      if (e.data === 'flush') this.size = 0;
+      else this.push(e.data);
+    };
   }
 
   push(samples) {

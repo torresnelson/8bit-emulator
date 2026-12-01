@@ -7,6 +7,8 @@
 //! L, R, then four ID bits (0) and 1s after 16 reads. Auto-read stores
 //! the same 16 bits, first bit in bit 15, in `$4218-$421F`.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 /// Button masks for [`Joypad::set_buttons`]; the same layout as the
 /// auto-read registers (`JOY1H:JOY1L`).
 pub mod buttons {
@@ -78,5 +80,20 @@ impl Joypad {
     /// Bit the next [`Joypad::read_bit`] returns, without clocking.
     pub fn peek_bit(&self) -> u8 {
         u8::from(self.shift & 0x8000 != 0)
+    }
+}
+
+impl Snapshot for Joypad {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u16(self.buttons);
+        w.write_u16(self.shift);
+        w.write_bool(self.latch);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.buttons = r.read_u16()? & buttons::ALL;
+        self.shift = r.read_u16()?;
+        self.latch = r.read_bool()?;
+        Ok(())
     }
 }

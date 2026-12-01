@@ -1047,6 +1047,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 name = "snes-apu"
 version = "0.1.0"
 dependencies = [
+ "retro-state",
  "spc700",
 ]
 
@@ -1054,6 +1055,7 @@ dependencies = [
 name = "snes-core"
 version = "0.1.0"
 dependencies = [
+ "retro-state",
  "snes-apu",
  "snes-dsp1",
  "wdc65816",
@@ -1062,6 +1064,9 @@ dependencies = [
 [[package]]
 name = "snes-dsp1"
 version = "0.1.0"
+dependencies = [
+ "retro-state",
+]
 
 [[package]]
 name = "spc700"

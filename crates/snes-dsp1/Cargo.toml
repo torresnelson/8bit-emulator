@@ -1,7 +1,8 @@
 [package]
 name = "snes-dsp1"
-description = "SNES DSP-1 math coprocessor, high-level emulation: no I/O, no dependencies"
+description = "SNES DSP-1 math coprocessor, high-level emulation: no I/O, save states via retro-state"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
+retro-state = { path = "../retro-state" }

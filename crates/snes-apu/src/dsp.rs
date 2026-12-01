@@ -21,6 +21,7 @@
 //! echo ring buffer all live there).
 
 mod gauss;
+mod state;
 #[cfg(test)]
 mod tests;
 

@@ -73,6 +73,9 @@ Save states
 - `retro-state` crate: little-endian `StateWriter`/`StateReader`,
   `"RBXS"` header with system tag, version and CRC-32 ROM fingerprint,
   and the `Snapshot` trait the cores implement.
+- SNES: `Snes::save_state` / `Snes::load_state` cover the 65816, WRAM,
+  SRAM, PPU (with the frame buffer), DMA/HDMA, timing, the whole sound
+  module (SPC700, ARAM, timers, S-DSP voices and echo) and the DSP-1.
 
 Tooling
 

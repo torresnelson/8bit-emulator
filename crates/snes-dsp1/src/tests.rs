@@ -1,3 +1,9 @@
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::math::{self, MUL_TABLE, SIN_TABLE};
 use super::*;
 
@@ -501,4 +507,58 @@ fn decode_hirom() {
     assert_eq!(dec(0x20_6000), None);
     assert_eq!(dec(0x00_5FFF), None);
     assert_eq!(dec(0x00_8000), None);
+}
+
+// ---- Save states ----
+
+fn save(d: &Dsp1) -> Vec<u8> {
+    let mut w = StateWriter::new();
+    d.save(&mut w);
+    w.finish()
+}
+
+#[test]
+fn state_round_trips_mid_command() {
+    let mut d = Dsp1::new();
+    north_camera(&mut d);
+    send(&mut d, 0x11, &[0x4000, 0x1000, 0x2000, 0x3000]);
+    // Mid raster: the first word read, the low byte of the second too.
+    send(&mut d, 0x0A, &[40]);
+    recv::<1>(&mut d);
+    d.read_data();
+    let state = save(&d);
+
+    let mut copy = Dsp1::new();
+    let mut r = StateReader::new(&state);
+    copy.load(&mut r).unwrap();
+    assert_eq!(r.remaining(), 0);
+    assert_eq!(copy, d);
+    for chip in [&mut d, &mut copy] {
+        chip.read_data();
+        recv::<1>(chip);
+        chip.write_data(0x00);
+        chip.write_data(0x80);
+    }
+    assert_eq!(copy, d);
+    assert_eq!(
+        run::<3>(&mut copy, 0x1D, &[0x1000, 0x2000, 0x3000]),
+        run::<3>(&mut d, 0x1D, &[0x1000, 0x2000, 0x3000]),
+    );
+}
+
+#[test]
+fn state_rejects_bad_values() {
+    let state = save(&Dsp1::new());
+    let mut d = Dsp1::new();
+    assert_eq!(
+        d.load(&mut StateReader::new(&state[..state.len() - 1])),
+        Err(StateError::Truncated)
+    );
+    // Byte 4 is the phase, byte 5 the command byte.
+    for (at, value) in [(4, 3), (5, 0x40), (5, 0x80)] {
+        let mut bad = state.clone();
+        bad[at] = value;
+        let err = d.load(&mut StateReader::new(&bad)).unwrap_err();
+        assert!(matches!(err, StateError::Invalid(_)), "{at}: {err:?}");
+    }
 }

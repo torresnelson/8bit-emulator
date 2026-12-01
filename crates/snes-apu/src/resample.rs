@@ -7,6 +7,8 @@
 
 use alloc::vec::Vec;
 
+use retro_state::{StateError, StateReader, StateWriter, ensure};
+
 use crate::DSP_SAMPLE_RATE;
 
 /// Stereo frames kept when nobody drains the buffer (about 0.7 s at
@@ -68,5 +70,31 @@ impl Resampler {
             self.pos -= 1.0;
         }
         self.prev = cur;
+    }
+}
+
+impl Resampler {
+    /// Saves the interpolation phase (position and previous input), not
+    /// the rate (a frontend setting) or the buffered output.
+    pub(crate) fn save_phase(&self, w: &mut StateWriter) {
+        w.write_f64(self.pos);
+        w.write_f32(self.prev[0]);
+        w.write_f32(self.prev[1]);
+    }
+
+    /// Restores the phase saved by [`Resampler::save_phase`] and drops
+    /// the buffered output. The position is clamped to what the current
+    /// rate can produce.
+    pub(crate) fn load_phase(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let pos = r.read_f64()?;
+        let prev = [r.read_f32()?, r.read_f32()?];
+        ensure(
+            pos.is_finite() && prev.iter().all(|p| (-1.0..=1.0).contains(p)),
+            "audio resampler phase",
+        )?;
+        self.pos = pos.clamp(0.0, self.step.max(1.0));
+        self.prev = prev;
+        self.frames.clear();
+        Ok(())
     }
 }

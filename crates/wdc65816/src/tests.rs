@@ -6,6 +6,7 @@ use std::vec::Vec;
 use super::*;
 
 /// Flat 16 MB RAM that counts internal cycles and logs writes.
+#[derive(Clone)]
 struct Ram {
     mem: Vec<u8>,
     idles: u32,
@@ -603,6 +604,45 @@ fn wai_sleeps_until_interrupt() {
     cpu.trigger_nmi();
     assert_eq!(run(&mut cpu, &mut bus, 1), 7);
     assert_eq!(cpu.pc, 0xC000);
+}
+
+#[test]
+fn latches_round_trip_into_a_fresh_cpu() {
+    // WAI with an NMI pending: a copy rebuilt from the registers and
+    // the latches services the NMI exactly like the original.
+    let (mut cpu, mut bus) = setup(&[0xCB]);
+    bus.load(u32::from(vectors::EMULATION_NMI), &[0x00, 0xC0]);
+    run(&mut cpu, &mut bus, 2);
+    cpu.trigger_nmi();
+    cpu.set_irq(true);
+    let latches = cpu.latches();
+    assert_eq!(
+        latches,
+        Latches {
+            run_state: RunState::Waiting,
+            nmi_pending: true,
+            irq_line: true,
+        }
+    );
+    let mut copy = Cpu {
+        a: cpu.a,
+        x: cpu.x,
+        y: cpu.y,
+        s: cpu.s,
+        d: cpu.d,
+        dbr: cpu.dbr,
+        pbr: cpu.pbr,
+        pc: cpu.pc,
+        p: cpu.p,
+        e: cpu.e,
+        cycles: cpu.cycles,
+        ..Cpu::new()
+    };
+    copy.set_latches(latches);
+    let mut copy_bus = bus.clone();
+    assert_eq!(run(&mut copy, &mut copy_bus, 1), run(&mut cpu, &mut bus, 1));
+    assert_eq!((copy.pc, copy.cycles), (cpu.pc, cpu.cycles));
+    assert_eq!(copy.latches(), cpu.latches());
 }
 
 #[test]

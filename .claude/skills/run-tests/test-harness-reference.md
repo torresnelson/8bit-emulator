@@ -116,6 +116,7 @@ workspace; there is no Python code or pytest here.
 | SPC to WAV | `cargo run --release -p snes-apu --example spc_play -- <file.spc> <out.wav> [seconds]` |
 | SPC700 unit tests | `cargo test -p spc700 --lib` |
 | SNES DSP-1 (HLE) unit tests | `cargo test -p snes-dsp1` |
+| SNES save states | `cargo test -p snes-core --test save_state` (ROM cases skip without `testdata/snes-peterlemon/`); component round trips: `cargo test -p snes-apu state`, `cargo test -p snes-dsp1 state` |
 | Save-state encoding unit tests | `cargo test -p retro-state` |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
 | Web site build | `bash scripts/build-web.sh` (-> `target/web`) |

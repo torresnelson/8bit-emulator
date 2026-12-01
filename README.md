@@ -305,11 +305,16 @@ lines), hi-res (512 wide) and interlaced (448 or 478 lines) frames keep
 the base aspect and a mode switch mid-game does not resize the window;
 the browser page does the same. The
 console runs at the NTSC frame rate (about 60.1 Hz), paced by wall-clock
-time. `F5` resets the game. `F2` saves the whole machine state to
-`<rom name>.state` next to the ROM (`roms/smb3.nes` -> `roms/smb3.state`,
-one slot per game, written to a temporary file and renamed so a crash
-never leaves half a file) and `F4` loads it back; the result shows in the
-window title for 3 seconds and on the terminal. A state saved by another
+time. `F5` resets the game. Each game has 9 save slots; slot 1 is
+selected at start and `F3` selects the next one (9 wraps to 1). `F2`
+saves the whole machine state to the selected slot next to the ROM:
+slot 1 is `<rom name>.state` (`roms/smb3.nes` -> `roms/smb3.state`, the
+file of earlier single-slot builds), slot N is `<rom name>.N.state`
+(`roms/smb3.3.state`); files are written to a temporary file and renamed
+so a crash never leaves half a file. `F4` loads the selected slot back.
+The result (`slot 3 selected (empty)`, `slot 3 saved`, `slot 3 loaded`)
+shows in the window title for 3 seconds and on the terminal with the
+file path. A state saved by another
 game (or a damaged file) is refused with `load failed: ...` and the game
 keeps running. Sound plays on the default output
 device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without

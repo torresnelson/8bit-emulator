@@ -42,7 +42,7 @@ an optional thin frontend.
 
 Update `README.md`: goal list, layout tree, run commands, controls,
 dependencies section and test data sources. Update
-`.claude/skills/run-tests/test-harness-reference.md` with the new crate's
+`.ai/run-tests/test-harness-reference.md` with the new crate's
 targeted test commands.
 
 ## 4. Verify

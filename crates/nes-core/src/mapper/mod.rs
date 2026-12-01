@@ -2,14 +2,17 @@
 //!
 //! A [`Mapper`] holds only a board's registers; the ROM and RAM it banks
 //! live in [`CartMemory`], which the [`Cartridge`](crate::Cartridge)
-//! passes in on every access. To add a board, put it in its own file and
-//! add one arm to [`create`] plus one entry to [`SUPPORTED_MAPPERS`].
+//! passes in on every access. To add a board, put it in its own file
+//! (with its [`Snapshot`] impl for save states) and add one arm to
+//! [`create`] plus one entry to [`SUPPORTED_MAPPERS`].
 //!
 //! Reference: NESdev wiki, "Mapper" and the per-board pages.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
+
+use retro_state::Snapshot;
 
 use crate::Error;
 use crate::cartridge::{Header, Mirroring};
@@ -62,7 +65,13 @@ pub fn create(header: &Header, mem: &CartMemory) -> Result<Box<dyn Mapper>, Erro
 /// The CPU side sees `$4020-$FFFF`, the PPU side `$0000-$1FFF` (pattern
 /// tables); nametables stay in the PPU's internal VRAM, arranged by
 /// [`Mapper::mirroring`].
-pub trait Mapper: fmt::Debug + MapperClone {
+///
+/// Every board also implements [`Snapshot`] for save states: it saves
+/// the registers that change at run time (bank registers, latches, IRQ
+/// counters), not the ones fixed by the header (bus conflicts, IRQ
+/// revision), and checks loaded values that index anything. Boards
+/// without registers write nothing.
+pub trait Mapper: fmt::Debug + MapperClone + Snapshot {
     /// CPU read in `$4020-$FFFF`. `None` means the board does not drive
     /// the bus (open bus). Must not have side effects: it also serves
     /// debugger peeks and bus-conflict lookups.

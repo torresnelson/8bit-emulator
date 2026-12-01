@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
+use retro_state::{Crc32, Snapshot, StateError, StateReader, StateWriter};
 
 use crate::Error;
 use crate::mapper::{self, CartMemory, Mapper};
@@ -41,6 +42,31 @@ pub enum Mirroring {
     SingleScreenLower,
     /// All four nametables show the second 1K of CIRAM.
     SingleScreenUpper,
+}
+
+impl Mirroring {
+    /// Save-state code.
+    pub(crate) fn to_u8(self) -> u8 {
+        match self {
+            Mirroring::Horizontal => 0,
+            Mirroring::Vertical => 1,
+            Mirroring::FourScreen => 2,
+            Mirroring::SingleScreenLower => 3,
+            Mirroring::SingleScreenUpper => 4,
+        }
+    }
+
+    /// Inverse of [`Mirroring::to_u8`].
+    pub(crate) fn from_u8(code: u8) -> Result<Mirroring, StateError> {
+        Ok(match code {
+            0 => Mirroring::Horizontal,
+            1 => Mirroring::Vertical,
+            2 => Mirroring::FourScreen,
+            3 => Mirroring::SingleScreenLower,
+            4 => Mirroring::SingleScreenUpper,
+            _ => return Err(StateError::Invalid("mirroring")),
+        })
+    }
 }
 
 /// Parsed iNES / NES 2.0 header.
@@ -231,5 +257,37 @@ impl Cartridge {
     /// [`Mapper::reset`]).
     pub fn reset(&mut self) {
         self.mapper.reset();
+    }
+
+    /// CRC-32 of the PRG ROM followed by the CHR ROM (the headerless
+    /// checksum ROM databases list). Save states carry it so they only
+    /// load into the game they came from.
+    pub fn rom_fingerprint(&self) -> u32 {
+        let mut crc = Crc32::new();
+        crc.update(&self.mem.prg_rom);
+        if !self.mem.chr_is_ram {
+            crc.update(&self.mem.chr);
+        }
+        crc.finish()
+    }
+}
+
+/// Saves the writable memories (PRG RAM, CHR RAM) and the mapper's
+/// registers; ROM contents are not saved.
+impl Snapshot for Cartridge {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_bytes(&self.mem.prg_ram);
+        if self.mem.chr_is_ram {
+            w.write_bytes(&self.mem.chr);
+        }
+        self.mapper.save(w);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        r.read_bytes_into(&mut self.mem.prg_ram)?;
+        if self.mem.chr_is_ram {
+            r.read_bytes_into(&mut self.mem.chr)?;
+        }
+        self.mapper.load(r)
     }
 }

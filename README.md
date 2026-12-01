@@ -35,7 +35,7 @@ crates/
     src/lib.rs             registers, Bus trait (24-bit, idle cycles), interrupts
     src/exec.rs            addressing modes, decoder and execution
     tests/single_step.rs   SingleStepTests 65816 runner
-  nes-core/                NES: no_std + alloc, depends on mos6502
+  nes-core/                NES: no_std + alloc, depends on mos6502, retro-state
     src/lib.rs             Nes, CPU memory map (NesBus), errors
     src/cartridge.rs       iNES / NES 2.0 header, Cartridge (memory + mapper)
     src/mapper/            Mapper trait, registration; one file per board
@@ -46,6 +46,7 @@ crates/
     tests/render.rs        headless nestest menu rendering (frame hashes)
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
+    tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
     examples/nestest.rs    run any .nes in nestest automation mode
     examples/screenshot.rs render N frames headlessly to a PPM image
   nes-frontend/            `nes` binary (all machines): window, keyboard + gamepads
@@ -810,13 +811,36 @@ Results are ready immediately (no execution time) and the DSP-1/1A bug
 of command `$28` is not modeled (the DSP-1B routine is used). Tests:
 `cargo test -p snes-dsp1`, plus the `dsp1_*` tests of `snes-core`.
 
+## Save states
+
+`retro-state` defines the save-state format shared by the cores: a
+14-byte header (`RBXS`, a system tag, a layout version and the CRC-32 of
+the ROM data) followed by each component's fields in a fixed order,
+little endian. ROMs are never stored; the CRC makes a state load only
+into the game it came from. Components implement `retro_state::Snapshot`
+(`save` into a `StateWriter`, `load` from a `StateReader` with range
+checks, so corrupt data returns `StateError` instead of panicking).
+
+NES: `Nes::save_state() -> Vec<u8>` and
+`Nes::load_state(&[u8]) -> Result<(), StateError>` cover the CPU, work
+RAM, PPU (including the frame buffer), APU (including the resampler
+phase, so replays are sample exact), controllers, PRG RAM, CHR RAM and
+every mapper's registers. `load_state` decodes into a copy, so a failed
+load leaves the machine untouched. `cargo test -p nes-core save_state`
+runs the unit tests (a generated ROM, every mapper) and
+`tests/save_state.rs` replays real ROMs from `testdata/`.
+
+SNES: `Snes::save_state` / `Snes::load_state`, see "SNES system
+(snes-core)" above.
+
 ## Dependencies
 
-`chip8-core`, `gb-apu`, `mos6502`, `retro-state`, `sm83`,
-`spc700` and `wdc65816` have no dependencies; `nes-core` depends only on `mos6502`,
-`gb-core` on `sm83` and `gb-apu`, `snes-dsp1` only on `retro-state`,
-`snes-apu` on `spc700` and `retro-state`, `snes-core` on `wdc65816`,
-`snes-apu`, `snes-dsp1` and `retro-state`. `nes-frontend`
+`chip8-core`, `mos6502`, `retro-state`, `sm83`, `spc700` and
+`wdc65816` have no dependencies; `gb-apu` and `snes-dsp1` depend only
+on `retro-state`, `nes-core` on `mos6502` and `retro-state`, `gb-core`
+on `sm83`, `gb-apu` and `retro-state`, `snes-apu` on `spc700` and
+`retro-state`, `snes-core` on `wdc65816`, `snes-apu`, `snes-dsp1` and
+`retro-state`. `nes-frontend`
 and `nes-web` use `nes-core`, `gb-core` and `snes-core`. Both desktop
 frontends use
 [`minifb`](https://crates.io/crates/minifb). It opens a window, takes a `u32`

@@ -27,6 +27,8 @@
 //! reload, so a latch of 0 fires once instead of on every scanline. NES
 //! 2.0 submapper 4 selects the old behavior.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::{CHR_BANK_1K, CartMemory, Mapper, PRG_BANK_8K};
 use crate::Error;
 use crate::cartridge::{Header, Mirroring};
@@ -243,6 +245,42 @@ impl Mapper for Mmc3 {
             self.a12_low_since = ppu_cycle;
         }
         self.a12_high = high;
+    }
+}
+
+/// The IRQ revision and the four-screen wiring come from the header and
+/// are not saved. `a12_low_since` is a PPU dot count, which the PPU
+/// saves too, so the A12 filter carries over a load.
+impl Snapshot for Mmc3 {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.bank_select);
+        w.write_array(&self.banks);
+        w.write_u8(self.mirroring.to_u8());
+        w.write_bool(self.prg_ram_enabled);
+        w.write_bool(self.prg_ram_write_protect);
+        w.write_u8(self.irq_latch);
+        w.write_u8(self.irq_counter);
+        w.write_bool(self.irq_reload);
+        w.write_bool(self.irq_enabled);
+        w.write_bool(self.irq_pending);
+        w.write_bool(self.a12_high);
+        w.write_u64(self.a12_low_since);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.bank_select = r.read_u8()?;
+        self.banks = r.read_array()?;
+        self.mirroring = Mirroring::from_u8(r.read_u8()?)?;
+        self.prg_ram_enabled = r.read_bool()?;
+        self.prg_ram_write_protect = r.read_bool()?;
+        self.irq_latch = r.read_u8()?;
+        self.irq_counter = r.read_u8()?;
+        self.irq_reload = r.read_bool()?;
+        self.irq_enabled = r.read_bool()?;
+        self.irq_pending = r.read_bool()?;
+        self.a12_high = r.read_bool()?;
+        self.a12_low_since = r.read_u64()?;
+        Ok(())
     }
 }
 

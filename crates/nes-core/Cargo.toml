@@ -6,3 +6,4 @@ edition.workspace = true
 
 [dependencies]
 mos6502 = { path = "../mos6502" }
+retro-state = { path = "../retro-state" }

@@ -73,6 +73,9 @@ Save states
 - `retro-state` crate: little-endian `StateWriter`/`StateReader`,
   `"RBXS"` header with system tag, version and CRC-32 ROM fingerprint,
   and the `Snapshot` trait the cores implement.
+- NES: `Nes::save_state` / `Nes::load_state` covering CPU, RAM, PPU,
+  APU, controllers, cartridge RAM and every mapper; failed loads leave
+  the machine untouched.
 
 Tooling
 

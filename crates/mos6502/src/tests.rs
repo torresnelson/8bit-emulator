@@ -678,6 +678,25 @@ fn nmi_pushes_without_break() {
 }
 
 #[test]
+fn interrupt_latches_can_be_read_and_restored() {
+    let (mut cpu, mut bus) = setup(&[0xEA, 0xEA]);
+    bus.set16(NMI_VECTOR, 0x5000);
+    assert!(!cpu.nmi_pending() && !cpu.irq_line());
+    cpu.trigger_nmi();
+    cpu.set_irq(true);
+    assert!(cpu.nmi_pending() && cpu.irq_line());
+    // A restored state without the NMI latch runs the next instruction.
+    cpu.set_nmi_pending(false);
+    cpu.p = UNUSED | INTERRUPT;
+    assert_eq!(step(&mut cpu, &mut bus), 2);
+    assert_eq!(cpu.pc, 0x0201);
+    cpu.set_nmi_pending(true);
+    assert_eq!(step(&mut cpu, &mut bus), 7);
+    assert_eq!(cpu.pc, 0x5000);
+    assert!(!cpu.nmi_pending());
+}
+
+#[test]
 fn irq_masked_by_interrupt_flag() {
     let (mut cpu, mut bus) = setup(&[0xEA, 0x58, 0xEA]);
     bus.set16(IRQ_VECTOR, 0x6000);

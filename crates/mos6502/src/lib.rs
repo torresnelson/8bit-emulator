@@ -234,6 +234,22 @@ impl Cpu {
         self.irq_line = asserted;
     }
 
+    /// Whether an NMI is latched and not yet serviced (for save states).
+    pub fn nmi_pending(&self) -> bool {
+        self.nmi_pending
+    }
+
+    /// Sets or clears the latched NMI (for restoring save states; use
+    /// [`Cpu::trigger_nmi`] to raise one).
+    pub fn set_nmi_pending(&mut self, pending: bool) {
+        self.nmi_pending = pending;
+    }
+
+    /// Level of the IRQ line as last set by [`Cpu::set_irq`].
+    pub fn irq_line(&self) -> bool {
+        self.irq_line
+    }
+
     /// Returns whether the given status flag mask is set.
     pub fn flag(&self, mask: u8) -> bool {
         self.p & mask != 0

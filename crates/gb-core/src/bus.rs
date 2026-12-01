@@ -262,8 +262,10 @@ impl GbBus {
         self.double_speed = !self.double_speed;
         self.key1_prepare = false;
         let before = self.div_apu_bit();
+        let counter = self.timer.counter();
         self.timer.reset_counter();
         self.div_apu_edge(before);
+        self.serial_clock(counter);
         true
     }
 
@@ -289,13 +291,12 @@ impl GbBus {
             self.halt_sampled_if = self.interrupt_flag;
         }
         let before = self.div_apu_bit();
+        let counter = self.timer.counter();
         if self.timer.tick_mcycle() {
             self.request_interrupt(interrupt::TIMER);
         }
         self.div_apu_edge(before);
-        if self.serial.tick_mcycle() {
-            self.request_interrupt(interrupt::SERIAL);
-        }
+        self.serial_clock(counter);
         self.step_oam_dma();
         let dots = if self.double_speed { 2 } else { 4 };
         // The PPU runs in two halves so the DMG mid-cycle IF is exact.
@@ -326,6 +327,14 @@ impl GbBus {
     fn div_apu_edge(&mut self, before: bool) {
         if before && !self.div_apu_bit() {
             self.apu.div_event();
+        }
+    }
+
+    /// Clocks the serial port from the counter value `before` the last
+    /// change to the current one.
+    fn serial_clock(&mut self, before: u16) {
+        if self.serial.clock(before, self.timer.counter()) {
+            self.request_interrupt(interrupt::SERIAL);
         }
     }
 
@@ -420,8 +429,10 @@ impl GbBus {
             0xFF01 | 0xFF02 => self.serial.write(addr, value),
             0xFF04..=0xFF07 => {
                 let before = self.div_apu_bit();
+                let counter = self.timer.counter();
                 self.timer.write(addr, value);
                 self.div_apu_edge(before);
+                self.serial_clock(counter);
             }
             0xFF0F => self.set_interrupt_flag(value),
             0xFF10..=0xFF3F => self.apu.write(addr, value),

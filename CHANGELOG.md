@@ -27,6 +27,7 @@ NES
 - `Mapper` trait with UxROM (2) and CNROM (3) (#13), AxROM (7) (#14),
   MMC1 (1) (#15), MMC3 (4) with A12-filtered scanline IRQ (#18) and the
   227 multicart board with a mapper reset hook (#28).
+- MMC2 (9) with the `$FD`/`$FE` CHR latches, for Punch-Out!!.
 - 2A03 APU and `cpal` audio with dynamic rate control in `nes` (#16).
 - Gamepads (`gilrs`) and remappable keyboard controls (#20).
 

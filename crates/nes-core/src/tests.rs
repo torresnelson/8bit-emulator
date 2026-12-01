@@ -132,7 +132,7 @@ fn rejects_unsupported_mapper() {
     );
     assert_eq!(
         alloc::format!("{}", Error::UnsupportedMapper { mapper: 5 }),
-        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 227 multicart 227)"
+        "mapper 5 is not supported (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 9 MMC2, 227 multicart 227)"
     );
 }
 

@@ -1,7 +1,7 @@
 //! Runs a SNES ROM headlessly and saves the last frame as a PNG.
 //!
 //! ```sh
-//! cargo run --release -p snes-core --example screenshot -- <rom.sfc> <out.png> [frames] [hold]
+//! cargo run --release -p snes-core --example snes-screenshot -- <rom.sfc> <out.png> [frames] [hold]
 //! ```
 //!
 //! Runs `frames` frames (default 60) from power-on and writes the final

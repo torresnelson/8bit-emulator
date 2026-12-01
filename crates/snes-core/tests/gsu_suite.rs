@@ -15,7 +15,7 @@
 //! The `2BPP`/`4BPP`/`8BPP` `PlotPixel`, `PlotLine` and `FillPoly`
 //! demos draw once with the GSU into Game Pak RAM, then the CPU DMAs
 //! the bitmap to VRAM every frame. They are checked by frame hash
-//! (FNV-1a, as printed by the `screenshot` example) after a fixed
+//! (FNV-1a, as printed by the `snes-screenshot` example) after a fixed
 //! number of frames.
 //!
 //! `SNES_FILTER=<substring>` limits the runners to matching paths.
@@ -177,7 +177,7 @@ fn gsu_tests() {
     );
 }
 
-/// FNV-1a over the frame, the same hash as the `screenshot` example.
+/// FNV-1a over the frame, the same hash as the `snes-screenshot` example.
 fn frame_hash(pixels: &[u32]) -> u64 {
     pixels
         .iter()
@@ -199,8 +199,8 @@ const DEMO_FRAMES: u32 = 120;
 /// `256x192/FillPoly` and `PlotLine` PNGs although the three ROMs share
 /// the same CPU and HDMA code; ours agrees with the latter two.
 ///
-/// To update an entry, run `cargo run --release -p snes-core --example
-/// screenshot -- <rom> out.png 120`, compare `out.png` with the
+/// To update an entry, run `cargo run --release -p snes-core
+/// --example snes-screenshot -- <rom> out.png 120`, compare `out.png` with the
 /// upstream PNG, and only then copy the printed hash.
 const DEMOS: &[(&str, &str, u64)] = &[
     ("FillPoly", "256x128", 0x1fc9_6aff_8ce6_38a7),

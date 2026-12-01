@@ -7,12 +7,12 @@
 //! The run is deterministic, so each checkpoint is compared against a
 //! recorded FNV-1a hash of the 256x240 palette-index frame buffer. The
 //! hashes were recorded after checking the pictures by eye with
-//! the screenshot example, which prints the same hash:
+//! the `nes-screenshot` example, which prints the same hash:
 //!
 //! ```sh
-//! cargo run --release -p nes-core --example screenshot -- \
+//! cargo run --release -p nes-core --example nes-screenshot -- \
 //!     testdata/nestest/nestest.nes 60 menu.ppm
-//! cargo run --release -p nes-core --example screenshot -- \
+//! cargo run --release -p nes-core --example nes-screenshot -- \
 //!     testdata/nestest/nestest.nes 300 ok.ppm start@61-63
 //! ```
 //!
@@ -44,7 +44,7 @@ fn rom() -> Option<Vec<u8>> {
     }
 }
 
-/// FNV-1a, the same hash the screenshot example prints.
+/// FNV-1a, the same hash the `nes-screenshot` example prints.
 fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)

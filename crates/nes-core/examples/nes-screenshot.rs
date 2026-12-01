@@ -1,7 +1,7 @@
 //! Renders a ROM headlessly and saves the last frame as a PPM image.
 //!
 //! ```sh
-//! cargo run --release -p nes-core --example screenshot -- <rom.nes> <frames> <out.ppm> [hold]
+//! cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [hold]
 //! ```
 //!
 //! Runs `<frames>` frames from power-on and writes the final frame. The

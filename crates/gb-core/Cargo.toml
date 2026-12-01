@@ -6,4 +6,7 @@ edition.workspace = true
 
 [dependencies]
 gb-apu = { path = "../gb-apu" }
+# Save states (`GameBoy::save_state` / `load_state`); no_std, no
+# dependencies of its own.
+retro-state = { path = "../retro-state" }
 sm83 = { path = "../sm83" }

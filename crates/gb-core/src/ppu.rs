@@ -63,6 +63,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
+
 use crate::interrupt;
 
 pub const SCREEN_WIDTH: usize = 160;
@@ -1040,4 +1042,139 @@ pub fn rgb555_to_rgb888(color: u16) -> u32 {
         (c << 3) | (c >> 2)
     };
     expand(color) << 16 | expand(color >> 5) << 8 | expand(color >> 10)
+}
+
+fn mode_from_u8(v: u8) -> Result<Mode, StateError> {
+    Ok(match v {
+        0 => Mode::HBlank,
+        1 => Mode::VBlank,
+        2 => Mode::OamScan,
+        3 => Mode::Drawing,
+        _ => return Err(StateError::Invalid("PPU mode")),
+    })
+}
+
+/// Everything but the DMG shades (a host setting). The frame buffer is
+/// saved so the picture is complete right after a load.
+impl Snapshot for Ppu {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_bool(self.cgb);
+        w.write_bytes(&self.vram);
+        w.write_u8(self.vram_bank);
+        w.write_array(&self.oam);
+        for v in [
+            self.lcdc, self.stat, self.scy, self.scx, self.ly, self.lyc, self.bgp, self.obp0,
+            self.obp1, self.wy, self.wx,
+        ] {
+            w.write_u8(v);
+        }
+        w.write_array(&self.bg_palette);
+        w.write_array(&self.obj_palette);
+        w.write_u8(self.bcps);
+        w.write_u8(self.ocps);
+        w.write_u8(self.opri);
+        w.write_u8(self.mode as u8);
+        w.write_u8(self.line);
+        w.write_u32(self.dot);
+        w.write_bool(self.lcd_on_line);
+        w.write_u32(self.mode0_dot);
+        w.write_bool(self.ly_compare.is_some());
+        w.write_u8(self.ly_compare.unwrap_or(0));
+        w.write_bool(self.lyc_flag);
+        w.write_bool(self.lyc_line);
+        w.write_u8(self.irq_mode.map_or(0xFF, |m| m as u8));
+        w.write_bool(self.stat_line);
+        let b = self.blocked;
+        for v in [
+            b.oam_read,
+            b.oam_write,
+            b.vram_read,
+            b.vram_write,
+            b.palette,
+        ] {
+            w.write_bool(v);
+        }
+        w.write_u8(self.window_line);
+        w.write_bool(self.wy_triggered);
+        w.write_u32(self.off_dots);
+        for &pixel in &self.frame {
+            w.write_u32(pixel);
+        }
+        w.write_bool(self.frame_ready);
+        w.write_u64(self.frame_count);
+        w.write_u8(self.interrupts);
+        w.write_bool(self.hblank);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.cgb = r.read_bool()?;
+        r.read_bytes_into(&mut self.vram)?;
+        self.vram_bank = r.read_u8()?;
+        r.read_array_into(&mut self.oam)?;
+        for v in [
+            &mut self.lcdc,
+            &mut self.stat,
+            &mut self.scy,
+            &mut self.scx,
+            &mut self.ly,
+            &mut self.lyc,
+            &mut self.bgp,
+            &mut self.obp0,
+            &mut self.obp1,
+            &mut self.wy,
+            &mut self.wx,
+        ] {
+            *v = r.read_u8()?;
+        }
+        r.read_array_into(&mut self.bg_palette)?;
+        r.read_array_into(&mut self.obj_palette)?;
+        self.bcps = r.read_u8()?;
+        self.ocps = r.read_u8()?;
+        self.opri = r.read_u8()?;
+        self.mode = mode_from_u8(r.read_u8()?)?;
+        self.line = r.read_u8()?;
+        self.dot = r.read_u32()?;
+        self.lcd_on_line = r.read_bool()?;
+        self.mode0_dot = r.read_u32()?;
+        let has_compare = r.read_bool()?;
+        let compare = r.read_u8()?;
+        self.ly_compare = has_compare.then_some(compare);
+        self.lyc_flag = r.read_bool()?;
+        self.lyc_line = r.read_bool()?;
+        self.irq_mode = match r.read_u8()? {
+            0xFF => None,
+            v => Some(mode_from_u8(v)?),
+        };
+        self.stat_line = r.read_bool()?;
+        self.blocked = Blocked {
+            oam_read: r.read_bool()?,
+            oam_write: r.read_bool()?,
+            vram_read: r.read_bool()?,
+            vram_write: r.read_bool()?,
+            palette: r.read_bool()?,
+        };
+        self.window_line = r.read_u8()?;
+        self.wy_triggered = r.read_bool()?;
+        self.off_dots = r.read_u32()?;
+        for pixel in &mut self.frame {
+            *pixel = r.read_u32()?;
+        }
+        self.frame_ready = r.read_bool()?;
+        self.frame_count = r.read_u64()?;
+        self.interrupts = r.read_u8()?;
+        self.hblank = r.read_bool()?;
+        let line_dots = if self.lcd_on_line {
+            LCD_ON_LINE_DOTS
+        } else {
+            DOTS_PER_LINE
+        };
+        ensure(
+            self.vram_bank <= 1
+                && self.line < LINES_PER_FRAME
+                && self.ly < LINES_PER_FRAME
+                && self.dot < line_dots
+                && self.off_dots < DOTS_PER_FRAME,
+            "PPU position out of range",
+        )
+    }
 }

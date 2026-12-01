@@ -813,3 +813,450 @@ fn dma_video_capture_stub() {
     bus.run_pending_dma();
     assert!(bus.dma_channel(3).enabled());
 }
+
+// ---- System: BIOS HLE --------------------------------------------------
+
+/// A ROM with ARM words `code` at `0xC0` (where the header branch
+/// lands) and `extra` words at `at`.
+fn program_rom(code: &[u32], extra: &[(usize, &[u32])]) -> Vec<u8> {
+    let mut rom = make_rom(0x1000);
+    let mut put = |at: usize, words: &[u32]| {
+        for (i, w) in words.iter().enumerate() {
+            rom[at + 4 * i..at + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+    };
+    put(0xC0, code);
+    for &(at, words) in extra {
+        put(at, words);
+    }
+    rom
+}
+
+/// A bus and CPU for calling BIOS functions directly.
+fn hle() -> (arm7tdmi::Cpu, Bus) {
+    let mut cpu = arm7tdmi::Cpu::new();
+    cpu.skip_bios();
+    (cpu, bus())
+}
+
+fn call(cpu: &mut arm7tdmi::Cpu, bus: &mut Bus, n: u8, args: &[u32]) {
+    for (i, &a) in args.iter().enumerate() {
+        cpu.set_reg(i, a);
+    }
+    crate::bios::call(cpu, bus, n);
+}
+
+fn write_bytes(bus: &mut Bus, addr: u32, data: &[u8]) {
+    for (i, &b) in data.iter().enumerate() {
+        bus.write8(addr + i as u32, b);
+    }
+}
+
+fn read_bytes(bus: &mut Bus, addr: u32, len: usize) -> Vec<u8> {
+    (0..len as u32).map(|i| bus.read8(addr + i)).collect()
+}
+
+#[test]
+fn hle_math() {
+    use crate::bios::{arctan, arctan2, isqrt, midi_key_to_freq};
+    let (mut cpu, mut bus) = hle();
+    call(&mut cpu, &mut bus, 0x06, &[(-7i32) as u32, 2]);
+    assert_eq!(
+        (cpu.reg(0) as i32, cpu.reg(1) as i32, cpu.reg(3)),
+        (-3, -1, 3)
+    );
+    call(&mut cpu, &mut bus, 0x07, &[2, 100]);
+    assert_eq!((cpu.reg(0), cpu.reg(1)), (50, 0));
+    // Division by zero must not panic.
+    call(&mut cpu, &mut bus, 0x06, &[5, 0]);
+    call(&mut cpu, &mut bus, 0x06, &[i32::MIN as u32, (-1i32) as u32]);
+    for (v, r) in [(0, 0), (1, 1), (15, 3), (16, 4), (u32::MAX, 0xFFFF)] {
+        assert_eq!(isqrt(v), r, "sqrt {v}");
+    }
+    call(&mut cpu, &mut bus, 0x08, &[1_000_000]);
+    assert_eq!(cpu.reg(0), 1000);
+    assert_eq!(arctan(0).0, 0);
+    assert!((arctan(0x4000).0 - 0x2000).abs() < 8, "atan(1) = 45 deg");
+    assert_eq!(arctan2(1, 0), 0);
+    assert_eq!(arctan2(0, 1), 0x4000);
+    assert_eq!(arctan2(-1, 0), 0x8000);
+    assert_eq!(arctan2(0, -1), 0xC000);
+    for (x, y, want) in [
+        (100, 100, 0x2000),
+        (-100, 100, 0x6000),
+        (-100, -100, 0xA000),
+        (100, -100, 0xE000),
+    ] {
+        let got = i32::from(arctan2(x, y));
+        assert!((got - want).abs() < 16, "atan2({x}, {y}) = {got:#x}");
+    }
+    assert_eq!(midi_key_to_freq(0x0100_0000, 180, 0), 0x0100_0000);
+    assert_eq!(midi_key_to_freq(0x0100_0000, 168, 0), 0x0080_0000);
+    assert_eq!(midi_key_to_freq(0x0100_0000, 156, 0), 0x0040_0000);
+    let semitone = midi_key_to_freq(0x0100_0000, 179, 0);
+    assert!((f64::from(semitone) / 16_777_216.0 - 0.943_874).abs() < 1e-4);
+}
+
+#[test]
+fn hle_cpu_set_and_fast_set() {
+    let (mut cpu, mut bus) = hle();
+    bus.write32(0x0200_0000, 0xDEAD_BEEF);
+    // Word fill of 3.
+    call(
+        &mut cpu,
+        &mut bus,
+        0x0B,
+        &[0x0200_0000, 0x0300_0000, 3 | 1 << 24 | 1 << 26],
+    );
+    assert_eq!(bus.read32(0x0300_0008), 0xDEAD_BEEF);
+    assert_eq!(bus.read32(0x0300_000C), 0);
+    // Halfword copy of 2.
+    call(&mut cpu, &mut bus, 0x0B, &[0x0200_0000, 0x0300_0100, 2]);
+    assert_eq!(bus.read32(0x0300_0100), 0xDEAD_BEEF);
+    // Fast set rounds up to 8 words.
+    call(
+        &mut cpu,
+        &mut bus,
+        0x0C,
+        &[0x0200_0000, 0x0300_0200, 1 | 1 << 24],
+    );
+    assert_eq!(bus.read32(0x0300_021C), 0xDEAD_BEEF);
+    assert_eq!(bus.read32(0x0300_0220), 0);
+    // A source in the BIOS is refused.
+    call(&mut cpu, &mut bus, 0x0C, &[0x0000_0000, 0x0300_0300, 8]);
+    assert_eq!(bus.read32(0x0300_0300), 0);
+}
+
+#[test]
+fn hle_affine_sets() {
+    let (mut cpu, mut bus) = hle();
+    // BgAffineSet: center (16.0, 8.0) in the texture, screen center
+    // (0, 0), scale 1, angle 90 degrees.
+    bus.write32(0x0200_0000, 0x1000);
+    bus.write32(0x0200_0004, 0x0800);
+    bus.write16(0x0200_0008, 0);
+    bus.write16(0x0200_000A, 0);
+    bus.write16(0x0200_000C, 0x100);
+    bus.write16(0x0200_000E, 0x100);
+    bus.write16(0x0200_0010, 0x4000);
+    call(&mut cpu, &mut bus, 0x0E, &[0x0200_0000, 0x0300_0000, 1]);
+    let p: Vec<u16> = (0..4).map(|i| bus.read16(0x0300_0000 + 2 * i)).collect();
+    assert_eq!(p, [0, 0xFF00, 0x100, 0]);
+    assert_eq!(bus.read32(0x0300_0008), 0x1000);
+    assert_eq!(bus.read32(0x0300_000C), 0x0800);
+    // ObjAffineSet into OAM spacing (stride 8): scale 2 (0x80), angle 0.
+    bus.write16(0x0200_0020, 0x80);
+    bus.write16(0x0200_0022, 0x80);
+    bus.write16(0x0200_0024, 0);
+    call(&mut cpu, &mut bus, 0x0F, &[0x0200_0020, 0x0700_0006, 1, 8]);
+    let p: Vec<u16> = (0..4).map(|i| bus.read16(0x0700_0006 + 8 * i)).collect();
+    assert_eq!(p, [0x80, 0, 0, 0x80]);
+}
+
+#[test]
+fn hle_bit_unpack() {
+    let (mut cpu, mut bus) = hle();
+    bus.write8(0x0200_0000, 0b1110_0100);
+    // Info: 1 source byte, 2 -> 8 bits, add 0x10 to non-zero units.
+    bus.write16(0x0200_0010, 1);
+    bus.write8(0x0200_0012, 2);
+    bus.write8(0x0200_0013, 8);
+    bus.write32(0x0200_0014, 0x10);
+    call(
+        &mut cpu,
+        &mut bus,
+        0x10,
+        &[0x0200_0000, 0x0300_0000, 0x0200_0010],
+    );
+    assert_eq!(bus.read32(0x0300_0000), 0x1312_1100);
+}
+
+#[test]
+fn hle_decompressors() {
+    let (mut cpu, mut bus) = hle();
+    // LZ77: "AB" then a back-reference of 6 bytes at distance 2.
+    write_bytes(
+        &mut bus,
+        0x0200_0000,
+        &[0x10, 8, 0, 0, 0x20, b'A', b'B', 0x30, 0x01],
+    );
+    call(&mut cpu, &mut bus, 0x11, &[0x0200_0000, 0x0300_0000]);
+    assert_eq!(read_bytes(&mut bus, 0x0300_0000, 9), b"ABABABAB\0");
+    call(&mut cpu, &mut bus, 0x12, &[0x0200_0000, 0x0600_0000]);
+    assert_eq!(read_bytes(&mut bus, 0x0600_0000, 8), b"ABABABAB");
+    // Run length: 4 x 'x', then 3 literals.
+    write_bytes(
+        &mut bus,
+        0x0200_0100,
+        &[0x30, 7, 0, 0, 0x81, b'x', 0x02, b'a', b'b', b'c'],
+    );
+    call(&mut cpu, &mut bus, 0x14, &[0x0200_0100, 0x0300_0100]);
+    assert_eq!(read_bytes(&mut bus, 0x0300_0100, 7), b"xxxxabc");
+    call(&mut cpu, &mut bus, 0x15, &[0x0200_0100, 0x0600_0100]);
+    assert_eq!(read_bytes(&mut bus, 0x0600_0100, 7), b"xxxxabc");
+    // Huffman, 8-bit symbols: root with two leaves P (0) and Q (1),
+    // bit stream 0110.
+    write_bytes(&mut bus, 0x0200_0200, &[0x28, 4, 0, 0, 1, 0xC0, b'P', b'Q']);
+    bus.write32(0x0200_0208, 0x6000_0000);
+    call(&mut cpu, &mut bus, 0x13, &[0x0200_0200, 0x0300_0200]);
+    assert_eq!(read_bytes(&mut bus, 0x0300_0200, 4), b"PQQP");
+    // Diff filters.
+    write_bytes(&mut bus, 0x0200_0300, &[0x81, 4, 0, 0, 1, 1, 1, 0xFF]);
+    call(&mut cpu, &mut bus, 0x16, &[0x0200_0300, 0x0300_0300]);
+    assert_eq!(read_bytes(&mut bus, 0x0300_0300, 4), [1, 2, 3, 2]);
+    write_bytes(
+        &mut bus,
+        0x0200_0400,
+        &[0x82, 4, 0, 0, 0x00, 0x01, 0x02, 0x00],
+    );
+    call(&mut cpu, &mut bus, 0x18, &[0x0200_0400, 0x0300_0400]);
+    assert_eq!(bus.read16(0x0300_0400), 0x0100);
+    assert_eq!(bus.read16(0x0300_0402), 0x0102);
+    // Garbage headers must not panic.
+    write_bytes(&mut bus, 0x0200_0500, &[0x13, 0xFF, 0x0F, 0x00]);
+    for n in 0x11..=0x18 {
+        call(&mut cpu, &mut bus, n, &[0x0200_0500, 0x0300_0500]);
+    }
+}
+
+#[test]
+fn hle_register_ram_reset() {
+    let (mut cpu, mut bus) = hle();
+    bus.write32(0x0200_0000, 1);
+    bus.write32(0x0300_7FF0, 2);
+    bus.write16(0x0500_0000, 3);
+    bus.write16(0x0400_0008, 0x1234);
+    call(&mut cpu, &mut bus, 0x01, &[0xFF]);
+    assert_eq!(bus.read32(0x0200_0000), 0);
+    assert_eq!(bus.read32(0x0300_7FF0), 2, "top of IWRAM kept");
+    assert_eq!(bus.read16(0x0500_0000), 0);
+    assert_eq!(bus.read16(0x0400_0008), 0);
+    assert_eq!(bus.read16(0x0400_0000), 0x0080);
+}
+
+/// Runs `n` system steps.
+fn steps(gba: &mut crate::Gba, n: usize) {
+    for _ in 0..n {
+        gba.step();
+    }
+}
+
+#[test]
+fn swi_from_thumb_returns_to_the_caller() {
+    let rom = program_rom(
+        &[
+            0xE3A0_0064, // mov r0, #100
+            0xE3A0_1007, // mov r1, #7
+            0xE28F_2001, // add r2, pc, #1 (Thumb code at 0xD0)
+            0xE12F_FF12, // bx r2
+            0xE7FE_DF06, // swi 6 (Div); b .
+        ],
+        &[],
+    );
+    let mut gba = crate::Gba::new(&rom).unwrap();
+    steps(&mut gba, 20);
+    let cpu = gba.cpu();
+    assert_eq!((cpu.reg(0), cpu.reg(1), cpu.reg(3)), (14, 2, 14));
+    assert!(cpu.thumb());
+    assert_eq!(cpu.mode(), Some(arm7tdmi::Mode::System));
+    assert_eq!(cpu.next_pc(), 0x0800_00D2, "parked on b .");
+    // After a BIOS call, BIOS reads see the SWI return latch.
+    assert_eq!(gba.bus_mut().read32(0), 0xE3A0_2004);
+}
+
+/// Sets the VBlank handler, enables the VBlank IRQ and counts
+/// `VBlankIntrWait` returns in r5. The handler acknowledges IF and sets
+/// the BIOS flags at 0x03007FF8.
+fn vblank_rom() -> Vec<u8> {
+    program_rom(
+        &[
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE3A0_1302, // mov r1, #0x08000000
+            0xE281_1C02, // add r1, r1, #0x200
+            0xE3A0_2403, // mov r2, #0x03000000
+            0xE282_2C7F, // add r2, r2, #0x7F00
+            0xE282_20FC, // add r2, r2, #0xFC
+            0xE582_1000, // str r1, [r2]
+            0xE3A0_1008, // mov r1, #8
+            0xE1C0_10B4, // strh r1, [r0, #4] (DISPSTAT VBlank IRQ)
+            0xE280_3C02, // add r3, r0, #0x200
+            0xE3A0_1001, // mov r1, #1
+            0xE1C3_10B0, // strh r1, [r3] (IE)
+            0xE1C3_10B8, // strh r1, [r3, #8] (IME)
+            0xE3A0_5000, // mov r5, #0
+            0xEF05_0000, // loop: swi 0x05 (VBlankIntrWait)
+            0xE285_5001, // add r5, r5, #1
+            0xEAFF_FFFC, // b loop
+        ],
+        &[(
+            0x200,
+            &[
+                0xE3A0_0301, // mov r0, #0x04000000
+                0xE280_0C02, // add r0, r0, #0x200
+                0xE1D0_10B2, // ldrh r1, [r0, #2]
+                0xE1C0_10B2, // strh r1, [r0, #2]
+                0xE3A0_2403, // mov r2, #0x03000000
+                0xE282_2C7F, // add r2, r2, #0x7F00
+                0xE282_20F8, // add r2, r2, #0xF8
+                0xE1D2_30B0, // ldrh r3, [r2]
+                0xE183_3001, // orr r3, r3, r1
+                0xE1C2_30B0, // strh r3, [r2]
+                0xE12F_FF1E, // bx lr
+            ],
+        )],
+    )
+}
+
+#[test]
+fn vblank_intr_wait_through_the_stub_irq_handler() {
+    let mut gba = crate::Gba::new(&vblank_rom()).unwrap();
+    for _ in 0..10 {
+        gba.run_frame();
+    }
+    let r5 = gba.cpu().reg(5);
+    assert!((9..=10).contains(&r5), "VBlankIntrWait returned {r5} times");
+    assert_eq!(gba.frame_count(), 10);
+    // Most of the frame is spent halted: few steps per frame.
+    let mut n = 0;
+    let target = gba.frame_count() + 1;
+    while gba.frame_count() < target {
+        gba.step();
+        n += 1;
+    }
+    assert!(n < 1000, "{n} steps for an idle frame");
+}
+
+#[test]
+fn halt_waits_for_an_enabled_interrupt() {
+    // HALTCNT write with the VBlank IRQ enabled in IE but IME off: the
+    // CPU sleeps until VBlank, then continues without taking the IRQ.
+    let rom = program_rom(
+        &[
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE280_0C03, // add r0, r0, #0x300
+            0xE3A0_1000, // mov r1, #0
+            0xE5C0_1001, // strb r1, [r0, #1] (HALTCNT)
+            0xE3A0_4001, // mov r4, #1
+            0xEAFF_FFFE, // b .
+        ],
+        &[],
+    );
+    let mut gba = crate::Gba::new(&rom).unwrap();
+    gba.bus_mut().write16(0x0400_0004, 8);
+    gba.bus_mut().write16(0x0400_0200, 1);
+    steps(&mut gba, 6);
+    assert!(gba.cpu().is_halted());
+    gba.run_frame();
+    steps(&mut gba, 3);
+    assert!(!gba.cpu().is_halted());
+    assert_eq!(gba.cpu().reg(4), 1);
+}
+
+#[test]
+fn sound_fifo_dma_follows_the_timer() {
+    let rom = program_rom(&[0xEAFF_FFFE], &[]);
+    let mut gba = crate::Gba::new(&rom).unwrap();
+    let bus = gba.bus_mut();
+    for i in 0..64u32 {
+        bus.write32(0x0200_0000 + 4 * i, 0x0101_0101 * (i & 0x7F));
+    }
+    bus.write16(0x0400_0084, 0x0080); // master enable
+    bus.write16(0x0400_0082, 0x0B04); // FIFO A 100%, both sides, timer 0
+    bus.write32(0x0400_00BC, 0x0200_0000);
+    bus.write32(0x0400_00C0, 0x0400_00A0);
+    bus.write32(0x0400_00C4, 0xB600_0000); // DMA1 special, repeat, word
+    bus.write16(0x0400_0100, 0xFF00); // 256 cycles per sample
+    bus.write16(0x0400_0102, 0x0080);
+    steps(&mut gba, 2_000);
+    // 2000 iterations of `b .` take thousands of cycles: dozens of
+    // samples played, so the DMA refilled the FIFO.
+    let src = gba.bus().dma_channel(1).src;
+    assert!(src >= 0x0200_0020, "DMA1 source {src:#x}");
+    assert!(gba.bus().dma_channel(1).enabled());
+}
+
+// ---- System: frames, buttons, save states ----------------------------
+
+#[test]
+fn frames_and_buttons() {
+    let rom = program_rom(&[0xEAFF_FFFE], &[]);
+    let mut gba = crate::Gba::new(&rom).unwrap();
+    assert_eq!(
+        gba.framebuffer().len(),
+        crate::Gba::WIDTH * crate::Gba::HEIGHT
+    );
+    gba.run_frame();
+    let before = gba.cycles();
+    gba.run_frame();
+    let per_frame = gba.cycles() - before;
+    let frame = u64::from(gba_ppu::CYCLES_PER_FRAME);
+    assert!(per_frame.abs_diff(frame) < 16, "{per_frame} cycles");
+    // Forced blank after the BIOS: white.
+    assert!(gba.framebuffer().iter().all(|&p| p == 0x00FF_FFFF));
+    gba.set_buttons(keypad::START | keypad::A);
+    assert_eq!(gba.bus_mut().read16(0x0400_0130), 0x03F6);
+    assert_eq!(crate::bgr555_to_rgb(0x7FFF), 0x00FF_FFFF);
+    assert_eq!(crate::bgr555_to_rgb(0x001F), 0x00FF_0000);
+}
+
+#[test]
+fn save_state_round_trip() {
+    let mut gba = crate::Gba::new(&vblank_rom()).unwrap();
+    for _ in 0..5 {
+        gba.run_frame();
+    }
+    let state = gba.save_state();
+    let mut copy = crate::Gba::new(&vblank_rom()).unwrap();
+    copy.load_state(&state).unwrap();
+    for _ in 0..5 {
+        gba.run_frame();
+        copy.run_frame();
+    }
+    assert_eq!(copy.cpu().reg(5), gba.cpu().reg(5));
+    assert_eq!(copy.cycles(), gba.cycles());
+    assert_eq!(copy.save_state(), gba.save_state());
+
+    // Another game's state is rejected and leaves the machine alone.
+    let other = crate::Gba::new(&program_rom(&[0xEAFF_FFFE], &[])).unwrap();
+    let before = copy.save_state();
+    assert!(matches!(
+        copy.load_state(&other.save_state()),
+        Err(retro_state::StateError::RomMismatch { .. })
+    ));
+    assert_eq!(
+        copy.load_state(&state[..state.len() - 1]),
+        Err(retro_state::StateError::Truncated)
+    );
+    assert_eq!(copy.save_state(), before);
+
+    // A state saved right after a BIOS call (pipeline empty) works too.
+    let mut gba = crate::Gba::new(&vblank_rom()).unwrap();
+    gba.run_frame();
+    while !gba.cpu_flush_pending {
+        gba.step();
+    }
+    let state = gba.save_state();
+    let mut copy = crate::Gba::new(&vblank_rom()).unwrap();
+    copy.load_state(&state).unwrap();
+    for _ in 0..3 {
+        gba.run_frame();
+        copy.run_frame();
+    }
+    assert_eq!(copy.save_state(), gba.save_state());
+}
+
+#[test]
+fn battery_save_api() {
+    let mut rom = program_rom(&[0xEAFF_FFFE], &[]);
+    rom[0x400..0x40B].copy_from_slice(b"EEPROM_V124");
+    let mut gba = crate::Gba::new(&rom).unwrap();
+    assert_eq!(gba.save_type(), SaveType::EepromUnknownSize);
+    assert!(!gba.save_dirty());
+    let sav = vec![0x5A; 512];
+    gba.load_save_data(&sav).unwrap();
+    assert_eq!(gba.save_type(), SaveType::Eeprom512B);
+    assert_eq!(gba.save_data(), &sav[..]);
+    gba.reset();
+    assert_eq!(gba.save_data(), &sav[..], "reset keeps the save");
+    assert!(gba.load_save_data(&[0; 100]).is_err());
+}

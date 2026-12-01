@@ -38,11 +38,14 @@
 
 extern crate alloc;
 
+mod bios;
 mod bus;
 mod cartridge;
 mod dma;
 pub mod irq;
 pub mod keypad;
+mod state;
+mod system;
 mod timer;
 mod waitstate;
 
@@ -59,6 +62,8 @@ pub use cartridge::{
     Cartridge, HEADER_SIZE, Header, MAX_ROM_SIZE, SaveType, detect_save_type, header_checksum,
 };
 pub use dma::{DmaChannel, DmaTrigger};
+pub use state::{STATE_TAG, STATE_VERSION};
+pub use system::{CLOCK_HZ, FRAME_RATE, Gba, bgr555_to_rgb};
 pub use timer::{Timer, Timers};
 pub use waitstate::{Width, access_cycles};
 

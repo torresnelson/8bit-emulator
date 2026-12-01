@@ -17,6 +17,7 @@ use alloc::vec::Vec;
 use gba_apu::Apu;
 use gba_ppu::Ppu;
 use gba_save::{Save, is_eeprom_addr};
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
 
 use crate::cartridge::{Cartridge, SaveType};
 use crate::dma::{self, Dma, DmaChannel, DmaTrigger};
@@ -172,6 +173,11 @@ impl Bus {
         }
         self.bios = bios.to_vec();
         Ok(())
+    }
+
+    /// The installed BIOS image (empty without one).
+    pub fn bios(&self) -> &[u8] {
+        &self.bios
     }
 
     /// Whether a BIOS image is installed.
@@ -745,5 +751,128 @@ impl Bus {
             self.request_irq(irq::dma(n));
         }
         cycles
+    }
+}
+
+// ---- Save states -------------------------------------------------------
+
+impl Bus {
+    /// Writes the memories, I/O state, PPU, APU and save chip (not the
+    /// ROM or the BIOS image) for a save state.
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.write_u32(self.bios_latch);
+        w.write_u32(self.pc);
+        w.write_u32(self.open_bus);
+        for mem in [
+            &self.ewram,
+            &self.iwram,
+            &self.palette,
+            &self.vram,
+            &self.oam,
+        ] {
+            w.write_array(mem);
+        }
+        for &r in &self.regs {
+            w.write_u16(r);
+        }
+        for v in [self.ie, self.if_, self.ime, self.waitcnt] {
+            w.write_u16(v);
+        }
+        w.write_u8(self.postflg);
+        w.write_u8(match self.halt {
+            None => 0,
+            Some(HaltMode::Halt) => 1,
+            Some(HaltMode::Stop) => 2,
+        });
+        w.write_u16(self.keys_pressed);
+        w.write_u16(self.keycnt);
+        for t in &self.timers.timers {
+            w.write_u16(t.reload);
+            w.write_u16(t.counter);
+            w.write_u16(t.control);
+            w.write_u32(t.prescale_acc);
+        }
+        for ch in &self.dma.channels {
+            w.write_u32(ch.sad);
+            w.write_u32(ch.dad);
+            w.write_u16(ch.count);
+            w.write_u16(ch.control);
+            w.write_u32(ch.src);
+            w.write_u32(ch.dst);
+            w.write_u32(ch.remaining);
+        }
+        w.write_u8(self.dma.pending);
+        w.write_u32(self.apu_cycles);
+        self.ppu.save(w);
+        self.apu.save(w);
+        Snapshot::save(&self.save, w);
+    }
+
+    /// Reads what [`Bus::save_state`] wrote. Values that would index out
+    /// of range are rejected.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.bios_latch = r.read_u32()?;
+        self.pc = r.read_u32()?;
+        self.open_bus = r.read_u32()?;
+        for mem in [
+            &mut self.ewram,
+            &mut self.iwram,
+            &mut self.palette,
+            &mut self.vram,
+            &mut self.oam,
+        ] {
+            r.read_array_into(mem)?;
+        }
+        for reg in &mut self.regs {
+            *reg = r.read_u16()?;
+        }
+        self.ie = r.read_u16()? & irq::ALL;
+        self.if_ = r.read_u16()? & irq::ALL;
+        self.ime = r.read_u16()? & 1;
+        self.waitcnt = r.read_u16()? & 0x5FFF;
+        self.postflg = r.read_u8()? & 1;
+        self.halt = match r.read_u8()? {
+            0 => None,
+            1 => Some(HaltMode::Halt),
+            2 => Some(HaltMode::Stop),
+            _ => return Err(StateError::Invalid("HALTCNT request out of range")),
+        };
+        self.keys_pressed = r.read_u16()? & keypad::ALL;
+        self.keycnt = r.read_u16()?;
+        for t in &mut self.timers.timers {
+            t.reload = r.read_u16()?;
+            t.counter = r.read_u16()?;
+            t.control = r.read_u16()? & 0x00C7;
+            t.prescale_acc = r.read_u32()?;
+            ensure(t.prescale_acc < 1024, "timer prescaler out of range")?;
+        }
+        for ch in &mut self.dma.channels {
+            ch.sad = r.read_u32()?;
+            ch.dad = r.read_u32()?;
+            ch.count = r.read_u16()?;
+            ch.control = r.read_u16()?;
+            ch.src = r.read_u32()?;
+            ch.dst = r.read_u32()?;
+            ch.remaining = r.read_u32()?;
+            ensure(ch.remaining <= 0x1_0000, "DMA count out of range")?;
+        }
+        self.dma.pending = r.read_u8()?;
+        ensure(self.dma.pending < 0x10, "DMA pending mask out of range")?;
+        self.apu_cycles = r.read_u32()?;
+        self.ppu.load(r)?;
+        self.apu.load(r)?;
+        Snapshot::load(&mut self.save, r)?;
+        self.eeprom = self.save.save_type().is_eeprom();
+        Ok(())
+    }
+
+    /// Moves the ROM image out (for cheap copies of the machine).
+    pub(crate) fn take_rom(&mut self) -> Vec<u8> {
+        self.cart.take_rom()
+    }
+
+    /// Puts back a ROM image taken with [`Bus::take_rom`].
+    pub(crate) fn put_rom(&mut self, rom: Vec<u8>) {
+        self.cart.put_rom(rom);
     }
 }

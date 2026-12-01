@@ -181,6 +181,16 @@ impl Cartridge {
         &self.rom
     }
 
+    /// Moves the ROM image out, leaving an empty one.
+    pub(crate) fn take_rom(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.rom)
+    }
+
+    /// Puts back an image moved out with [`Cartridge::take_rom`].
+    pub(crate) fn put_rom(&mut self, rom: Vec<u8>) {
+        self.rom = rom;
+    }
+
     /// Reads the halfword at Game Pak address `addr` (any of the three
     /// mirrors; bit 0 ignored). Past the end of the image the bus floats
     /// and returns the low 16 bits of the halfword address, `addr / 2`.

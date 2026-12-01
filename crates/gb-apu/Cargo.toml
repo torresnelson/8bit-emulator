@@ -1,7 +1,9 @@
 [package]
 name = "gb-apu"
-description = "Game Boy / Game Boy Color APU (sound): no I/O, no dependencies"
+description = "Game Boy / Game Boy Color APU (sound): no I/O"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# Save states (`Snapshot` for `Apu`); no_std, no dependencies of its own.
+retro-state = { path = "../retro-state" }

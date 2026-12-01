@@ -54,7 +54,7 @@ workspace; there is no Python code or pytest here.
   `scripts/fetch-gb-testdata.sh` (`blargg`, `mooneye`, `acid2`, `sound`):
   `testdata/gb-blargg/`, `testdata/mooneye/`, `testdata/acid2/` and
   `testdata/gb-sound/` feed
-  `crates/gb-core/tests/{blargg,mooneye,acid2,sound,system}.rs` (blargg also
+  `crates/gb-core/tests/{blargg,mooneye,acid2,sound,system,save_state}.rs` (blargg also
   runs `testdata/cpu_instrs/`).
 - `testdata/spc700/v1/` (SingleStepTests `spc700`, about 80 MB, fetched
   by `scripts/fetch-spc700-testdata.sh`) feeds

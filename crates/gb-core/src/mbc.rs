@@ -15,6 +15,8 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use crate::cartridge::{Header, MbcKind, RAM_BANK_SIZE, ROM_BANK_SIZE};
 
 /// Base clock in Hz: the MBC3 RTC counts one second per this many
@@ -86,8 +88,9 @@ pub fn is_mbc1_multicart(rom: &[u8]) -> bool {
     rom.len() == 0x10_0000 && rom[0x4_0104..0x4_0134] == NINTENDO_LOGO
 }
 
-/// A memory bank controller.
-pub trait Mbc: fmt::Debug + MbcClone {
+/// A memory bank controller. [`Snapshot`] saves its registers (and the
+/// RTC); board wiring that follows from the ROM header is not saved.
+pub trait Mbc: fmt::Debug + MbcClone + Snapshot {
     /// CPU read in `$0000-$7FFF`.
     fn read_rom(&self, mem: &CartMemory, addr: u16) -> u8;
 
@@ -570,5 +573,107 @@ impl Mbc for Mbc5 {
 
     fn rom_bank(&self) -> usize {
         usize::from(self.rom_bank)
+    }
+}
+
+// ---- Save states ----
+
+impl Snapshot for RomOnly {
+    fn save(&self, _w: &mut StateWriter) {}
+
+    fn load(&mut self, _r: &mut StateReader<'_>) -> Result<(), StateError> {
+        Ok(())
+    }
+}
+
+impl Snapshot for Mbc1 {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_bool(self.ram_enabled);
+        w.write_u8(self.bank1);
+        w.write_u8(self.bank2);
+        w.write_bool(self.mode);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.ram_enabled = r.read_bool()?;
+        self.bank1 = r.read_u8()?;
+        self.bank2 = r.read_u8()?;
+        self.mode = r.read_bool()?;
+        Ok(())
+    }
+}
+
+impl Snapshot for Mbc2 {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_bool(self.ram_enabled);
+        w.write_u8(self.rom_bank);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.ram_enabled = r.read_bool()?;
+        self.rom_bank = r.read_u8()?;
+        Ok(())
+    }
+}
+
+impl Snapshot for Rtc {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.seconds);
+        w.write_u8(self.minutes);
+        w.write_u8(self.hours);
+        w.write_u16(self.days);
+        w.write_bool(self.halt);
+        w.write_bool(self.carry);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        // Masked like register writes so the counters cannot overflow.
+        self.seconds = r.read_u8()? & 0x3F;
+        self.minutes = r.read_u8()? & 0x3F;
+        self.hours = r.read_u8()? & 0x1F;
+        self.days = r.read_u16()? & 0x1FF;
+        self.halt = r.read_bool()?;
+        self.carry = r.read_bool()?;
+        Ok(())
+    }
+}
+
+impl Snapshot for Mbc3 {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_bool(self.ram_enabled);
+        w.write_u8(self.rom_bank);
+        w.write_u8(self.select);
+        self.rtc.save(w);
+        self.latched.save(w);
+        w.write_u8(self.latch_write);
+        w.write_u32(self.subsecond);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.ram_enabled = r.read_bool()?;
+        self.rom_bank = r.read_u8()?;
+        self.select = r.read_u8()?;
+        self.rtc.load(r)?;
+        self.latched.load(r)?;
+        self.latch_write = r.read_u8()?;
+        self.subsecond = r.read_u32()?;
+        retro_state::ensure(self.subsecond < CLOCK_HZ, "RTC sub-second count")
+    }
+}
+
+impl Snapshot for Mbc5 {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_bool(self.ram_enabled);
+        w.write_u16(self.rom_bank);
+        w.write_u8(self.ram_bank);
+        w.write_bool(self.rumble);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.ram_enabled = r.read_bool()?;
+        self.rom_bank = r.read_u16()?;
+        self.ram_bank = r.read_u8()?;
+        self.rumble = r.read_bool()?;
+        Ok(())
     }
 }

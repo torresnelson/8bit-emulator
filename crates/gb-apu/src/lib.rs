@@ -43,6 +43,13 @@
 //! console's output capacitor and are stored as `f32` samples. Frontends
 //! drain them like the NES APU: [`Apu::take_samples`] gives mono samples,
 //! [`Apu::take_stereo_samples`] interleaved left/right pairs.
+//!
+//! # Save states
+//!
+//! [`Apu`] implements [`retro_state::Snapshot`]: registers, channels,
+//! the frame sequencer and the output filter state are saved; the
+//! sample rate stays the host's and buffered samples are dropped on
+//! load.
 
 #![no_std]
 
@@ -50,6 +57,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+mod state;
 #[cfg(test)]
 mod tests;
 

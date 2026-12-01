@@ -4,6 +4,9 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
+use alloc::vec::Vec;
+
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
 
 use crate::Error;
 use crate::mbc::{self, CartMemory, Mbc};
@@ -203,6 +206,8 @@ pub struct Cartridge {
     header: Header,
     mem: CartMemory,
     mbc: Box<dyn Mbc>,
+    /// CRC-32 of the ROM, the save-state fingerprint.
+    fingerprint: u32,
 }
 
 impl Cartridge {
@@ -226,7 +231,29 @@ impl Cartridge {
             ram: vec![0; ram_size],
         };
         let mbc = mbc::create(&header, &mem);
-        Ok(Cartridge { header, mem, mbc })
+        let fingerprint = retro_state::crc32(&mem.rom);
+        Ok(Cartridge {
+            header,
+            mem,
+            mbc,
+            fingerprint,
+        })
+    }
+
+    /// CRC-32 of the ROM image (as trimmed to the header's ROM size):
+    /// the fingerprint that ties save states to this game.
+    pub fn fingerprint(&self) -> u32 {
+        self.fingerprint
+    }
+
+    /// Moves the ROM out (left empty), so a machine can be copied without
+    /// it; [`Cartridge::put_rom`] puts it back.
+    pub(crate) fn take_rom(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.mem.rom)
+    }
+
+    pub(crate) fn put_rom(&mut self, rom: Vec<u8>) {
+        self.mem.rom = rom;
     }
 
     pub fn header(&self) -> &Header {
@@ -305,5 +332,19 @@ impl Cartridge {
     /// themselves.
     pub fn ram_mut(&mut self) -> &mut [u8] {
         &mut self.mem.ram
+    }
+}
+
+/// External RAM and the MBC registers; the ROM is not saved (the state
+/// header carries its [`Cartridge::fingerprint`]).
+impl Snapshot for Cartridge {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_bytes(&self.mem.ram);
+        self.mbc.save(w);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        r.read_bytes_into(&mut self.mem.ram)?;
+        self.mbc.load(r)
     }
 }

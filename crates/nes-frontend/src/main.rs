@@ -11,7 +11,8 @@
 //! machine runs at its own frame rate (NTSC NES about 60.1 Hz), paced by
 //! wall-clock time independently of the window refresh rate. Both
 //! controllers can be driven by the keyboard (remappable) and by
-//! gamepads, see [`input`]. Sound goes to the default output device
+//! gamepads, see [`input`]. `F2` saves the machine state next to the
+//! ROM and `F4` loads it back (see [`state`]). Sound goes to the default output device
 //! through `cpal` (see [`audio`] for how it stays in sync); without a
 //! device it prints one warning and runs silently. Only the mappers listed
 //! by `nes_core::SUPPORTED_MAPPERS` are supported; other cartridges are
@@ -19,6 +20,7 @@
 
 mod audio;
 mod input;
+mod state;
 mod system;
 
 use std::process::ExitCode;
@@ -33,6 +35,9 @@ const TARGET_HEIGHT: usize = 720;
 /// Upper bound on emulated time per window update, so a stalled window
 /// (dragging, suspend) does not cause a burst of catch-up frames.
 const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
+/// How long a status line (state saved, load failed) stays in the window
+/// title; it is also printed to the terminal.
+const STATUS_TIME: Duration = Duration::from_secs(3);
 
 fn usage() -> String {
     "usage: nes [--mute] [--input-config <path>] [--print-controls] <rom>\n\
@@ -42,6 +47,7 @@ fn usage() -> String {
      $XDG_CONFIG_HOME/retrobox/nes-input.conf if it exists,\n  \
      else the same file in the old 8bit-emulator directory)\n\
      --print-controls: print the effective controls and exit\n\
+     F2 = save state (<rom>.state next to the ROM), F4 = load state,\n\
      F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping"
         .to_string()
 }
@@ -133,8 +139,11 @@ fn run() -> Result<(), String> {
     let name = std::path::Path::new(&path)
         .file_name()
         .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+    let title = format!("{} - {name}", machine.name());
+    let state_path = state::state_path(std::path::Path::new(&path));
+    let mut status_until: Option<Instant> = None;
     let mut window = Window::new(
-        &format!("{} - {name}", machine.name()),
+        &title,
         window_width,
         window_height,
         WindowOptions::default(),
@@ -175,6 +184,35 @@ fn run() -> Result<(), String> {
         }
         if window.is_key_pressed(input::RESET_KEY, KeyRepeat::No) {
             machine.reset();
+        }
+        let status = if window.is_key_pressed(input::SAVE_STATE_KEY, KeyRepeat::No) {
+            Some(state::save(machine.as_ref(), &state_path).map(|()| "state saved"))
+        } else if window.is_key_pressed(input::LOAD_STATE_KEY, KeyRepeat::No) {
+            let loaded = state::load(machine.as_mut(), &state_path);
+            if let (Ok(()), Some(audio)) = (&loaded, &audio) {
+                audio.clear();
+            }
+            Some(loaded.map(|()| "state loaded"))
+        } else {
+            None
+        };
+        if let Some(status) = status {
+            // The terminal gets the path, the title a short line.
+            let line = match status {
+                Ok(done) => {
+                    println!("{done}: {}", state_path.display());
+                    done.to_string()
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    e
+                }
+            };
+            window.set_title(&format!("{title} - {line}"));
+            status_until = Some(Instant::now() + STATUS_TIME);
+        } else if status_until.is_some_and(|t| Instant::now() >= t) {
+            window.set_title(&title);
+            status_until = None;
         }
 
         let now = Instant::now();

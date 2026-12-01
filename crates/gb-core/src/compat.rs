@@ -16,8 +16,10 @@
 //! reimplementation with a different table layout: both give the same
 //! 12 colours for every checksum and 4th letter.
 //!
-//! Not emulated: the button combinations that override the choice
-//! during the logo animation (no input is held at power-on here).
+//!
+//! Holding one of 12 button combinations during the logo animation
+//! overrides the choice for any DMG-only cartridge, Nintendo or not
+//! ([`combo_entry`]).
 
 /// Title checksums the boot ROM knows. Entries from
 /// [`FIRST_AMBIGUOUS`] on also need [`FOURTH_LETTERS`].
@@ -103,6 +105,51 @@ const COLORS: [u16; 120] = [
     0x7FFF, 0x7E8C, 0x7C00, 0x0000, 0x7FFF, 0x1BEF, 0x6180, 0x0000, // 28-29
 ];
 
+/// The button combinations `PickDMGPalette` (ISSOtm's `cgb.asm`)
+/// recognises, as [`crate::buttons`] masks, with the
+/// [`PALETTE_IDS`]-format byte each one loads (`JoypadCombos` and the
+/// 12 bytes after it, which ISSOtm labels "unused data": the code
+/// reads them at `JoypadCombos + 12 + index`). SameBoy's
+/// `KeyCombinationPalettes` gives the same 12 colours for each.
+const COMBOS: [(u8, u8); 12] = {
+    use crate::joypad::buttons::{A, B, DOWN, LEFT, RIGHT, UP};
+    [
+        (UP, 0x12),
+        (UP | A, 0xB0),
+        (UP | B, 0x79),
+        (LEFT, 0xB8),
+        (LEFT | A, 0xAD),
+        (LEFT | B, 0x16),
+        (DOWN, 0x17),
+        (DOWN | A, 0x07),
+        (DOWN | B, 0xBA),
+        (RIGHT, 0x05),
+        (RIGHT | A, 0x7C),
+        (RIGHT | B, 0x13),
+    ]
+};
+
+/// The palettes byte (bits 0-4 triplet, 5-7 shuffle flags) that
+/// `buttons` held through the logo animation selects, if any. The boot
+/// ROM compares the whole held mask with each combination, so any
+/// extra button (a second direction, A and B together, Start, Select)
+/// matches none and the checksum choice stands.
+pub(crate) fn combo_entry(buttons: u8) -> Option<u8> {
+    COMBOS
+        .iter()
+        .find(|&&(mask, _)| mask == buttons)
+        .map(|&(_, entry)| entry)
+}
+
+/// The 12 colours the boot ROM loads for `rom` with `buttons` held
+/// from power-on: a combination's palettes, else the checksum's.
+pub(crate) fn boot_colors(rom: &[u8], buttons: u8) -> [u16; 12] {
+    match combo_entry(buttons) {
+        Some(entry) => entry_colors(entry),
+        None => colors(palette_id(rom)),
+    }
+}
+
 /// The palettes ID the boot ROM picks for `rom`: 0 for a cartridge
 /// from another licensee, an unknown title checksum or an ambiguous
 /// checksum whose 4th letter is not listed.
@@ -129,7 +176,11 @@ pub(crate) fn palette_id(rom: &[u8]) -> u8 {
 /// has bits 0 and 1 the other way round, which SameBoy's ID 0 default
 /// of OBJ 4, OBJ 4, BG 29 rules out).
 pub(crate) fn colors(id: u8) -> [u16; 12] {
-    let entry = PALETTE_IDS.get(usize::from(id)).copied().unwrap_or(0x7C);
+    entry_colors(PALETTE_IDS.get(usize::from(id)).copied().unwrap_or(0x7C))
+}
+
+/// [`colors`] for a [`PALETTE_IDS`] byte.
+fn entry_colors(entry: u8) -> [u16; 12] {
     let [a, b, c] = PALETTE_TRIPLETS[usize::from(entry & 0x1F) % PALETTE_TRIPLETS.len()];
     let flags = entry >> 5;
     let obj0 = if flags & 1 != 0 { a } else { c };

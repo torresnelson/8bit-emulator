@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use super::ppu::{pixel, render_to_line, solid_tile, sprite};
 use super::{fix_checksum, rom_image};
-use crate::compat::{colors, palette_id};
+use crate::compat::{boot_colors, colors, combo_entry, palette_id};
 use crate::*;
 
 /// A DMG-only ROM whose title sums to `checksum` with 4th letter
@@ -166,4 +166,203 @@ fn compatibility_palettes_survive_a_state_round_trip() {
     other.load_state(&state).unwrap();
     assert_eq!(palette_ram(&other.bus), palette_ram(&gb.bus));
     assert_eq!(other.bus.read(0xFF68), 0x45);
+}
+
+/// Every combination with the 12 colours it loads (OBJ 0, OBJ 1, BG),
+/// computed from SameBoy's `KeyCombinationPalettes` and checked
+/// against ISSOtm's `JoypadCombos` bytes.
+const COMBO_COLORS: [(u8, [u16; 12]); 12] = {
+    use crate::buttons::{A, B, DOWN, LEFT, RIGHT, UP};
+    [
+        (
+            UP,
+            [
+                0x7FFF, 0x32BF, 0x00D0, 0x0000, 0x7FFF, 0x32BF, 0x00D0, 0x0000, 0x7FFF, 0x32BF,
+                0x00D0, 0x0000,
+            ],
+        ),
+        (
+            UP | A,
+            [
+                0x7FFF, 0x1BEF, 0x0200, 0x0000, 0x7FFF, 0x7E8C, 0x7C00, 0x0000, 0x7FFF, 0x421F,
+                0x1CF2, 0x0000,
+            ],
+        ),
+        (
+            UP | B,
+            [
+                0x7FFF, 0x32BF, 0x00D0, 0x0000, 0x7FFF, 0x32BF, 0x00D0, 0x0000, 0x639F, 0x4279,
+                0x15B0, 0x04CB,
+            ],
+        ),
+        (
+            LEFT,
+            [
+                0x7FFF, 0x421F, 0x1CF2, 0x0000, 0x7FFF, 0x1BEF, 0x0200, 0x0000, 0x7FFF, 0x7E8C,
+                0x7C00, 0x0000,
+            ],
+        ),
+        (
+            LEFT | A,
+            [
+                0x7FFF, 0x421F, 0x1CF2, 0x0000, 0x7FFF, 0x32BF, 0x00D0, 0x0000, 0x7FFF, 0x6E31,
+                0x454A, 0x0000,
+            ],
+        ),
+        (
+            LEFT | B,
+            [
+                0x7FFF, 0x5294, 0x294A, 0x0000, 0x7FFF, 0x5294, 0x294A, 0x0000, 0x7FFF, 0x5294,
+                0x294A, 0x0000,
+            ],
+        ),
+        (
+            DOWN,
+            [
+                0x53FF, 0x4A5F, 0x7E52, 0x0000, 0x53FF, 0x4A5F, 0x7E52, 0x0000, 0x53FF, 0x4A5F,
+                0x7E52, 0x0000,
+            ],
+        ),
+        (
+            DOWN | A,
+            [
+                0x7FFF, 0x03FF, 0x001F, 0x0000, 0x7FFF, 0x03FF, 0x001F, 0x0000, 0x7FFF, 0x03FF,
+                0x001F, 0x0000,
+            ],
+        ),
+        (
+            DOWN | B,
+            [
+                0x7FFF, 0x7E8C, 0x7C00, 0x0000, 0x7FFF, 0x1BEF, 0x0200, 0x0000, 0x7FFF, 0x03FF,
+                0x012F, 0x0000,
+            ],
+        ),
+        (
+            RIGHT,
+            [
+                0x7FFF, 0x03EA, 0x011F, 0x0000, 0x7FFF, 0x03EA, 0x011F, 0x0000, 0x7FFF, 0x03EA,
+                0x011F, 0x0000,
+            ],
+        ),
+        (
+            RIGHT | A,
+            [
+                0x7FFF, 0x421F, 0x1CF2, 0x0000, 0x7FFF, 0x421F, 0x1CF2, 0x0000, 0x7FFF, 0x1BEF,
+                0x6180, 0x0000,
+            ],
+        ),
+        (
+            RIGHT | B,
+            [
+                0x0000, 0x4200, 0x037F, 0x7FFF, 0x0000, 0x4200, 0x037F, 0x7FFF, 0x0000, 0x4200,
+                0x037F, 0x7FFF,
+            ],
+        ),
+    ]
+};
+
+fn combo_bus(rom: &[u8], model: Model, buttons: u8) -> GbBus {
+    GbBus::with_model_and_boot_buttons(Cartridge::from_rom(rom).unwrap(), model, buttons)
+}
+
+#[test]
+fn every_button_combination_loads_its_palettes() {
+    // An unknown title and a Nintendo one (TETRIS, ID 5): the
+    // combination wins over the checksum either way.
+    let roms = [titled(0x00, 0x12, b'A'), titled(0x01, 0xDB, b'R')];
+    for (buttons, expected) in COMBO_COLORS {
+        assert!(combo_entry(buttons).is_some(), "{buttons:#04X}");
+        for rom in &roms {
+            assert_eq!(boot_colors(rom, buttons), expected, "{buttons:#04X}");
+            for model in [Model::Cgb, Model::Cgb0, Model::Agb] {
+                let bus = combo_bus(rom, model, buttons);
+                assert_eq!(palette_ram(&bus), expected, "{buttons:#04X}");
+                assert_eq!(bus.boot_buttons(), buttons);
+            }
+        }
+    }
+}
+
+#[test]
+fn other_button_masks_keep_the_checksum_palettes() {
+    use crate::buttons::{A, B, DOWN, LEFT, RIGHT, SELECT, START, UP};
+    let rom = titled(0x01, 0xDB, b'R');
+    let tetris = colors(5);
+    // The boot ROM compares the whole held mask: no input, buttons
+    // without a direction, two directions, A and B together, or Start
+    // or Select added all match no combination.
+    for buttons in [
+        0,
+        A,
+        B,
+        START,
+        A | B,
+        UP | LEFT,
+        DOWN | RIGHT,
+        UP | A | B,
+        LEFT | START,
+        RIGHT | A | SELECT,
+        0xFF,
+    ] {
+        assert_eq!(combo_entry(buttons), None, "{buttons:#04X}");
+        assert_eq!(boot_colors(&rom, buttons), tetris, "{buttons:#04X}");
+        let bus = combo_bus(&rom, Model::Cgb, buttons);
+        assert_eq!(palette_ram(&bus), tetris, "{buttons:#04X}");
+    }
+    // Without input the constructors are unchanged.
+    let plain = GameBoy::with_model(&rom, Model::Cgb).unwrap();
+    let none = GameBoy::with_model_and_boot_buttons(&rom, Model::Cgb, 0).unwrap();
+    assert_eq!(palette_ram(&plain.bus), palette_ram(&none.bus));
+    assert_eq!(plain.save_state(), none.save_state());
+}
+
+#[test]
+fn button_combinations_change_only_the_palettes() {
+    use crate::buttons::{DOWN, UP};
+    // A Nintendo title with the DMG logo map ($43 is ID 43).
+    let rom = titled(0x01, 0x43, b'A');
+    for model in [Model::Cgb, Model::Agb, Model::Dmg, Model::Sgb] {
+        let mut plain = GameBoy::with_model(&rom, model).unwrap();
+        let mut combo = GameBoy::with_model_and_boot_buttons(&rom, model, DOWN).unwrap();
+        // Registers (B is the title checksum), timing, joypad and VRAM
+        // are as without input: `PickDMGPalette` saves BC and HL, the
+        // logo map follows `wTitleChecksum`, and a combination held
+        // from power-on is seen in the first animation frame, so the
+        // 30-frame extension it arms runs out before the animation ends.
+        assert_eq!(plain.cpu, combo.cpu);
+        assert_eq!(plain.bus.read(0xFF04), combo.bus.read(0xFF04));
+        assert_eq!(plain.bus.read(0xFF00), combo.bus.read(0xFF00));
+        assert_eq!(plain.bus.ppu.vram(), combo.bus.ppu.vram());
+        if model.is_cgb() {
+            assert_ne!(palette_ram(&plain.bus), palette_ram(&combo.bus));
+        } else {
+            assert_eq!(plain.save_state(), combo.save_state());
+        }
+    }
+    // A CGB cartridge never polls the buttons.
+    let mut cgb_rom = rom.clone();
+    cgb_rom[0x0143] = 0x80;
+    fix_checksum(&mut cgb_rom);
+    let plain = GameBoy::with_model(&cgb_rom, Model::Cgb).unwrap();
+    let combo = GameBoy::with_model_and_boot_buttons(&cgb_rom, Model::Cgb, UP).unwrap();
+    assert_eq!(plain.save_state(), combo.save_state());
+}
+
+#[test]
+fn button_combination_palettes_survive_state_and_reset() {
+    use crate::buttons::{B, LEFT};
+    let rom = titled(0x01, 0x14, b'K');
+    let mut gb = GameBoy::with_model_and_boot_buttons(&rom, Model::Cgb, LEFT | B).unwrap();
+    let expected = COMBO_COLORS[5].1;
+    assert_eq!(palette_ram(&gb.bus), expected);
+    let state = gb.save_state();
+    // Loaded into a machine booted without input, the state keeps the
+    // palettes its boot ROM wrote.
+    let mut other = GameBoy::with_model(&rom, Model::Cgb).unwrap();
+    other.load_state(&state).unwrap();
+    assert_eq!(palette_ram(&other.bus), expected);
+    // A power cycle holds the same buttons again.
+    gb.reset();
+    assert_eq!(palette_ram(&gb.bus), expected);
+    assert_eq!(gb.bus.boot_buttons(), LEFT | B);
 }

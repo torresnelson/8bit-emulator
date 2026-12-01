@@ -1,6 +1,7 @@
 name: Nix
 
-# The dev shell only changes with the flake, so check it only then.
+# The dev shell only changes with the flake, so check it only then (and
+# when the CI Rust pin it must match changes).
 on:
   push:
     branches: [master]
@@ -8,11 +9,13 @@ on:
       - flake.nix
       - flake.lock
       - .github/workflows/nix.yml
+      - .github/workflows/ci.yml
   pull_request:
     paths:
       - flake.nix
       - flake.lock
       - .github/workflows/nix.yml
+      - .github/workflows/ci.yml
   workflow_dispatch:
 
 concurrency:
@@ -39,3 +42,12 @@ jobs:
             cargo --version && rustc --version &&
             cargo clippy --version && rustfmt --version &&
             cargo test --locked -p chip8-core'
+      - name: CI pins the dev shell's Rust
+        # Clippy lints change between releases; CI must run the version
+        # agents run locally (scripts/check-repo.sh keeps every workflow
+        # on the same pin).
+        run: |
+          pin=$(sed -n 's/^ *toolchain: *//p' .github/workflows/ci.yml | head -1)
+          shell=$(nix develop --command rustc --version | cut -d' ' -f2)
+          echo "CI pin: $pin, dev shell: $shell"
+          test "$pin" = "$shell"

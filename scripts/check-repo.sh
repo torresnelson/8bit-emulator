@@ -3,7 +3,9 @@
 # - tracked text files are ASCII only (no emoji or Unicode arrows);
 # - Claude agent and skill definitions have valid frontmatter, and every
 #   skill an agent lists exists under .claude/skills/;
-# - changelog.d/ fragments follow the format (scripts/changelog.sh).
+# - changelog.d/ fragments follow the format (scripts/changelog.sh);
+# - every workflow pins the same Rust version (the Nix workflow checks
+#   that it is the dev shell's).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -64,6 +66,18 @@ done
 
 # 4. Changelog fragments (changelog.d/README.md).
 bash scripts/changelog.sh check >/dev/null || fail "changelog.d: bad fragment(s)"
+
+# 5. Workflow Rust pins: `dtolnay/rust-toolchain@master` with one
+# `toolchain:` version everywhere, never a moving channel.
+if grep -n 'dtolnay/rust-toolchain@' .github/workflows/*.yml | grep -v '@master$' >&2; then
+  fail "use dtolnay/rust-toolchain@master with a pinned toolchain:"
+fi
+pins=$(grep -ho '^ *toolchain: .*' .github/workflows/*.yml | sed 's/^ *toolchain: *//' | sort -u)
+uses=$(grep -c 'dtolnay/rust-toolchain@' .github/workflows/*.yml | awk -F: '{ n += $2 } END { print n }')
+pinned=$(grep -c '^ *toolchain: ' .github/workflows/*.yml | awk -F: '{ n += $2 } END { print n }')
+if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ] || [ "$uses" -ne "$pinned" ]; then
+  fail "workflows must pin one Rust version in every toolchain step (found: $(echo $pins))"
+fi
 
 if [ "$status" -eq 0 ]; then
   echo "repo checks passed"

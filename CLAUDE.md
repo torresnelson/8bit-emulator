@@ -22,6 +22,12 @@ New worktrees copy `target/` from a seed build of origin/master in
 `~/.cache/retrobox/seed` (refreshed in the background when
 `Cargo.lock` or the flake changed; see the top of `scripts/dev`).
 
+CI pins the dev shell's Rust version (`toolchain:` in
+`.github/workflows/*.yml`), so a clippy run in `scripts/dev` matches CI.
+When a `flake.lock` update changes `rustc --version`, update every pin
+in the same PR; `scripts/check-repo.sh` and the Nix workflow fail
+otherwise.
+
 `.claude/skills/run-tests/test-harness-reference.md` has the full
 command table and the change-to-test mapping. Run the targeted tests first, then
 the full suite.

@@ -82,6 +82,6 @@ settle rather than guessing.
 
 ## 5. Finish
 
-Run the checks from `.claude/skills/run-tests/test-harness-reference.md`.
+Run the checks from `.ai/run-tests/test-harness-reference.md`.
 Report the opcodes covered, tests added, suite results, and anything left
 unimplemented or approximate.

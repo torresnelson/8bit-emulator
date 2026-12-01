@@ -5,5 +5,17 @@
       "Bash(gh repo edit *)",
       "Bash(gh pr merge *)"
     ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "git -C \"$CLAUDE_PROJECT_DIR\" submodule update --init --quiet .ai/ai.skillz 2>/dev/null || true"
+          }
+        ]
+      }
+    ]
   }
 }

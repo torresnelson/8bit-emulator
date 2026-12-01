@@ -362,6 +362,9 @@ dependencies = [
 [[package]]
 name = "gba-ppu"
 version = "0.1.0"
+dependencies = [
+ "retro-state",
+]
 
 [[package]]
 name = "gba-save"

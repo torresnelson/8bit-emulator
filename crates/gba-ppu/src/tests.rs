@@ -792,3 +792,47 @@ fn never_panics_on_garbage() {
         p.tick(u32::MAX / 4096);
     }
 }
+
+// ---- Save states ----
+
+#[test]
+fn snapshot_round_trip() {
+    use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
+    let mut ppu = Ppu::new();
+    ppu.write_io(reg::DISPCNT, 0x0402);
+    ppu.write_io(reg::DISPSTAT, 0x2038);
+    ppu.write_io(reg::BG2PB, 0x0010);
+    ppu.write_io(reg::BG2X_L, 0x1234);
+    ppu.write_io(reg::BG0HOFS, 77);
+    ppu.tick(CYCLES_PER_LINE * 3 + 500);
+    let mut w = StateWriter::new();
+    ppu.save(&mut w);
+    let state = w.finish();
+
+    let mut copy = Ppu::new();
+    let mut r = StateReader::new(&state);
+    copy.load(&mut r).unwrap();
+    r.finish().unwrap();
+    assert_eq!((copy.line(), copy.dot()), (3, 500));
+    assert_eq!(copy.affine_ref(2), ppu.affine_ref(2));
+    // Write-only registers came back too: the copy keeps running and
+    // saves the same bytes.
+    for _ in 0..300 {
+        assert_eq!(copy.tick(777), ppu.tick(777));
+    }
+    let (mut a, mut b) = (StateWriter::new(), StateWriter::new());
+    ppu.save(&mut a);
+    copy.save(&mut b);
+    assert_eq!(a.finish(), b.finish());
+
+    // A dot past the end of the line is rejected.
+    let mut bad = state.clone();
+    let n = bad.len();
+    bad[n - 4..].copy_from_slice(&CYCLES_PER_LINE.to_le_bytes());
+    let mut r = StateReader::new(&bad);
+    assert_eq!(
+        Ppu::new().load(&mut r),
+        Err(StateError::Invalid("PPU line or dot out of range"))
+    );
+}

@@ -94,6 +94,7 @@ workspace; there is no Python code or pytest here.
 | GB system + ROM suites | `cargo test -p gb-core -- --nocapture` |
 | Mooneye full list | `MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture` (`MOONEYE_FILTER=timer/`) |
 | GB screenshot (PNG) | `cargo run --release -p gb-core --example screenshot -- <rom.gb> <frames> <out.png> [grey]` |
+| ARM7TDMI unit tests + SingleStepTests | `cargo test -p arm7tdmi -- --nocapture` (data: `scripts/fetch-arm7tdmi-testdata.sh [arm_mrs ...]`, about 900 MB; all 2,250,000 cases in under a second; `SST_FILE=arm_mrs,thumb_bx`, `SST_LIMIT=n`, `SST_ARM7TDMI_DIR`) |
 | SPC700 SingleStepTests | `cargo test -p spc700 --test single_step -- --nocapture` (filter: `SST_OPCODE=9e,cf`, `SST_LIMIT=<n>`) |
 | Refresh the worktree build seed | `scripts/dev --refresh-seed` (builds origin/master into `~/.cache/retrobox/seed`; new worktrees copy their `target/` from it) |
 | Format check | `cargo fmt --all --check` |
@@ -153,6 +154,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/sm83/**` | `cargo test -p sm83` with the SM83 suite data present (`--nocapture` to see the counts), then the full suite |
 | `scripts/fetch-sm83-testdata.sh` | `bash scripts/fetch-sm83-testdata.sh 3e cb11 cpu_instrs`, then `cargo test -p sm83 -- --nocapture` |
 | `crates/gb-core/**`, `scripts/fetch-gb-testdata.sh` | `cargo test -p gb-core -- --nocapture` with the GB data present, then the full suite |
+| `crates/arm7tdmi/**` | `cargo test -p arm7tdmi -- --nocapture` with `testdata/arm7tdmi/v1` present (all 45 files must pass), then the full suite |
 | `crates/spc700/**` | `cargo test -p spc700` with `testdata/spc700/v1` present (all 256,000 cases), then the full suite |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |

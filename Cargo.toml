@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/arm7tdmi",
     "crates/chip8-core",
     "crates/chip8-frontend",
     "crates/gb-apu",

@@ -7,3 +7,5 @@ edition.workspace = true
 [dependencies]
 # The four legacy PSG channels (`gb_apu::Model::Gba`).
 gb-apu = { path = "../gb-apu" }
+# Save states (`Snapshot` for `Apu`); no_std, no dependencies of its own.
+retro-state = { path = "../retro-state" }

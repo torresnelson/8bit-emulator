@@ -345,6 +345,7 @@ name = "gba-apu"
 version = "0.1.0"
 dependencies = [
  "gb-apu",
+ "retro-state",
 ]
 
 [[package]]

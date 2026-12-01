@@ -38,11 +38,15 @@ pub const BUTTON_NAMES: [&str; BUTTON_COUNT] = [
 /// Hotkey that resets the machine; it cannot be bound to a button.
 pub const RESET_KEY: Key = Key::F5;
 
-/// Hotkey that saves the machine state next to the ROM; reserved like
-/// [`RESET_KEY`].
+/// Hotkey that saves the machine state to the selected slot next to the
+/// ROM; reserved like [`RESET_KEY`].
 pub const SAVE_STATE_KEY: Key = Key::F2;
 
-/// Hotkey that loads the state saved by [`SAVE_STATE_KEY`]; reserved.
+/// Hotkey that selects the next save slot (1..=9, wrapping); reserved.
+pub const SELECT_SLOT_KEY: Key = Key::F3;
+
+/// Hotkey that loads the selected slot saved by [`SAVE_STATE_KEY`];
+/// reserved.
 pub const LOAD_STATE_KEY: Key = Key::F4;
 
 /// Keys that cannot be bound to a button, with what they do.
@@ -50,6 +54,7 @@ const RESERVED_KEYS: &[(&str, &str)] = &[
     ("Escape", "quitting"),
     ("Esc", "quitting"),
     ("F2", "saving the state"),
+    ("F3", "selecting the save slot"),
     ("F4", "loading the state"),
     ("F5", "reset"),
 ];
@@ -93,7 +98,6 @@ const KEY_NAMES: &[(&str, Key)] = &[
     ("Y", Key::Y),
     ("Z", Key::Z),
     ("F1", Key::F1),
-    ("F3", Key::F3),
     ("F6", Key::F6),
     ("F7", Key::F7),
     ("F8", Key::F8),
@@ -319,7 +323,8 @@ impl Controls {
              with X and Y (SNES): East = B, West = Y, North = X;\n  \
              L and R: shoulder buttons or triggers\n\
              x, y, l and r only act on machines that have them\n\
-             save state: F2, load state: F4, reset: F5, quit: Esc",
+             save state: F2, next save slot (1-9): F3, load state: F4,\n\
+             reset: F5, quit: Esc",
         );
         out
     }
@@ -615,18 +620,38 @@ mod tests {
         assert!(err.contains("reserved for reset"), "{err}");
         let err = Controls::from_config("p1.a = f2").unwrap_err();
         assert!(err.contains("F2 is reserved for saving the state"), "{err}");
+        let err = Controls::from_config("p1.start = F3").unwrap_err();
+        assert!(
+            err.contains("F3 is reserved for selecting the save slot"),
+            "{err}"
+        );
         let err = Controls::from_config("p2.b = F4").unwrap_err();
         assert!(
             err.contains("F4 is reserved for loading the state"),
             "{err}"
         );
         let defaults = Controls::default();
-        for key in [RESET_KEY, SAVE_STATE_KEY, LOAD_STATE_KEY] {
+        for key in [RESET_KEY, SAVE_STATE_KEY, SELECT_SLOT_KEY, LOAD_STATE_KEY] {
             assert_eq!(defaults.keyboard_mask(0, |k| k == key), 0);
             assert_eq!(defaults.keyboard_mask(1, |k| k == key), 0);
         }
         let text = defaults.describe();
-        assert!(text.contains("save state: F2, load state: F4"), "{text}");
+        assert!(
+            text.contains("save state: F2, next save slot (1-9): F3, load state: F4"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn reserved_keys_are_not_bindable() {
+        for (reserved, _) in RESERVED_KEYS {
+            assert!(
+                !KEY_NAMES
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(reserved)),
+                "{reserved} is reserved but listed as bindable"
+            );
+        }
     }
 
     #[test]

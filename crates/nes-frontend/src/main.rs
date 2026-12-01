@@ -47,7 +47,8 @@ fn usage() -> String {
      $XDG_CONFIG_HOME/retrobox/nes-input.conf if it exists,\n  \
      else the same file in the old 8bit-emulator directory)\n\
      --print-controls: print the effective controls and exit\n\
-     F2 = save state (<rom>.state next to the ROM), F4 = load state,\n\
+     F2 = save state to the selected slot (slot 1: <rom>.state next to\n  \
+     the ROM, slot N: <rom>.N.state), F3 = next slot (1-9), F4 = load state,\n\
      F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping"
         .to_string()
 }
@@ -116,6 +117,22 @@ fn scale_frame(frame: &[u32], width: usize, out: &mut [u32], out_width: usize) {
     }
 }
 
+/// Title line of a save or load on `slot` (`slot 3 saved`, or the error
+/// as is), printing the slot's path or the error to the terminal.
+fn report(result: Result<&str, String>, slot: u8, path: &std::path::Path) -> String {
+    match result {
+        Ok(done) => {
+            let line = state::done_status(slot, done);
+            println!("{line}: {}", path.display());
+            line
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            e
+        }
+    }
+}
+
 fn run() -> Result<(), String> {
     let opts = parse_args(std::env::args().skip(1))?;
     let controls = input::load_controls(opts.input_config.as_deref())?;
@@ -140,7 +157,8 @@ fn run() -> Result<(), String> {
         .file_name()
         .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
     let title = format!("{} - {name}", machine.name());
-    let state_path = state::state_path(std::path::Path::new(&path));
+    let rom_path = std::path::Path::new(&path);
+    let mut slot = state::FIRST_SLOT;
     let mut status_until: Option<Instant> = None;
     let mut window = Window::new(
         &title,
@@ -185,29 +203,29 @@ fn run() -> Result<(), String> {
         if window.is_key_pressed(input::RESET_KEY, KeyRepeat::No) {
             machine.reset();
         }
-        let status = if window.is_key_pressed(input::SAVE_STATE_KEY, KeyRepeat::No) {
-            Some(state::save(machine.as_ref(), &state_path).map(|()| "state saved"))
+        // Each hotkey yields the title line; the terminal also gets the
+        // slot's path (or the error).
+        let status = if window.is_key_pressed(input::SELECT_SLOT_KEY, KeyRepeat::No) {
+            slot = state::next_slot(slot);
+            let slot_path = state::state_path(rom_path, slot);
+            let line = state::selected_status(slot, slot_path.exists());
+            println!("{line}: {}", slot_path.display());
+            Some(line)
+        } else if window.is_key_pressed(input::SAVE_STATE_KEY, KeyRepeat::No) {
+            let slot_path = state::state_path(rom_path, slot);
+            let saved = state::save(machine.as_ref(), &slot_path);
+            Some(report(saved.map(|()| "saved"), slot, &slot_path))
         } else if window.is_key_pressed(input::LOAD_STATE_KEY, KeyRepeat::No) {
-            let loaded = state::load(machine.as_mut(), &state_path);
+            let slot_path = state::state_path(rom_path, slot);
+            let loaded = state::load(machine.as_mut(), &slot_path);
             if let (Ok(()), Some(audio)) = (&loaded, &audio) {
                 audio.clear();
             }
-            Some(loaded.map(|()| "state loaded"))
+            Some(report(loaded.map(|()| "loaded"), slot, &slot_path))
         } else {
             None
         };
-        if let Some(status) = status {
-            // The terminal gets the path, the title a short line.
-            let line = match status {
-                Ok(done) => {
-                    println!("{done}: {}", state_path.display());
-                    done.to_string()
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    e
-                }
-            };
+        if let Some(line) = status {
             window.set_title(&format!("{title} - {line}"));
             status_until = Some(Instant::now() + STATUS_TIME);
         } else if status_until.is_some_and(|t| Instant::now() >= t) {

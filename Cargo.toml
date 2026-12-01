@@ -9,6 +9,7 @@ members = [
     "crates/nes-core",
     "crates/nes-frontend",
     "crates/nes-web",
+    "crates/retro-state",
     "crates/sm83",
     "crates/snes-apu",
     "crates/snes-core",

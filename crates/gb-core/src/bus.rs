@@ -129,28 +129,40 @@ const POST_BOOT_CGB_SC: u8 = 0x03;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
-/// Writes the VRAM the boot ROM of `model` leaves behind. The DMG,
-/// MGB, DMG0, SGB and SGB2 boot ROMs decompress the cartridge's header
-/// logo, not a built-in copy, and map it the same way (Pan Docs "Power
-/// Up Sequence": the SGB ones "set up the Nintendo logo in VRAM from
-/// the header just like the monochrome boot ROMs", only skipping the
-/// scroll and the logo check). Only the DMG0 boot ROM lacks the (R)
-/// tile and its map entry (ISSOtm's `gb-bootroms` `src/dmg.asm` and
-/// `src/sgb.asm`, disassemblies that rebuild the dumps byte for byte;
-/// SameBoy `BootROMs/sgb_boot.asm`). The CGB-family boot ROMs keep
-/// zeroed VRAM here: no hardware-verified reference for their final
-/// VRAM was confirmed.
+/// Title checksums ([`crate::system::compat_b`]) of the Nintendo DMG
+/// games for which the CGB boot ROM also writes the DMG logo map: the
+/// compatibility IDs `$43` and `$58` (Pan Docs, "Power Up Sequence";
+/// the `$80`-flagged `PalettePerChecksum` entries in SameBoy
+/// `BootROMs/cgb_boot.asm`). Neither needs the 4th-letter check.
+const CGB_COMPAT_DMG_MAP_IDS: [u8; 2] = [0x43, 0x58];
+
+/// Writes the VRAM the boot ROM of `model` leaves behind. Every boot
+/// ROM decompresses the cartridge's header logo, not a built-in copy.
+/// The DMG, MGB, DMG0, SGB and SGB2 ones also map it the same way (Pan
+/// Docs "Power Up Sequence": the SGB ones "set up the Nintendo logo in
+/// VRAM from the header just like the monochrome boot ROMs", only
+/// skipping the scroll and the logo check). Only the DMG0 boot ROM
+/// lacks the (R) tile and its map entry (ISSOtm's `gb-bootroms`
+/// `src/dmg.asm` and `src/sgb.asm`, disassemblies that rebuild the
+/// dumps byte for byte; SameBoy `BootROMs/sgb_boot.asm`). The
+/// CGB-family boot ROMs leave the same tiles but clear the map, which
+/// compatibility mode restores for a few titles
+/// ([`Ppu::load_cgb_boot_vram`], [`CGB_COMPAT_DMG_MAP_IDS`]).
 fn load_boot_vram(ppu: &mut Ppu, model: Model, cartridge: &Cartridge) {
-    let trademark = match model {
-        Model::Dmg | Model::Mgb | Model::Sgb | Model::Sgb2 => true,
-        Model::Dmg0 => false,
-        _ => return,
-    };
     let mut logo = [0; 48];
     if let Some(header) = cartridge.rom().get(0x0104..0x0134) {
         logo.copy_from_slice(header);
     }
-    ppu.load_dmg_boot_vram(&logo, trademark);
+    match model {
+        Model::Dmg | Model::Mgb | Model::Sgb | Model::Sgb2 => ppu.load_dmg_boot_vram(&logo, true),
+        Model::Dmg0 => ppu.load_dmg_boot_vram(&logo, false),
+        Model::Cgb | Model::Cgb0 | Model::Agb => {
+            let compat = cartridge.header().cgb == CgbSupport::DmgOnly;
+            let id = crate::system::compat_b(cartridge.rom());
+            let dmg_map = compat && CGB_COMPAT_DMG_MAP_IDS.contains(&id);
+            ppu.load_cgb_boot_vram(&logo, dmg_map);
+        }
+    }
 }
 
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`.

@@ -616,6 +616,8 @@ fn hblank_hdma_moves_one_block_per_hblank() {
     }
     // Start at the beginning of line 0.
     bus.write(0xFF40, 0x00);
+    // The boot logo tile at `$8010`, untouched until the second block.
+    let tile_1 = bus.read(0x8010);
     bus.write(0xFF40, 0x91);
     set_hdma(&mut bus, 0xC000, 0x8000);
     bus.write(0xFF55, 0x82);
@@ -624,13 +626,13 @@ fn hblank_hdma_moves_one_block_per_hblank() {
     bus.tick(114);
     assert_eq!(bus.read(0xFF55), 0x01);
     assert_eq!(bus.read(0x800F), 0x8F);
-    assert_eq!(bus.read(0x8010), 0x00);
+    assert_eq!(bus.read(0x8010), tile_1);
     assert_eq!(bus.take_stall(), HDMA_BLOCK_MCYCLES);
     // Cancel: bit 7 set, remaining length kept.
     bus.write(0xFF55, 0x00);
     assert_eq!(bus.read(0xFF55), 0x81);
     bus.tick(114);
-    assert_eq!(bus.read(0x8010), 0x00, "stopped");
+    assert_eq!(bus.read(0x8010), tile_1, "stopped");
     // Restart and finish.
     bus.write(0xFF55, 0x81);
     bus.tick(114 * 2);
@@ -726,11 +728,88 @@ fn dmg_boot_vram_uses_the_cartridge_logo() {
     }
 }
 
+/// Checks the bank 0 logo tiles 1-24 and (R) tile 25 for the standard
+/// header logo, with every other tile byte clear.
+fn assert_boot_logo_tiles(vram: &[u8], what: &str) {
+    assert!(vram[..0x10].iter().all(|&b| b == 0), "{what}");
+    for (i, &row) in DMG_LOGO_TILE_1_2.iter().enumerate() {
+        assert_eq!(vram[0x10 + 4 * i], row, "{what} row {i}");
+        assert_eq!(vram[0x12 + 4 * i], row, "{what} row {i}");
+    }
+    assert!((0x11..0x1A0).step_by(2).all(|i| vram[i] == 0), "{what}");
+    let tm: [u8; 8] = core::array::from_fn(|i| vram[0x190 + 2 * i]);
+    assert_eq!(tm, [0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C]);
+    assert!(vram[0x1A0..0x1800].iter().all(|&b| b == 0), "{what}");
+}
+
+/// A DMG-only cartridge with `title` and old licensee `licensee`.
+fn titled_rom(title: &[u8], licensee: u8) -> alloc::vec::Vec<u8> {
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x0134..0x0144].fill(0);
+    rom[0x0134..0x0134 + title.len()].copy_from_slice(title);
+    rom[0x014B] = licensee;
+    fix_checksum(&mut rom);
+    rom
+}
+
 #[test]
-fn cgb_models_keep_boot_vram_clear() {
-    let rom = rom_image(0, 0, 0);
+fn cgb_boot_vram_holds_the_logo_tiles_only() {
+    let mut cgb_rom = rom_image(0, 0, 0);
+    cgb_rom[0x0143] = 0x80;
+    fix_checksum(&mut cgb_rom);
+    let compat_rom = rom_image(0, 0, 0);
     for model in [Model::Cgb, Model::Cgb0, Model::Agb] {
-        let bus = model_bus(model, &rom);
-        assert!(bus.ppu.vram().iter().all(|&b| b == 0), "{model:?}");
+        for (rom, cgb_mode) in [(&cgb_rom, true), (&compat_rom, false)] {
+            let bus = model_bus(model, rom);
+            assert_eq!(bus.cgb_mode(), cgb_mode);
+            let what = alloc::format!("{model:?} cgb_mode {cgb_mode}");
+            let vram = bus.ppu.vram();
+            // Gambatte `setInitialVram` with `cgb`: the `$8010` dump,
+            // no map, bank 1 (tiles and attribute map) clear.
+            assert_boot_logo_tiles(vram, &what);
+            assert!(vram[0x1800..].iter().all(|&b| b == 0), "{what}");
+        }
+    }
+}
+
+#[test]
+fn cgb_boot_vram_uses_the_cartridge_logo() {
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x0104] = 0x5A;
+    let bus = model_bus(Model::Cgb, &rom);
+    let vram = bus.ppu.vram();
+    assert_eq!(&vram[0x10..0x18], &[0x33, 0, 0x33, 0, 0xCC, 0, 0xCC, 0]);
+}
+
+#[test]
+fn cgb_compat_boot_writes_the_dmg_map_for_ids_43_and_58() {
+    // Title sums `$43` and `$58`; Nintendo licensee `$01` or `$33`
+    // with "01".
+    let mut new_licensee = titled_rom(b"C", 0x33);
+    new_licensee[0x0144..0x0146].copy_from_slice(b"01");
+    fix_checksum(&mut new_licensee);
+    let mut map = [0u8; 0x400];
+    for i in 0..12 {
+        map[0x104 + i] = 1 + i as u8;
+        map[0x124 + i] = 13 + i as u8;
+    }
+    map[0x110] = 0x19;
+    for rom in [titled_rom(b"X", 0x01), new_licensee] {
+        for model in [Model::Cgb, Model::Cgb0, Model::Agb] {
+            let bus = model_bus(model, &rom);
+            let vram = bus.ppu.vram();
+            assert_boot_logo_tiles(vram, &alloc::format!("{model:?}"));
+            assert_eq!(&vram[0x1800..0x1C00], &map[..], "{model:?}");
+            assert!(vram[0x1C00..].iter().all(|&b| b == 0), "{model:?}");
+        }
+    }
+    // Same sums without the Nintendo licensee, another sum, or a CGB
+    // cartridge: no map.
+    let mut cgb_x = titled_rom(b"X", 0x01);
+    cgb_x[0x0143] = 0x80;
+    fix_checksum(&mut cgb_x);
+    for rom in [titled_rom(b"X", 0x00), titled_rom(b"Y", 0x01), cgb_x] {
+        let bus = model_bus(Model::Cgb, &rom);
+        assert!(bus.ppu.vram()[0x1800..].iter().all(|&b| b == 0));
     }
 }

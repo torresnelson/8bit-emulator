@@ -335,7 +335,7 @@ fn load_cpu(cpu: &mut sm83::Cpu, r: &mut StateReader<'_>) -> Result<(), StateErr
 /// `B` after the CGB boot ROM set up a DMG cartridge: the sum of the
 /// 16 title bytes for a Nintendo cartridge (old licensee `$01`, or `$33`
 /// with new licensee `"01"`), else 0 (Pan Docs "Power Up Sequence").
-fn compat_b(rom: &[u8]) -> u8 {
+pub(crate) fn compat_b(rom: &[u8]) -> u8 {
     let byte = |addr: usize| rom.get(addr).copied().unwrap_or(0);
     let nintendo = match byte(0x014B) {
         0x01 => true,

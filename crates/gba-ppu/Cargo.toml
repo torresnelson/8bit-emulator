@@ -1,0 +1,7 @@
+[package]
+name = "gba-ppu"
+description = "Game Boy Advance PPU (LCD timing and scanline renderer): no I/O"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

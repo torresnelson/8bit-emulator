@@ -5,11 +5,41 @@
 #   instantly instead of re-evaluating the flake on every call.
 # - Links `testdata/` to a cache shared by every worktree, so ROMs and test
 #   suites are downloaded once.
-# - Seeds a new worktree's `target/` from the main checkout's build, so
-#   agents rebuild only what changed instead of every dependency.
+# - Seeds a new worktree's `target/` from a shared build of origin/master
+#   (the "seed", `$cache/seed`), so agents rebuild only the workspace
+#   crates instead of every dependency. Without a seed it falls back to
+#   the main checkout's `target/`, which is often on an old branch.
+#
+# The seed:
+#
+# - `scripts/dev --refresh-seed` fetches origin/master, builds it in a
+#   detached temporary worktree (`$cache/seed-build`, starting from the
+#   old seed) with the profiles agents use, and swaps the result into
+#   `$cache/seed` atomically: clippy and debug/test builds of the
+#   workspace (`--all-targets`), `--release -p nes-frontend` and the
+#   `--release -p snes-core` tests. Incremental caches are dropped to
+#   keep it small; dependencies never use them.
+# - Automatic refresh: when a new worktree is seeded and there is no
+#   seed, or the seed was built from a different `Cargo.lock` or
+#   `flake.nix`/`flake.lock` than this worktree (so its dependency
+#   builds are stale), a refresh starts in the background at `nice 19`
+#   with 4 jobs (`CARGO_BUILD_JOBS` overrides) and the command goes on
+#   without waiting. It is tried once per origin/master commit and
+#   logged to `$cache/seed-refresh.log`. `RETROBOX_SEED_AUTO=0` turns
+#   this off.
+# - Locks: `seed-refresh.lock` lets one refresh run at a time (a
+#   background refresh skips if another is running, `--refresh-seed`
+#   waits); `seed.lock` is held shared while copying the seed and
+#   exclusively while swapping it.
+# - The copy uses `cp -a --reflink=auto`: instant on btrfs/XFS, a full
+#   copy on ext4. `rm -rf "$cache/seed"` before a refresh gives a clean
+#   seed without artifacts of old dependency versions.
 set -eo pipefail
 
 root=$(git rev-parse --show-toplevel)
+# The main checkout; seed refreshes run git there, so they keep working
+# if the worktree that started them is removed.
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
 cache=$cache_root/retrobox
 # The repo was renamed from 8bit-emulator; move the old cache (multi-GB
@@ -22,27 +52,127 @@ if [ ! -e "$cache" ] && [ -d "$cache_root/8bit-emulator" ] && [ ! -L "$cache_roo
 fi
 mkdir -p "$cache/testdata"
 
+seed=$cache/seed
+seed_info=.retrobox-seed
+build=$cache/seed-build
+
+# Prints the cached `nix print-dev-env` file for the checkout at $1,
+# creating it on first use.
+dev_env() {
+  local key file
+  key=$(cat "$1/flake.nix" "$1/flake.lock" | sha256sum | cut -c1-16)
+  file=$cache/devenv-$key.sh
+  if [ ! -s "$file" ]; then
+    nix print-dev-env "path:$1" > "$file.tmp.$$"
+    mv "$file.tmp.$$" "$file"
+  fi
+  printf '%s\n' "$file"
+}
+
+# Hash of what decides whether dependency builds are reusable: the
+# lock file and the toolchain (dev shell).
+deps_key() {
+  cat "$1/Cargo.lock" "$1/flake.nix" "$1/flake.lock" | sha256sum | cut -c1-16
+}
+
+# Builds origin/master into $seed. $1 = "background" skips when another
+# refresh is running and runs at the lowest CPU priority.
+refresh_seed() {
+  local mode=$1 rev
+  exec 8> "$cache/seed-refresh.lock"
+  if [ "$mode" = background ]; then
+    flock -n 8 || { echo "seed: another refresh is running" >&2; return 0; }
+    renice -n 19 $$ > /dev/null || true
+    export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
+  elif ! flock -n 8; then
+    echo "scripts/dev: waiting for another seed refresh" >&2
+    flock 8
+  fi
+
+  git -C "$main" fetch --quiet origin master ||
+    echo "scripts/dev: fetch failed, using the local origin/master" >&2
+  rev=$(git -C "$main" rev-parse origin/master)
+  echo "$rev" > "$cache/seed-refresh.last"
+  echo "scripts/dev: building seed from origin/master $rev" >&2
+
+  rm -rf "$build"
+  git -C "$main" worktree prune
+  git -C "$main" worktree add --quiet --detach "$build" "$rev"
+  trap 'git -C "$main" worktree remove --force "$build" 2>/dev/null || true
+    rm -rf "$build"' EXIT
+  if [ -d "$seed" ]; then
+    flock -s "$cache/seed.lock" cp -a --reflink=auto "$seed" "$build/target"
+  fi
+
+  local env_file
+  env_file=$(dev_env "$build")
+  (
+    # shellcheck disable=SC1090
+    source "$env_file"
+    unset CARGO_TARGET_DIR
+    cd "$build"
+    cargo clippy --workspace --all-targets --locked
+    cargo build --workspace --all-targets --locked
+    cargo build --release -p nes-frontend --locked
+    cargo test --release -p snes-core --no-run --locked
+  )
+  rm -rf "$build"/target/*/incremental
+  printf 'commit %s\ndeps %s\nbuilt %s\n' "$rev" "$(deps_key "$build")" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$build/target/$seed_info"
+
+  rm -rf "$cache/seed.new"
+  mv "$build/target" "$cache/seed.new"
+  (
+    flock 9
+    if [ -d "$seed" ]; then
+      mv --exchange -T "$cache/seed.new" "$seed"
+      rm -rf "$cache/seed.new"
+    else
+      mv -T "$cache/seed.new" "$seed"
+    fi
+  ) 9> "$cache/seed.lock"
+  echo "scripts/dev: seed updated ($(du -sh "$seed" | cut -f1))" >&2
+}
+
+case $1 in
+  --refresh-seed)
+    refresh_seed foreground
+    exit
+    ;;
+  --refresh-seed-background)
+    refresh_seed background
+    exit
+    ;;
+esac
+
 if [ ! -e "$root/testdata" ] && [ ! -L "$root/testdata" ]; then
   ln -s "$cache/testdata" "$root/testdata"
 fi
 
-main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-if [ "$main" != "$root" ] && [ ! -e "$root/target" ] && [ -d "$main/target" ]; then
+if [ "$main" != "$root" ] && [ ! -e "$root/target" ]; then
   # -a keeps mtimes so cargo's fingerprints still treat dependencies as
   # fresh; reflinks make it instant where the filesystem supports them.
-  echo "scripts/dev: seeding target/ from $main/target" >&2
-  cp -a --reflink=auto "$main/target" "$root/target.tmp.$$"
-  mv "$root/target.tmp.$$" "$root/target"
-fi
-
-key=$(cat "$root/flake.nix" "$root/flake.lock" | sha256sum | cut -c1-16)
-env_file="$cache/devenv-$key.sh"
-if [ ! -s "$env_file" ]; then
-  nix print-dev-env "path:$root" > "$env_file.tmp.$$"
-  mv "$env_file.tmp.$$" "$env_file"
+  if [ -d "$seed" ]; then
+    echo "scripts/dev: seeding target/ from $seed" >&2
+    flock -s "$cache/seed.lock" cp -a --reflink=auto "$seed" "$root/target.tmp.$$"
+    mv "$root/target.tmp.$$" "$root/target"
+  elif [ -d "$main/target" ]; then
+    echo "scripts/dev: seeding target/ from $main/target" >&2
+    cp -a --reflink=auto "$main/target" "$root/target.tmp.$$"
+    mv "$root/target.tmp.$$" "$root/target"
+  fi
+  seed_deps=$(sed -n 's/^deps //p' "$seed/$seed_info" 2>/dev/null || true)
+  master=$(git rev-parse --verify --quiet origin/master || true)
+  if [ "${RETROBOX_SEED_AUTO:-1}" != 0 ] && [ "$seed_deps" != "$(deps_key "$root")" ] &&
+    [ "$master" != "$(cat "$cache/seed-refresh.last" 2>/dev/null)" ]; then
+    echo "scripts/dev: seed is missing or stale, refreshing it in the background" \
+      "(log: $cache/seed-refresh.log)" >&2
+    nohup setsid "$root/scripts/dev" --refresh-seed-background \
+      >> "$cache/seed-refresh.log" 2>&1 < /dev/null &
+  fi
 fi
 
 # shellcheck disable=SC1090
-source "$env_file"
+source "$(dev_env "$root")"
 cd "$root"
 exec "$@"

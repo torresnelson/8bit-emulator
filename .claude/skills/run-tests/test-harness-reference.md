@@ -95,6 +95,7 @@ workspace; there is no Python code or pytest here.
 | Mooneye full list | `MOONEYE_ALL=1 cargo test -p gb-core --test mooneye -- --nocapture` (`MOONEYE_FILTER=timer/`) |
 | GB screenshot (PNG) | `cargo run --release -p gb-core --example screenshot -- <rom.gb> <frames> <out.png> [grey]` |
 | SPC700 SingleStepTests | `cargo test -p spc700 --test single_step -- --nocapture` (filter: `SST_OPCODE=9e,cf`, `SST_LIMIT=<n>`) |
+| Refresh the worktree build seed | `scripts/dev --refresh-seed` (builds origin/master into `~/.cache/retrobox/seed`; new worktrees copy their `target/` from it) |
 | Format check | `cargo fmt --all --check` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | NES input unit tests | `cargo test -p nes-frontend input::` |
@@ -168,6 +169,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/nes-web/**`, `web/**`, `scripts/build-web.sh`, `scripts/web-*` | `cargo test -p nes-web`, the wasm clippy, then `scripts/web-check.sh <rom>` and read the screenshots |
 | `.github/workflows/ci.yml` | `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` |
 | `Cargo.toml`, `Cargo.lock` | full suite and lint |
+| `scripts/dev` | `scripts/dev --refresh-seed`, then a fresh worktree from origin/master: its first `scripts/dev cargo build -v --workspace --all-targets` must show registry crates as `Fresh` |
 | `flake.nix` | `nix-instantiate --parse flake.nix > /dev/null`, `nix flake check --no-build`, then any `scripts/dev` command (re-evaluates the shell) |
 
 ## Known Outcomes

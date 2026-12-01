@@ -383,6 +383,31 @@ impl Ppu {
     /// matches this for the standard logo). The DMG0 boot ROM has no
     /// (R) (Pan Docs; ISSOtm's `gb-bootroms` `src/dmg.asm`).
     pub(crate) fn load_dmg_boot_vram(&mut self, logo: &[u8; 48], trademark: bool) {
+        self.write_boot_logo_tiles(logo, trademark);
+        self.write_boot_logo_map(trademark);
+    }
+
+    /// Writes the VRAM the CGB, CGB0 and AGB boot ROMs leave behind.
+    /// They unpack the header logo into bank 0 tiles 1-24 and the (R)
+    /// tile 25 as the DMG boot ROM does (Pan Docs, "Power Up
+    /// Sequence"; Gambatte `setInitialVram` keeps the same `$8010`
+    /// dump with `cgb` set). The big "GAME BOY" logo tiles live in bank
+    /// 1, and the boot ROM ends by HDMA-copying zeroed WRAM bank 2 over
+    /// bank 1 tiles `$8000-$840F` and the logo map rows `$98A0-$99CF`
+    /// of both banks, so the bank 0 map, the attribute map and the rest
+    /// of bank 1 end up zero (SameBoy `BootROMs/cgb_boot.asm`
+    /// `Preboot`; Gambatte's dump). In compatibility mode the DMG logo
+    /// map ([`Ppu::load_dmg_boot_vram`]) follows when `dmg_map` is set.
+    pub(crate) fn load_cgb_boot_vram(&mut self, logo: &[u8; 48], dmg_map: bool) {
+        self.write_boot_logo_tiles(logo, true);
+        if dmg_map {
+            self.write_boot_logo_map(true);
+        }
+    }
+
+    /// Bank 0 tiles 1-24 from the header logo, and the (R) tile 25
+    /// when `trademark` is set.
+    fn write_boot_logo_tiles(&mut self, logo: &[u8; 48], trademark: bool) {
         let mut addr = 0x0010;
         for &byte in logo {
             for nibble in [byte >> 4, byte & 0x0F] {
@@ -392,14 +417,21 @@ impl Ppu {
                 addr += 4;
             }
         }
+        if trademark {
+            for (i, &row) in BOOT_TRADEMARK_TILE.iter().enumerate() {
+                self.vram[0x0190 + 2 * i] = row;
+            }
+        }
+    }
+
+    /// The DMG logo map in bank 0: `$01-$0C` at `$9904`, `$0D-$18` at
+    /// `$9924` and, when `trademark` is set, the (R) `$19` at `$9910`.
+    fn write_boot_logo_map(&mut self, trademark: bool) {
         for i in 0..12u8 {
             self.vram[0x1904 + usize::from(i)] = 0x01 + i;
             self.vram[0x1924 + usize::from(i)] = 0x0D + i;
         }
         if trademark {
-            for (i, &row) in BOOT_TRADEMARK_TILE.iter().enumerate() {
-                self.vram[0x0190 + 2 * i] = row;
-            }
             self.vram[0x1910] = 0x19;
         }
     }

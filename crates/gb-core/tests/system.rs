@@ -114,7 +114,7 @@ fn post_boot_sound_registers() {
     assert_eq!(gb.bus.peek(0xFF76), 0xFF, "no PCM12 on DMG");
     let gbc = GameBoy::new(&rom(0x00, 0, 0x80, &SPIN)).unwrap();
     assert_eq!(gbc.bus.peek(0xFF76), 0x00, "PCM12 on CGB");
-    assert_eq!(gbc.bus.peek(0xFF26), 0xF0);
+    assert_eq!(gbc.bus.peek(0xFF26), 0xF1, "the CGB chime too");
     // Channel 1 is on but silent: the same audio as an SGB, where the
     // boot ROM leaves it off.
     let audio = |model| {
@@ -128,6 +128,15 @@ fn post_boot_sound_registers() {
         out
     };
     assert_eq!(audio(Model::Dmg), audio(Model::Sgb));
+    // On a CGB channel 1 is on as well, and its digital output (PCM12
+    // bits 0-3) stays 0.
+    let mut gb = GameBoy::with_model(&rom(0x00, 0, 0x00, &SPIN), Model::Cgb).unwrap();
+    assert_eq!(gb.bus.peek(0xFF26), 0xF1);
+    while gb.bus.mcycles() < 30 * 17556 {
+        gb.step().unwrap();
+        assert_eq!(gb.bus.peek(0xFF76) & 0x0F, 0);
+    }
+    assert_eq!(gb.bus.peek(0xFF26), 0xF1);
 }
 
 /// The frame sequencer runs off DIV: a length-2 square note stops

@@ -38,6 +38,7 @@ use crate::interrupt;
 use crate::joypad::Joypad;
 use crate::ppu::{DOTS_PER_LINE, OAM_SIZE, Ppu};
 use crate::serial::Serial;
+use crate::system::STATE_VERSION;
 use crate::timer::Timer;
 use crate::{Error, Model};
 
@@ -77,6 +78,11 @@ const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
 /// `boot_div-A` reads DIV one M-cycle earlier than `boot_div-cgbABCDE`
 /// for the same values.
 const AGB_BOOT_EXTRA_MCYCLES: u16 = 1;
+/// BCPS and OCPS after the CGB boot ROM wrote the DMG compatibility
+/// palettes (one BG and two OBJ palettes, auto-increment on): `$C8`
+/// and `$D0` with the always-set bit 6 (Mooneye `boot_hwio-C`).
+const POST_BOOT_COMPAT_BCPS: u8 = 0x88;
+const POST_BOOT_COMPAT_OCPS: u8 = 0x90;
 /// About how many M-cycles a CGB speed switch keeps the CPU stopped.
 pub const SPEED_SWITCH_MCYCLES: u32 = 2050;
 
@@ -164,6 +170,9 @@ pub struct GbBus {
     /// IF where a halted CPU samples it in the last M-cycle: the middle
     /// of the cycle on DMG, its start on CGB.
     halt_sampled_if: u8,
+    /// The undocumented CGB registers `$FF72-$FF75` as written (Pan
+    /// Docs "Undocumented registers").
+    undocumented: [u8; 4],
 }
 
 impl GbBus {
@@ -202,6 +211,10 @@ impl GbBus {
         ppu.take_interrupts();
         ppu.take_frame_ready();
         ppu.take_hblank();
+        if model.is_cgb() && !cgb_mode {
+            ppu.set_compat_palette_index(0xFF68, POST_BOOT_COMPAT_BCPS);
+            ppu.set_compat_palette_index(0xFF6A, POST_BOOT_COMPAT_OCPS);
+        }
         let mut joypad = Joypad::new();
         if matches!(model, Model::Dmg0 | Model::Dmg | Model::Mgb) {
             // These boot ROMs never write P1, so both lines stay
@@ -213,7 +226,8 @@ impl GbBus {
             ppu,
             timer: Timer::new(counter),
             joypad,
-            serial: Serial::new(model.is_cgb()),
+            // The fast serial clock (SC bit 1) exists in CGB mode only.
+            serial: Serial::new(cgb_mode),
             apu: apu::post_boot(model),
             wram: vec![0; WRAM_SIZE],
             hram: [0; HRAM_SIZE],
@@ -229,6 +243,7 @@ impl GbBus {
             stall: 0,
             mcycles: 0,
             halt_sampled_if: 0,
+            undocumented: [0; 4],
         }
     }
 
@@ -479,12 +494,20 @@ impl GbBus {
             0xFF0F => 0xE0 | self.interrupt_flag,
             0xFF10..=0xFF3F | 0xFF76 | 0xFF77 => self.apu.read(addr),
             0xFF46 => self.dma.reg,
-            0xFF40..=0xFF4B | 0xFF4F | 0xFF68..=0xFF6C => self.ppu.read_register(addr),
+            0xFF40..=0xFF4B => self.ppu.read_register(addr),
+            0xFF4F | 0xFF68..=0xFF6C if self.cgb_mode => self.ppu.read_register(addr),
             0xFF4D if self.cgb_mode => {
                 0x7E | if self.double_speed { 0x80 } else { 0 } | u8::from(self.key1_prepare)
             }
             0xFF55 if self.cgb_mode => self.hdma_status(),
             0xFF70 if self.cgb_mode => 0xF8 | self.wram_bank,
+            // A CGB in DMG compatibility mode keeps VBK reading bank 0
+            // and the palette index registers working.
+            0xFF4F if self.model.is_cgb() => 0xFE,
+            0xFF68 | 0xFF6A if self.model.is_cgb() => self.ppu.compat_palette_index(addr),
+            0xFF72 | 0xFF73 if self.model.is_cgb() => self.undocumented[usize::from(addr - 0xFF72)],
+            0xFF74 if self.cgb_mode => self.undocumented[2],
+            0xFF75 if self.model.is_cgb() => 0x8F | self.undocumented[3],
             _ => 0xFF,
         }
     }
@@ -507,11 +530,8 @@ impl GbBus {
             0xFF0F => self.set_interrupt_flag(value),
             0xFF10..=0xFF3F => self.apu.write(addr, value),
             0xFF46 => self.start_oam_dma(value),
-            0xFF40..=0xFF4B | 0xFF4F | 0xFF68..=0xFF6C => {
-                self.ppu.write_register(addr, value);
-                let irq = self.ppu.take_interrupts();
-                self.request_interrupt(irq);
-            }
+            0xFF40..=0xFF4B => self.write_ppu(addr, value),
+            0xFF4F | 0xFF68..=0xFF6C if self.cgb_mode => self.write_ppu(addr, value),
             0xFF4D if self.cgb_mode => self.key1_prepare = value & 0x01 != 0,
             0xFF51 if self.cgb_mode => {
                 self.hdma.source = (self.hdma.source & 0x00FF) | u16::from(value) << 8;
@@ -527,8 +547,22 @@ impl GbBus {
             }
             0xFF55 if self.cgb_mode => self.start_hdma(value),
             0xFF70 if self.cgb_mode => self.wram_bank = value & 0x07,
+            0xFF68 | 0xFF6A if self.model.is_cgb() => {
+                self.ppu.set_compat_palette_index(addr, value);
+            }
+            0xFF72 | 0xFF73 if self.model.is_cgb() => {
+                self.undocumented[usize::from(addr - 0xFF72)] = value;
+            }
+            0xFF74 if self.cgb_mode => self.undocumented[2] = value,
+            0xFF75 if self.model.is_cgb() => self.undocumented[3] = value & 0x70,
             _ => {}
         }
+    }
+
+    fn write_ppu(&mut self, addr: u16, value: u8) {
+        self.ppu.write_register(addr, value);
+        let irq = self.ppu.take_interrupts();
+        self.request_interrupt(irq);
     }
 
     // ---- OAM DMA ----
@@ -687,9 +721,22 @@ impl Snapshot for GbBus {
         w.write_u32(self.stall);
         w.write_u64(self.mcycles);
         w.write_u8(self.halt_sampled_if);
+        w.write_array(&self.undocumented);
     }
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.load_version(r, STATE_VERSION)
+    }
+}
+
+impl GbBus {
+    /// [`Snapshot::load`] for a state of layout `version`: version 1
+    /// lacks `$FF72-$FF75`, which then read as after boot.
+    pub(crate) fn load_version(
+        &mut self,
+        r: &mut StateReader<'_>,
+        version: u16,
+    ) -> Result<(), StateError> {
         self.model = match r.read_u8()? {
             0 => Model::Dmg,
             1 => Model::Cgb,
@@ -731,6 +778,12 @@ impl Snapshot for GbBus {
         self.stall = r.read_u32()?;
         self.mcycles = r.read_u64()?;
         self.halt_sampled_if = r.read_u8()? & interrupt::ALL;
+        self.undocumented = if version >= 2 {
+            r.read_array()?
+        } else {
+            [0; 4]
+        };
+        self.undocumented[3] &= 0x70;
         let cgb = self.model.is_cgb();
         ensure(
             (cgb || !self.cgb_mode)

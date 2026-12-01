@@ -111,7 +111,13 @@ const EXPECTED_PASS: &[&str] = &[
 ];
 
 /// `misc/` tests (paths relative to `misc/`) that must pass.
-const EXPECTED_PASS_MISC: &[&str] = &["boot_regs-A", "boot_regs-cgb", "ppu/vblank_stat_intr-C"];
+const EXPECTED_PASS_MISC: &[&str] = &[
+    "bits/unused_hwio-C",
+    "boot_hwio-C",
+    "boot_regs-A",
+    "boot_regs-cgb",
+    "ppu/vblank_stat_intr-C",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {

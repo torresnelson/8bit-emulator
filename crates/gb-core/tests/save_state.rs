@@ -149,6 +149,42 @@ fn replay_is_identical_on_agb() {
 }
 
 #[test]
+fn state_keeps_undocumented_cgb_registers() {
+    let mut gb = GameBoy::new(&synthetic(true)).unwrap();
+    for (addr, value) in [
+        (0xFF72, 0x12),
+        (0xFF73, 0x34),
+        (0xFF74, 0x56),
+        (0xFF75, 0xFF),
+    ] {
+        gb.bus.write(addr, value);
+    }
+    let state = gb.save_state();
+    for addr in 0xFF72..=0xFF75 {
+        gb.bus.write(addr, 0);
+    }
+    gb.load_state(&state).unwrap();
+    let regs: Vec<u8> = (0xFF72..=0xFF75).map(|a| gb.bus.peek(a)).collect();
+    assert_eq!(regs, [0x12, 0x34, 0x56, 0xFF]);
+}
+
+#[test]
+fn version_1_states_still_load() {
+    // Version 1 is version 2 without `$FF72-$FF75`, the last 4 bytes.
+    let mut gb = GameBoy::new(&synthetic(true)).unwrap();
+    gb.run_frame().unwrap();
+    gb.bus.write(0xFF72, 0x12);
+    let state = gb.save_state();
+    let mut v1 = state[..state.len() - 4].to_vec();
+    v1[8..10].copy_from_slice(&1u16.to_le_bytes());
+    gb.run_frame().unwrap();
+    gb.load_state(&v1).unwrap();
+    assert_eq!(gb.bus.peek(0xFF72), 0x00);
+    gb.bus.write(0xFF72, 0x12);
+    assert_eq!(gb.save_state(), state);
+}
+
+#[test]
 fn state_restores_memory_and_registers() {
     let mut gb = GameBoy::new(&synthetic(false)).unwrap();
     gb.run_frame().unwrap();

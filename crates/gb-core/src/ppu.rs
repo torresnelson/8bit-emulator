@@ -503,6 +503,24 @@ impl Ppu {
         }
     }
 
+    /// BCPS (`$FF68`) or OCPS (`$FF6A`) on a CGB in DMG compatibility
+    /// mode, where the palette index registers stay readable and
+    /// writable but the data registers are locked (Mooneye
+    /// `boot_hwio-C`, `bits/unused_hwio-C`; SameBoy).
+    pub(crate) fn compat_palette_index(&self, addr: u16) -> u8 {
+        0x40 | if addr == 0xFF68 { self.bcps } else { self.ocps }
+    }
+
+    /// Writes BCPS or OCPS in DMG compatibility mode (see
+    /// [`Ppu::compat_palette_index`]).
+    pub(crate) fn set_compat_palette_index(&mut self, addr: u16, value: u8) {
+        if addr == 0xFF68 {
+            self.bcps = value & 0xBF;
+        } else {
+            self.ocps = value & 0xBF;
+        }
+    }
+
     fn write_lcdc(&mut self, value: u8) {
         let was_on = self.lcd_on();
         self.lcdc = value;

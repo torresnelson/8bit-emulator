@@ -253,11 +253,11 @@ impl GameBoy {
 
     /// Restores a state from [`GameBoy::save_state`]. Fails, leaving the
     /// machine untouched, when the data is not a Game Boy state of this
-    /// layout version, was saved with another ROM, or is truncated or
+    /// or an older layout version, was saved with another ROM, or is truncated or
     /// corrupt. Host settings (audio sample rate, DMG shades) and the
     /// serial output log are kept; buffered audio is dropped.
     pub fn load_state(&mut self, data: &[u8]) -> Result<(), StateError> {
-        let (mut r, _) = StateReader::open(
+        let (mut r, header) = StateReader::open(
             data,
             system::GB,
             STATE_VERSION,
@@ -268,7 +268,7 @@ impl GameBoy {
         let rom = self.bus.cartridge.take_rom();
         let mut next = self.clone();
         let result = load_cpu(&mut next.cpu, &mut r)
-            .and_then(|()| next.bus.load(&mut r))
+            .and_then(|()| next.bus.load_version(&mut r, header.version))
             .and_then(|()| r.finish());
         match result {
             Ok(()) => {
@@ -282,8 +282,9 @@ impl GameBoy {
 }
 
 /// Save-state layout version for [`GameBoy::save_state`]; bump it when
-/// the layout changes.
-pub const STATE_VERSION: u16 = 1;
+/// the layout changes. Version 2 added the CGB registers `$FF72-$FF75`;
+/// version 1 states still load.
+pub const STATE_VERSION: u16 = 2;
 
 fn save_cpu(cpu: &sm83::Cpu, w: &mut StateWriter) {
     for v in [cpu.a, cpu.f, cpu.b, cpu.c, cpu.d, cpu.e, cpu.h, cpu.l] {

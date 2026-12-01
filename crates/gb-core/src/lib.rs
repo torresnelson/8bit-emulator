@@ -127,8 +127,9 @@ impl Model {
         }
     }
 
-    /// A Game Boy Color or Game Boy Advance: CGB hardware (CGB mode for
-    /// CGB-aware cartridges, double speed, CGB APU and serial).
+    /// CGB hardware: a Game Boy Color or Game Boy Advance (CGB mode for
+    /// CGB-aware cartridges, double speed, CGB APU; the CGB registers
+    /// exist even when a DMG cartridge runs in compatibility mode).
     pub fn is_cgb(self) -> bool {
         matches!(self, Model::Cgb | Model::Agb)
     }

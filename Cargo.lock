@@ -1059,6 +1059,7 @@ dependencies = [
  "retro-state",
  "snes-apu",
  "snes-dsp1",
+ "snes-superfx",
  "wdc65816",
 ]
 

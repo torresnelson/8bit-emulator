@@ -27,6 +27,11 @@ pub const HIROM_HEADER: usize = 0xFFC0;
 pub const EXHIROM_HEADER: usize = 0x40_FFC0;
 /// Largest SRAM the core allocates (the header can claim up to 2^255 K).
 pub const MAX_SRAM_SIZE: usize = 512 * 1024;
+/// Largest Game Pak RAM a Super FX board decodes (banks `$70-$71`).
+pub const MAX_SUPERFX_RAM_SIZE: usize = 128 * 1024;
+/// Game Pak RAM assumed for Super FX boards whose header does not say
+/// (the early Star Fox header has no RAM size byte).
+pub const DEFAULT_SUPERFX_RAM_SIZE: usize = 64 * 1024;
 
 /// How the cartridge decodes the 24-bit address bus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,8 +56,8 @@ pub enum Region {
 }
 
 /// Coprocessor declared by the chipset byte (`$FFD6`, high nibble), when
-/// its low nibble says one is present. Only DSP-1 boards are emulated
-/// (see [`Cartridge::dsp1_map`]).
+/// its low nibble says one is present. DSP-1 boards (see
+/// [`Cartridge::dsp1_map`]) and Super FX boards are emulated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coprocessor {
     /// DSP-1/2/3/4 (NEC uPD77C25).
@@ -111,6 +116,10 @@ pub struct Header {
     pub rom_size: usize,
     /// SRAM size claimed by the header, in bytes (0 = none).
     pub sram_size: usize,
+    /// Expansion RAM size (`$FFBD`) in bytes, from the extended header
+    /// that is present when the developer ID (`$FFDA`) is `$33`; 0
+    /// otherwise. Super FX boards give their Game Pak RAM size here.
+    pub expansion_ram_size: usize,
     /// Raw region byte (`$FFD9`).
     pub country: u8,
     pub region: Region,
@@ -158,6 +167,11 @@ impl Header {
             }
         };
         let country = h[0x19];
+        let expansion_ram_size = if h[0x1A] == 0x33 {
+            rom.get(offset - 3).map_or(0, |&e| size_kb(e))
+        } else {
+            0
+        };
         let region = match country {
             0x02..=0x0C | 0x11 => Region::Pal,
             _ => Region::Ntsc,
@@ -172,6 +186,7 @@ impl Header {
             battery: matches!(chipset & 0x0F, 2 | 5 | 6),
             rom_size: size_kb(h[0x17]),
             sram_size: size_kb(h[0x18]).min(MAX_SRAM_SIZE),
+            expansion_ram_size,
             country,
             region,
             version: h[0x1B],
@@ -276,6 +291,16 @@ pub fn detect_header(rom: &[u8]) -> Result<Header, Error> {
     Header::parse(rom, offset, mode).ok_or(Error::RomTooSmall { size: rom.len() })
 }
 
+/// Game Pak RAM size of a Super FX board: the larger of the expansion
+/// RAM and SRAM sizes in the header, [`DEFAULT_SUPERFX_RAM_SIZE`] when
+/// neither is given, at most [`MAX_SUPERFX_RAM_SIZE`].
+pub fn superfx_ram_size(header: &Header) -> usize {
+    match header.expansion_ram_size.max(header.sram_size) {
+        0 => DEFAULT_SUPERFX_RAM_SIZE,
+        n => n.min(MAX_SUPERFX_RAM_SIZE),
+    }
+}
+
 /// Mirrors `addr` into a ROM of `size` bytes the way the cartridge
 /// address lines do: a non power of two image is a power of two part
 /// followed by a smaller part that repeats (bsnes `Bus::mirror`).
@@ -310,7 +335,8 @@ pub enum CartAddr {
     None,
 }
 
-/// A loaded cartridge: ROM image, SRAM and the decoded header.
+/// A loaded cartridge: ROM image, SRAM and the decoded header. On Super
+/// FX boards the SRAM is the Game Pak RAM shared with the GSU.
 #[derive(Debug, Clone)]
 pub struct Cartridge {
     pub header: Header,
@@ -328,7 +354,12 @@ impl Cartridge {
             return Err(Error::RomTooSmall { size: rom.len() });
         }
         let header = detect_header(rom)?;
-        let sram = vec![0xFF; header.sram_size];
+        let sram_size = if header.coprocessor == Some(Coprocessor::SuperFx) {
+            superfx_ram_size(&header)
+        } else {
+            header.sram_size
+        };
+        let sram = vec![0xFF; sram_size];
         Ok(Cartridge {
             header,
             rom: rom.to_vec(),
@@ -342,6 +373,7 @@ impl Cartridge {
         match self.header.coprocessor {
             None => Ok(()),
             Some(Coprocessor::Dsp) if self.dsp1_map().is_some() => Ok(()),
+            Some(Coprocessor::SuperFx) => Ok(()),
             Some(c) => Err(Error::UnsupportedCoprocessor(c)),
         }
     }
@@ -369,8 +401,20 @@ impl Cartridge {
         })
     }
 
+    /// The board has a Super FX (GSU) and uses its memory map
+    /// ([`Cartridge::decode`]).
+    pub fn has_superfx(&self) -> bool {
+        self.header.coprocessor == Some(Coprocessor::SuperFx)
+    }
+
     pub fn rom(&self) -> &[u8] {
         &self.rom
+    }
+
+    /// The ROM and the SRAM (Game Pak RAM) at once, for a coprocessor
+    /// that reads the ROM while it writes the RAM.
+    pub(crate) fn rom_and_sram_mut(&mut self) -> (&[u8], &mut [u8]) {
+        (&self.rom, &mut self.sram)
     }
 
     /// Battery RAM contents, for saving.
@@ -386,11 +430,34 @@ impl Cartridge {
     }
 
     /// Decodes a 24-bit address that is not system area (WRAM, I/O).
+    ///
+    /// Super FX boards (fullsnes "SNES Cart GSU-n"): ROM LoROM style at
+    /// `$00-$3F:$8000-$FFFF` and linearly at `$40-$5F`, Game Pak RAM at
+    /// `$70-$71` with its first 8K mirrored at `$00-$3F:$6000-$7FFF`,
+    /// all mirrored at `$80-$FF`. The GSU registers at `$3000-$34FF` are
+    /// decoded by the bus.
     pub fn decode(&self, addr: u32) -> CartAddr {
         let bank = ((addr >> 16) & 0xFF) as usize;
         let off = (addr & 0xFFFF) as usize;
         let rom = |a: usize| CartAddr::Rom(mirror(a, self.rom.len()));
         let sram_len = self.sram.len();
+        if self.has_superfx() {
+            let b = bank & 0x7F;
+            let sram = |a: usize| {
+                if sram_len == 0 {
+                    CartAddr::None
+                } else {
+                    CartAddr::Sram(a % sram_len)
+                }
+            };
+            return match (b, off) {
+                (0x00..=0x3F, 0x8000..) => rom(b * 0x8000 + (off & 0x7FFF)),
+                (0x00..=0x3F, 0x6000..=0x7FFF) => sram(off - 0x6000),
+                (0x40..=0x5F, _) => rom((b - 0x40) * 0x10000 + off),
+                (0x70..=0x71, _) => sram((b - 0x70) * 0x10000 + off),
+                _ => CartAddr::None,
+            };
+        }
         match self.header.map_mode {
             MapMode::LoRom => {
                 let b = bank & 0x7F;

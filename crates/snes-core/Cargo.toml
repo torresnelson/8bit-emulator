@@ -8,4 +8,5 @@ edition.workspace = true
 retro-state = { path = "../retro-state" }
 snes-apu = { path = "../snes-apu" }
 snes-dsp1 = { path = "../snes-dsp1" }
+snes-superfx = { path = "../snes-superfx" }
 wdc65816 = { path = "../wdc65816" }

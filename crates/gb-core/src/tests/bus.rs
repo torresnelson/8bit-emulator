@@ -186,7 +186,21 @@ fn post_boot_state_per_model() {
     for model in [Model::Dmg, Model::Mgb] {
         let mut bus = model_bus(model, &rom);
         assert_eq!(bus.timer.counter(), POST_BOOT_DMG_COUNTER, "{model:?}");
+        // Gambatte `display_startstate/`: line 153 in VBlank, LY 0.
+        assert_eq!((bus.ppu.line(), bus.ppu.dot()), (153, 399), "{model:?}");
+        assert_eq!(bus.read(0xFF44), 0x00, "{model:?}");
+        // VBlank with the LY = LYC (0) flag set, no STAT source enabled.
+        assert_eq!(bus.read(0xFF41), 0x85, "{model:?}");
+        assert_eq!(bus.read(0xFF0F), 0xE1, "{model:?}");
+        // Crossing into line 0 keeps LY = LYC high, so the STAT line
+        // sees no edge: no interrupt besides the post-boot VBlank flag.
+        bus.tick(14);
+        assert_eq!((bus.ppu.line(), bus.ppu.dot()), (153, 455), "{model:?}");
+        assert_eq!(bus.read(0xFF41), 0x85, "{model:?}");
+        bus.tick(1);
         assert_eq!((bus.ppu.line(), bus.ppu.dot()), (0, 3), "{model:?}");
+        assert_eq!(bus.read(0xFF41), 0x84, "{model:?}");
+        assert_eq!(bus.read(0xFF0F), 0xE1, "{model:?}");
         // Mooneye `boot_hwio-dmgABCmgb`.
         assert_eq!(bus.read(0xFF00), 0xCF, "{model:?}");
         assert_eq!(bus.read(0xFF26), 0xF1, "{model:?}");
@@ -262,7 +276,7 @@ fn cgb_mode_post_boot_div_and_ppu() {
     assert_eq!(after(1163, 0xFF41), 0x84);
     assert_eq!(after(0, 0xFF0F), 0xE1);
     // The CGB0 hands over later but keeps the CGB's PPU position (no
-    // test says otherwise); compatibility mode keeps the DMG-ABC one.
+    // test says otherwise); compatibility mode stays at power-on.
     let cgb0 = model_bus(Model::Cgb0, &rom);
     assert_eq!((cgb0.ppu.line(), cgb0.ppu.dot()), (144, 167));
     let compat = model_bus(Model::Cgb, &rom_image(0, 0, 0));

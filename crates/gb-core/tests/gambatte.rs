@@ -39,15 +39,9 @@ const WIDTH: usize = 160;
 /// except [`KNOWN_FAIL`].
 const DIRS: &[&str] = &["display_startstate", "div"];
 
-/// `(ROM, model)` runs known to fail. The DMG post-boot PPU position
-/// (line 0 dot 3) is too late: hardware reads STAT `$85` (VBlank, LY
-/// already 0 on line 153) in the 14th M-cycle from `$0100`, then `$84`
-/// (mode 0 as line 0 starts) in the 15th; this emulator reads `$86`. A
-/// known failure that passes fails the test, so the list stays current.
-const KNOWN_FAIL: &[(&str, Model)] = &[
-    ("display_startstate/stat_1_dmg08_out85", Model::Dmg),
-    ("display_startstate/stat_2_dmg08_out84", Model::Dmg),
-];
+/// `(ROM, model)` runs known to fail (none now). A known failure that
+/// passes fails the test, so the list stays current.
+const KNOWN_FAIL: &[(&str, Model)] = &[];
 
 /// The `(model, expected)` pairs a ROM name asks for: the DMG-08 result
 /// runs on [`Model::Dmg`], the CGB-04C result on [`Model::Cgb`].

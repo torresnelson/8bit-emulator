@@ -232,10 +232,12 @@ pub struct Ppu {
 }
 
 impl Ppu {
-    /// A PPU in the post-boot state (LCD on, LCDC = `$91`, BGP = `$FC`)
-    /// at dot 3 of line 0, in the dot phase the boot ROM's LCD-on write
-    /// leaves (see [`Ppu::write_register`]). `cgb` selects CGB mode
-    /// (VRAM bank 1, color palettes, CGB priorities).
+    /// A PPU as the boot ROM leaves it right after turning the LCD on
+    /// (LCDC = `$91`, BGP = `$FC`): at dot 3 of line 0, in the dot
+    /// phase the LCD-on write leaves (see [`Ppu::write_register`]). The
+    /// bus then advances it to each boot ROM's hand-over position.
+    /// `cgb` selects CGB mode (VRAM bank 1, color palettes, CGB
+    /// priorities).
     pub fn new(cgb: bool) -> Self {
         Ppu {
             vram: vec![0; VRAM_SIZE],

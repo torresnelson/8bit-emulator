@@ -1238,6 +1238,11 @@ fn save_state_round_trip() {
     let state = gba.save_state();
     let mut copy = crate::Gba::new(&vblank_rom()).unwrap();
     copy.load_state(&state).unwrap();
+    assert_eq!(
+        copy.save_state(),
+        state,
+        "round-trips with the pipeline empty"
+    );
     for _ in 0..3 {
         gba.run_frame();
         copy.run_frame();

@@ -646,7 +646,163 @@ fn snapshot_rejects_out_of_range_values() {
     let err = Apu::default().load(&mut StateReader::new(&bad));
     assert!(matches!(err, Err(StateError::Invalid(_))));
     let mut bad = state;
-    bad[0] = 2;
+    bad[0] = 3;
     let err = Apu::default().load(&mut StateReader::new(&bad));
     assert!(matches!(err, Err(StateError::Invalid(_))));
+}
+
+// ---- GBA model ----
+
+/// A GBA APU with bank 0 = `$00, $11, .., $FF` and bank 1 =
+/// `$F0, $F1, .., $FF` (CPU writes reach the bank not selected).
+fn gba_banks() -> Apu {
+    let mut apu = apu(Model::Gba);
+    apu.write(0xFF1A, 0x40); // select bank 1: CPU writes bank 0
+    for i in 0..16u16 {
+        apu.write(0xFF30 + i, i as u8 * 0x11);
+    }
+    apu.write(0xFF1A, 0x00); // select bank 0: CPU writes bank 1
+    for i in 0..16u16 {
+        apu.write(0xFF30 + i, 0xF0 | i as u8);
+    }
+    apu
+}
+
+#[test]
+fn gba_cpu_reaches_the_bank_not_selected() {
+    let mut apu = gba_banks();
+    assert_eq!(apu.read(0xFF30), 0xF0);
+    assert_eq!(apu.read(0xFF3F), 0xFF);
+    apu.write(0xFF1A, 0x40);
+    assert_eq!(apu.read(0xFF30), 0x00);
+    assert_eq!(apu.read(0xFF3F), 0xFF);
+    assert_eq!(apu.read(0xFF31), 0x11);
+}
+
+#[test]
+fn gba_nr30_and_nr32_read_back_bank_dimension_and_force() {
+    let mut apu = apu(Model::Gba);
+    assert_eq!(apu.read(0xFF1A), 0x1F);
+    apu.write(0xFF1A, 0xE0);
+    assert_eq!(apu.read(0xFF1A), 0xFF);
+    apu.write(0xFF1A, 0x20);
+    assert_eq!(apu.read(0xFF1A), 0x3F);
+    assert_eq!(apu.read(0xFF1C), 0x1F);
+    apu.write(0xFF1C, 0xA0);
+    assert_eq!(apu.read(0xFF1C), 0xBF);
+    // The GBA has no PCM registers.
+    assert_eq!(apu.read(0xFF76), 0xFF);
+    // CGB: NR32 bit 7 is unused and does not force 75%.
+    let mut cgb = apu_wave_full(Model::Cgb, 0x80);
+    cgb.tick(8);
+    assert_eq!(cgb.pcm34() & 0x0F, 0);
+}
+
+/// Wave RAM all `$FF`, channel 3 on with NR32 = `nr32`, period 2.
+fn apu_wave_full(model: Model, nr32: u8) -> Apu {
+    let mut apu = apu(model);
+    // GBA: fill bank 0 (the CPU reaches the bank not selected).
+    apu.write(0xFF1A, 0x40);
+    for i in 0..16u16 {
+        apu.write(0xFF30 + i, 0xFF);
+    }
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1C, nr32);
+    apu.write(0xFF1D, 0xFF);
+    apu.write(0xFF1E, 0x87);
+    apu
+}
+
+#[test]
+fn gba_force_75_percent_volume() {
+    // Volume code 0 (mute) is overridden by bit 7: 15 * 3 / 4 = 11.
+    let mut apu = apu_wave_full(Model::Gba, 0x80);
+    apu.tick(8);
+    assert_eq!(apu.pcm34() & 0x0F, 11);
+    apu.write(0xFF1C, 0x20);
+    apu.tick(2);
+    assert_eq!(apu.pcm34() & 0x0F, 15);
+}
+
+/// Plays `n` wave samples (period 2 T-cycles) and collects the outputs.
+fn wave_samples(apu: &mut Apu, n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    apu.tick(6); // trigger delay
+    for _ in 0..n {
+        apu.tick(2);
+        out.push(apu.pcm34() & 0x0F);
+    }
+    out
+}
+
+fn start_wave(apu: &mut Apu, nr30: u8) {
+    apu.write(0xFF1A, nr30);
+    apu.write(0xFF1C, 0x20);
+    apu.write(0xFF1D, 0xFF);
+    apu.write(0xFF1E, 0x87);
+}
+
+#[test]
+fn gba_32_sample_mode_loops_the_selected_bank() {
+    let mut apu = gba_banks();
+    start_wave(&mut apu, 0x80); // bank 0
+    let s = wave_samples(&mut apu, 64);
+    // Positions 1..: low nibble of byte 0, high of byte 1, ...
+    assert_eq!(&s[..4], &[0, 1, 1, 2]);
+    assert_eq!(&s[30..34], &[15, 0, 0, 1]);
+    assert_eq!(apu.read(0xFF1A) & 0x40, 0);
+    let mut apu = gba_banks();
+    start_wave(&mut apu, 0xC0); // bank 1
+    let s = wave_samples(&mut apu, 4);
+    assert_eq!(s, [0, 15, 1, 15]);
+}
+
+#[test]
+fn gba_64_sample_mode_plays_both_banks() {
+    let mut apu = gba_banks();
+    start_wave(&mut apu, 0xA0); // bank 0, two banks
+    let mut s = wave_samples(&mut apu, 34);
+    // Sample 31 is position 0 of the second bank: high nibble $F.
+    assert_eq!(&s[29..34], &[15, 15, 15, 0, 15]);
+    assert_eq!(apu.read(0xFF1A) & 0x40, 0x40, "playing bank 1");
+    // The CPU now reaches bank 0.
+    assert_eq!(apu.read(0xFF31), 0x11);
+    for _ in 0..30 {
+        apu.tick(2);
+        s.push(apu.pcm34() & 0x0F);
+    }
+    assert_eq!(&s[61..64], &[15, 15, 0]);
+    assert_eq!(apu.read(0xFF1A) & 0x40, 0x00, "back to bank 0");
+}
+
+#[test]
+fn gba_power_off_keeps_both_banks_and_selects_bank_0() {
+    let mut apu = gba_banks();
+    apu.write(0xFF1A, 0x40);
+    apu.write(0xFF26, 0x00);
+    assert_eq!(apu.read(0xFF1A), 0x1F);
+    // Bank 0 plays, the CPU sees bank 1.
+    assert_eq!(apu.read(0xFF30), 0xF0);
+    apu.write(0xFF26, 0x80);
+    apu.write(0xFF1A, 0x40);
+    assert_eq!(apu.read(0xFF31), 0x11);
+}
+
+#[test]
+fn gba_snapshot_round_trip_keeps_banks() {
+    use retro_state::{Snapshot, StateReader, StateWriter};
+    let mut apu = gba_banks();
+    start_wave(&mut apu, 0xA0);
+    apu.write(0xFF1C, 0x80);
+    apu.tick(100);
+    let mut w = StateWriter::new();
+    apu.save(&mut w);
+    let state = w.finish();
+    let mut other = Apu::new(Model::Cgb);
+    let mut r = StateReader::new(&state);
+    other.load(&mut r).unwrap();
+    assert_eq!(r.remaining(), 0);
+    assert_eq!(other.model(), Model::Gba);
+    assert_eq!(wave_samples(&mut other, 80), wave_samples(&mut apu, 80));
+    assert_eq!(other.read(0xFF30), apu.read(0xFF30));
 }

@@ -17,6 +17,8 @@
 //! half. SOROM/SXROM PRG RAM banking is not implemented; the 8K of PRG
 //! RAM is enabled by bit 4 of the PRG register (set = disabled).
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
+
 use super::{CartMemory, Mapper, PRG_BANK_16K};
 use crate::Error;
 use crate::cartridge::{Header, Mirroring};
@@ -162,6 +164,35 @@ impl Mapper for Mmc1 {
 
     fn begin_instruction(&mut self, cpu_cycle: u64) {
         self.stamp = cpu_cycle;
+    }
+}
+
+impl Snapshot for Mmc1 {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.shift);
+        w.write_u8(self.shift_count);
+        w.write_u8(self.control);
+        w.write_u8(self.chr0);
+        w.write_u8(self.chr1);
+        w.write_u8(self.prg);
+        w.write_u64(self.stamp);
+        w.write_bool(self.last_write.is_some());
+        w.write_u64(self.last_write.unwrap_or(0));
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.shift = r.read_u8()?;
+        self.shift_count = r.read_u8()?;
+        ensure(self.shift_count < 5, "MMC1 shift count")?;
+        self.control = r.read_u8()?;
+        self.chr0 = r.read_u8()?;
+        self.chr1 = r.read_u8()?;
+        self.prg = r.read_u8()?;
+        self.stamp = r.read_u64()?;
+        let has_last = r.read_bool()?;
+        let last = r.read_u64()?;
+        self.last_write = has_last.then_some(last);
+        Ok(())
     }
 }
 

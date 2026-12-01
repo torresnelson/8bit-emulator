@@ -637,6 +637,7 @@ name = "nes-core"
 version = "0.1.0"
 dependencies = [
  "mos6502",
+ "retro-state",
 ]
 
 [[package]]

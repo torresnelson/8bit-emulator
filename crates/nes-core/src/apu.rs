@@ -19,6 +19,7 @@
 //! as `f32` samples that the frontend drains with [`Apu::take_samples`].
 
 use alloc::vec::Vec;
+use retro_state::{Snapshot, StateError, StateReader, StateWriter, ensure};
 
 #[cfg(test)]
 mod tests;
@@ -879,5 +880,249 @@ impl Apu {
             );
             self.resampler.push(level);
         }
+    }
+}
+
+// ---- Save states ----
+
+impl Envelope {
+    fn save_state(&self, w: &mut StateWriter) {
+        w.write_bool(self.start);
+        w.write_bool(self.looping);
+        w.write_bool(self.constant);
+        w.write_u8(self.volume);
+        w.write_u8(self.divider);
+        w.write_u8(self.decay);
+    }
+
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.start = r.read_bool()?;
+        self.looping = r.read_bool()?;
+        self.constant = r.read_bool()?;
+        self.volume = r.read_u8()? & 0x0F;
+        self.divider = r.read_u8()? & 0x0F;
+        self.decay = r.read_u8()? & 0x0F;
+        Ok(())
+    }
+}
+
+impl LengthCounter {
+    fn save_state(&self, w: &mut StateWriter) {
+        w.write_bool(self.enabled);
+        w.write_bool(self.halt);
+        w.write_u8(self.value);
+    }
+
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.enabled = r.read_bool()?;
+        self.halt = r.read_bool()?;
+        self.value = r.read_u8()?;
+        Ok(())
+    }
+}
+
+impl Pulse {
+    /// `ones_complement` is fixed per channel and not saved.
+    fn save_state(&self, w: &mut StateWriter) {
+        w.write_u8(self.duty);
+        w.write_u8(self.step);
+        w.write_u16(self.period);
+        w.write_u16(self.timer);
+        self.envelope.save_state(w);
+        self.length.save_state(w);
+        w.write_bool(self.sweep_enabled);
+        w.write_u8(self.sweep_period);
+        w.write_bool(self.sweep_negate);
+        w.write_u8(self.sweep_shift);
+        w.write_u8(self.sweep_divider);
+        w.write_bool(self.sweep_reload);
+    }
+
+    /// Fields are masked to their register widths, which also keeps the
+    /// duty table index and the sweep shift in range.
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.duty = r.read_u8()? & 3;
+        self.step = r.read_u8()? & 7;
+        self.period = r.read_u16()? & 0x7FF;
+        self.timer = r.read_u16()? & 0x7FF;
+        self.envelope.load_state(r)?;
+        self.length.load_state(r)?;
+        self.sweep_enabled = r.read_bool()?;
+        self.sweep_period = r.read_u8()? & 7;
+        self.sweep_negate = r.read_bool()?;
+        self.sweep_shift = r.read_u8()? & 7;
+        self.sweep_divider = r.read_u8()? & 7;
+        self.sweep_reload = r.read_bool()?;
+        Ok(())
+    }
+}
+
+impl Triangle {
+    fn save_state(&self, w: &mut StateWriter) {
+        w.write_u16(self.period);
+        w.write_u16(self.timer);
+        w.write_u8(self.step);
+        self.length.save_state(w);
+        w.write_bool(self.control);
+        w.write_u8(self.linear_reload_value);
+        w.write_u8(self.linear);
+        w.write_bool(self.linear_reload);
+    }
+
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.period = r.read_u16()? & 0x7FF;
+        self.timer = r.read_u16()? & 0x7FF;
+        self.step = r.read_u8()? & 31;
+        self.length.load_state(r)?;
+        self.control = r.read_bool()?;
+        self.linear_reload_value = r.read_u8()? & 0x7F;
+        self.linear = r.read_u8()? & 0x7F;
+        self.linear_reload = r.read_bool()?;
+        Ok(())
+    }
+}
+
+impl Noise {
+    fn save_state(&self, w: &mut StateWriter) {
+        self.envelope.save_state(w);
+        self.length.save_state(w);
+        w.write_bool(self.short_mode);
+        w.write_u16(self.period);
+        w.write_u16(self.timer);
+        w.write_u16(self.lfsr);
+    }
+
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.envelope.load_state(r)?;
+        self.length.load_state(r)?;
+        self.short_mode = r.read_bool()?;
+        self.period = r.read_u16()?;
+        ensure(NOISE_PERIODS.contains(&self.period), "noise period")?;
+        self.timer = r.read_u16()?;
+        self.lfsr = r.read_u16()? & 0x7FFF;
+        Ok(())
+    }
+}
+
+impl Dmc {
+    fn save_state(&self, w: &mut StateWriter) {
+        w.write_bool(self.irq_enabled);
+        w.write_bool(self.looping);
+        w.write_u16(self.rate);
+        w.write_u16(self.timer);
+        w.write_u8(self.level);
+        w.write_u16(self.sample_addr);
+        w.write_u16(self.sample_len);
+        w.write_u16(self.addr);
+        w.write_u16(self.bytes_remaining);
+        w.write_bool(self.buffer.is_some());
+        w.write_u8(self.buffer.unwrap_or(0));
+        w.write_u8(self.shift);
+        w.write_u8(self.bits_remaining);
+        w.write_bool(self.silence);
+        w.write_bool(self.irq);
+    }
+
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.irq_enabled = r.read_bool()?;
+        self.looping = r.read_bool()?;
+        self.rate = r.read_u16()?;
+        ensure(DMC_RATES.contains(&self.rate), "DMC rate")?;
+        self.timer = r.read_u16()?;
+        self.level = r.read_u8()? & 0x7F;
+        self.sample_addr = r.read_u16()?;
+        self.sample_len = r.read_u16()?;
+        self.addr = r.read_u16()?;
+        self.bytes_remaining = r.read_u16()?;
+        let has_buffer = r.read_bool()?;
+        let buffer = r.read_u8()?;
+        self.buffer = has_buffer.then_some(buffer);
+        self.shift = r.read_u8()?;
+        self.bits_remaining = r.read_u8()?;
+        ensure(
+            self.bits_remaining >= 1 && self.bits_remaining <= 8,
+            "DMC bit count",
+        )?;
+        self.silence = r.read_bool()?;
+        self.irq = r.read_bool()?;
+        Ok(())
+    }
+}
+
+impl OnePole {
+    /// The state only; `alpha` follows the host sample rate.
+    fn save_state(&self, w: &mut StateWriter) {
+        w.write_f32(self.prev_in);
+        w.write_f32(self.prev_out);
+    }
+
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.prev_in = r.read_f32()?;
+        self.prev_out = r.read_f32()?;
+        Ok(())
+    }
+}
+
+/// Saves the channels, the frame counter and the resampler's phase and
+/// filter state, so a loaded state produces the same samples as the
+/// original run at the same output rate. The output rate is a host
+/// setting and is kept; samples not taken yet are dropped on load.
+impl Snapshot for Apu {
+    fn save(&self, w: &mut StateWriter) {
+        self.pulse[0].save_state(w);
+        self.pulse[1].save_state(w);
+        self.triangle.save_state(w);
+        self.noise.save_state(w);
+        self.dmc.save_state(w);
+        w.write_u64(self.cycles);
+        w.write_bool(self.five_step);
+        w.write_bool(self.irq_inhibit);
+        w.write_bool(self.frame_irq);
+        w.write_u32(self.frame_cycle);
+        w.write_u8(self.frame_pending);
+        w.write_u8(self.frame_delay);
+        w.write_u8(self.frame_last_write);
+        let rs = &self.resampler;
+        w.write_f64(rs.phase);
+        w.write_f32(rs.sum);
+        w.write_u32(rs.count);
+        rs.high_pass_90.save_state(w);
+        rs.high_pass_440.save_state(w);
+        rs.low_pass_14k.save_state(w);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        for pulse in &mut self.pulse {
+            pulse.load_state(r)?;
+        }
+        self.triangle.load_state(r)?;
+        self.noise.load_state(r)?;
+        self.dmc.load_state(r)?;
+        self.cycles = r.read_u64()?;
+        self.five_step = r.read_bool()?;
+        self.irq_inhibit = r.read_bool()?;
+        self.frame_irq = r.read_bool()?;
+        self.frame_cycle = r.read_u32()?;
+        ensure(self.frame_cycle <= FRAME_5_STEP_END, "APU frame counter")?;
+        self.frame_pending = r.read_u8()?;
+        self.frame_delay = r.read_u8()?;
+        ensure(self.frame_delay <= 4, "APU frame counter delay")?;
+        self.frame_last_write = r.read_u8()?;
+        let rs = &mut self.resampler;
+        rs.phase = r.read_f64()?;
+        // `push` keeps the phase in this range and the count below one
+        // output sample's worth of CPU cycles.
+        ensure(
+            rs.phase >= 0.0 && rs.phase < CPU_CLOCK_NTSC,
+            "resampler phase",
+        )?;
+        rs.sum = r.read_f32()?;
+        rs.count = r.read_u32()?;
+        ensure(f64::from(rs.count) <= CPU_CLOCK_NTSC, "resampler count")?;
+        rs.high_pass_90.load_state(r)?;
+        rs.high_pass_440.load_state(r)?;
+        rs.low_pass_14k.load_state(r)?;
+        rs.samples.clear();
+        Ok(())
     }
 }

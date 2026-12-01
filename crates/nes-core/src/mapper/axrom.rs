@@ -10,6 +10,8 @@
 //! file) defaults to NO conflicts: most AxROM games are ANROM, and
 //! ignoring a conflict never breaks a game that avoids them.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::{CartMemory, Mapper, bus_conflict};
 use crate::Error;
 use crate::cartridge::{Header, Mirroring};
@@ -65,5 +67,18 @@ impl Mapper for Axrom {
         } else {
             Mirroring::SingleScreenLower
         }
+    }
+}
+
+impl Snapshot for Axrom {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.bank);
+        w.write_bool(self.upper_screen);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.bank = r.read_u8()?;
+        self.upper_screen = r.read_bool()?;
+        Ok(())
     }
 }

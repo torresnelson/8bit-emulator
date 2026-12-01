@@ -6,6 +6,8 @@
 //! written value and the ROM byte unless the NES 2.0 submapper says the
 //! board has no bus conflicts.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 use super::{CartMemory, Mapper, PRG_BANK_16K, bus_conflict, has_bus_conflicts};
 use crate::Error;
 use crate::cartridge::Header;
@@ -46,5 +48,16 @@ impl Mapper for Uxrom {
                 value
             };
         }
+    }
+}
+
+impl Snapshot for Uxrom {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.bank);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.bank = r.read_u8()?;
+        Ok(())
     }
 }

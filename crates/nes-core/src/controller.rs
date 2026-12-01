@@ -7,6 +7,8 @@
 //! order A, B, Select, Start, Up, Down, Left, Right; after 8 reads an
 //! official pad returns 1.
 
+use retro_state::{Snapshot, StateError, StateReader, StateWriter};
+
 /// Button bit masks for [`Controller::set_buttons`], in report order.
 pub mod buttons {
     pub const A: u8 = 0x01;
@@ -62,5 +64,20 @@ impl Controller {
         let bit = self.shift & 1;
         self.shift = (self.shift >> 1) | 0x80;
         bit
+    }
+}
+
+impl Snapshot for Controller {
+    fn save(&self, w: &mut StateWriter) {
+        w.write_u8(self.buttons);
+        w.write_u8(self.shift);
+        w.write_bool(self.strobe);
+    }
+
+    fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.buttons = r.read_u8()?;
+        self.shift = r.read_u8()?;
+        self.strobe = r.read_bool()?;
+        Ok(())
     }
 }

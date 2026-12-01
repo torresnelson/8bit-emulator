@@ -2,7 +2,8 @@
 # Repository hygiene checks run by CI (and locally):
 # - tracked text files are ASCII only (no emoji or Unicode arrows);
 # - Claude agent and skill definitions have valid frontmatter, and every
-#   skill an agent lists exists under .claude/skills/.
+#   skill an agent lists exists under .claude/skills/;
+# - changelog.d/ fragments follow the format (scripts/changelog.sh).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -60,6 +61,9 @@ for agent in .claude/agents/*.md; do
     [ -d ".claude/skills/$s" ] || fail "$agent: skill '$s' not found in .claude/skills/"
   done
 done
+
+# 4. Changelog fragments (changelog.d/README.md).
+bash scripts/changelog.sh check >/dev/null || fail "changelog.d: bad fragment(s)"
 
 if [ "$status" -eq 0 ]; then
   echo "repo checks passed"

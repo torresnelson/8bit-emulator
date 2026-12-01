@@ -122,6 +122,7 @@ workspace; there is no Python code or pytest here.
 | SNES save states | `cargo test -p snes-core --test save_state` (ROM cases skip without `testdata/snes-peterlemon/`); component round trips: `cargo test -p snes-apu state`, `cargo test -p snes-dsp1 state` |
 | Save-state encoding unit tests | `cargo test -p retro-state` |
 | nes-web wasm lint | `cargo clippy -p nes-web --target wasm32-unknown-unknown -- -D warnings` |
+| Changelog fragments | `bash scripts/changelog.sh check` (also in `scripts/check-repo.sh`); script tests: `bash scripts/test-changelog.sh` |
 | Web site build | `bash scripts/build-web.sh` (-> `target/web`) |
 | Web end to end (Node + Chromium) | `bash scripts/web-check.sh <rom.nes> [out-dir]` (outside `scripts/dev`; screenshots in `target/web-check`) |
 | NES frontend smoke (Xvfb) | `nix develop --command nix shell nixpkgs#xvfb-run -c env -u WAYLAND_DISPLAY xvfb-run -a timeout 5 cargo run --release -p nes-frontend -- testdata/nestest/nestest.nes` (expect exit 124; add `--mute` to skip audio) |

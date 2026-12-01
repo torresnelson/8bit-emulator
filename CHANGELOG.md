@@ -2,7 +2,9 @@
 
 All notable changes to retrobox. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); numbers in
-parentheses are pull requests on `torresnelson/retrobox`.
+parentheses are pull requests on `torresnelson/retrobox`. New entries
+go in `changelog.d/` fragments (see its README) and are folded in here
+at release time by `scripts/changelog.sh release`.
 
 ## [Unreleased]
 

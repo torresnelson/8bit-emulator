@@ -30,6 +30,8 @@ the full suite.
 - When fmt, clippy, tests and `scripts/check-repo.sh` pass: commit, push
   the branch and open a PR against `master` with `gh pr create`. CI is the
   final gate; fix the branch until it is green.
+- Add a `changelog.d/<topic>.md` fragment instead of editing
+  `CHANGELOG.md` (format in `changelog.d/README.md`).
 - Merge your own PR as soon as CI is green: first `git fetch origin` and
   check `git merge-tree --write-tree origin/master HEAD` is clean (if not,
   `git merge origin/master`, fix, re-run checks, push, wait for CI), then

@@ -14,7 +14,10 @@ least MIN_LANDSCAPE_RATIO of the viewport height. The NES hides the X/Y
 and L/R buttons and shows a 256:240 picture. Prints the canvas height
 ratio per viewport. PREVIEWS then force other machines' layouts on the
 running page (picture aspect and the X/Y, L/R buttons, as main.js would
-set them) and repeat the layout checks with a screenshot each; a broken
+set them) at every viewport and repeat the layout checks with a
+screenshot each. Every layout check also fails when two controls (or
+their labels) overlap or a decoration (DECORATIONS, the speaker slots)
+covers a control or its label (OVERLAPS_JS); a broken
 .sfc file must show the core's load error. Real Game Boy, SNES and GBA
 runs use ROM_RUNS from the shared testdata when present (skipped
 otherwise): the machine's canvas size, its buttons only, a screenshot
@@ -119,14 +122,89 @@ class Preview(NamedTuple):
     classes: tuple[str, ...]
 
 
-PREVIEWS: dict[str, Preview] = {
-    'snes-phone': Preview('phone', 256, 224, ('has-xy', 'has-lr')),
-    'snes-portrait': Preview('portrait', 256, 224, ('has-xy', 'has-lr')),
-    'snes-desktop': Preview('desktop', 256, 224, ('has-xy', 'has-lr')),
-    'gb-phone': Preview('phone', 160, 144, ()),
-    'gba-phone-short': Preview('phone-short', 240, 160, ('has-lr',)),
-    'gba-portrait': Preview('portrait', 240, 160, ('has-lr',)),
+# Every other machine's shape (picture size and console classes), each
+# forced at every viewport as <machine>-<viewport>.
+MACHINES: dict[str, tuple[int, int, tuple[str, ...]]] = {
+    'snes': (256, 224, ('has-xy', 'has-lr')),
+    'gb': (160, 144, ()),
+    'gba': (240, 160, ('has-lr',)),
 }
+PREVIEWS: dict[str, Preview] = {
+    f'{machine}-{view}': Preview(view, w, h, classes)
+    for machine, (w, h, classes) in MACHINES.items()
+    for view in VIEWPORTS
+}
+# Decorations drawn on the shell; none may cover a control or its label.
+DECORATIONS: dict[str, str] = {
+    'speaker grille': '.speaker i',
+}
+# Shapes of the shown controls and decorations in viewport pixels: a
+# control is its box plus its label boxes (a label may stick out of its
+# button, a shrunk button may not hold its label), or a circle for the
+# round face buttons; a speaker slot is a capsule along its rotated
+# axis (points and a radius). Returns the pairs that touch: controls
+# with each other and decorations with controls.
+OVERLAPS_JS = '''([controls, decorations]) => {
+  const rect = (r) => ({x0: r.left, y0: r.top, x1: r.right, y1: r.bottom});
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const parts = [];
+  for (const [name, sel] of Object.entries(controls)) {
+    const el = document.querySelector(sel);
+    if (!el || !shown(el)) continue;
+    const shapes = [];
+    if (el.matches('.btn.round')) {
+      const r = el.getBoundingClientRect();
+      shapes.push({circles: [[(r.left + r.right) / 2, (r.top + r.bottom) / 2]], r: el.offsetWidth / 2});
+    } else {
+      shapes.push(rect(el.getBoundingClientRect()));
+    }
+    for (const label of el.querySelectorAll(':scope > span')) {
+      if (shown(label)) shapes.push(rect(label.getBoundingClientRect()));
+    }
+    parts.push({name, shapes});
+  }
+  const decos = [];
+  for (const [name, sel] of Object.entries(decorations)) {
+    const shapes = [];
+    for (const el of document.querySelectorAll(sel)) {
+      if (!shown(el)) continue;
+      const r = el.getBoundingClientRect();
+      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      const m = new DOMMatrix(getComputedStyle(el.parentElement).transform);
+      const half = Math.max(0, el.offsetHeight - el.offsetWidth) / 2;
+      const dx = m.c * half, dy = m.d * half;
+      const circles = [];
+      for (let k = -8; k <= 8; k++) circles.push([cx + dx * k / 8, cy + dy * k / 8]);
+      shapes.push({circles, r: el.offsetWidth / 2});
+    }
+    decos.push({name, shapes});
+  }
+  const rectRect = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+  const circleRect = ([x, y], r, b) => {
+    const px = Math.min(Math.max(x, b.x0), b.x1), py = Math.min(Math.max(y, b.y0), b.y1);
+    return (px - x) ** 2 + (py - y) ** 2 < r * r;
+  };
+  const touch = (a, b) => {
+    if (a.circles && b.circles) {
+      return a.circles.some(([ax, ay]) => b.circles.some(([bx, by]) =>
+        (ax - bx) ** 2 + (ay - by) ** 2 < (a.r + b.r) ** 2));
+    }
+    if (a.circles) return a.circles.some((c) => circleRect(c, a.r, b));
+    if (b.circles) return b.circles.some((c) => circleRect(c, b.r, a));
+    return rectRect(a, b);
+  };
+  const hit = (p, q) => p.shapes.some((a) => q.shapes.some((b) => touch(a, b)));
+  const found = [];
+  for (let i = 0; i < parts.length; i++) {
+    for (let j = i + 1; j < parts.length; j++) {
+      if (hit(parts[i], parts[j])) found.push(`${parts[i].name} overlaps ${parts[j].name}`);
+    }
+    for (const d of decos) {
+      if (hit(d, parts[i])) found.push(`${d.name} covers ${parts[i].name}`);
+    }
+  }
+  return found;
+}'''
 # Viewports for the save state run; the first one runs every step, the
 # others only check the open menu's layout.
 STATE_VIEWPORTS = ('desktop', 'phone-short', 'portrait')
@@ -335,6 +413,8 @@ def check_layout(page: Page, view: Viewport, picture: tuple[int, int],
     for name, selector in EXTRA_CONTROLS.items():
         if name not in extras and page.locator(selector).is_visible():
             problems.append(f'{name} is visible but the machine has no {name}')
+    # No two controls (or their labels) touch; no decoration covers one.
+    problems += page.evaluate(OVERLAPS_JS, [{**CONTROLS, **extras}, DECORATIONS])
     # Shoulders sit above the d-pad and the face buttons, not on them.
     for shoulder, below in (('L', '#dpad'), ('R', '.ab')):
         if shoulder in extras:

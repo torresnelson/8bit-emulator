@@ -232,32 +232,38 @@ body {
 }
 
 /* STATE and FULLSCREEN share the top right cell; each target is its
-   pill plus a margin, so both fit beside a narrow phone screen. */
+   pill plus a margin. The cell's width is whatever the screen leaves
+   (narrow beside a wide 3:2 picture), so it is a container: the margins
+   and pill ends shrink with it, and when both pills still do not fit
+   on one line FULLSCREEN wraps below STATE instead of covering it. */
 .top-right {
   grid-area: full;
+  container-type: inline-size;
   min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
-  gap: calc(var(--u) * 1.5);
+  gap: 0 calc(var(--u) * 1.5);
 }
 
 .fs-btn {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   width: auto;
-  min-width: 0;
-  padding: 0 max(calc(var(--u) * 1.2), 6px);
+  max-width: 100%;
+  padding: 0 min(max(calc(var(--u) * 1.2), 6px), 3cqw);
   background: none;
+  white-space: nowrap;
 }
 
 /* The recessed slot and the rubber pill with its label printed on it. */
 .fs-btn span {
   position: relative;
-  padding: calc(var(--ctl-h) * 0.13) calc(var(--ctl-h) * 0.45);
+  padding: calc(var(--ctl-h) * 0.13) min(calc(var(--ctl-h) * 0.45), 6cqw);
   border-radius: var(--ctl-h);
   color: #ecebe6;
   font-weight: bold;
   letter-spacing: 0.12em;
-  font-size: clamp(8px, calc(var(--u) * 1.7), 12px);
+  font-size: clamp(8px, min(calc(var(--u) * 1.7), 8cqw), 12px);
   background: linear-gradient(var(--pill-hi), var(--pill) 45%, var(--pill-dark));
   box-shadow:
     0 calc(var(--u) * 0.35) 0 #4d4b52,
@@ -909,26 +915,37 @@ body {
   box-shadow: inset 0 calc(var(--u) * 0.2) calc(var(--u) * 0.3) rgb(0 0 0 / 0.35);
 }
 
-/* Diagonal speaker slots in the big rounded corner. */
+/* Diagonal speaker slots in the big rounded corner, sized in --spk.
+   They must stay clear of START at the left of the bottom right cell,
+   whose width is what the screen leaves (--side-w: narrow beside a wide
+   3:2 picture). The rotated grille reaches about 11.2 --spk left of its
+   right offset, so --spk is the room between START's right edge (plus
+   one --u) and that offset, over 12; at full size it is --u, and with
+   less than half of that room the grille is hidden (--spk 0). */
 .speaker {
+  --side-w: calc((var(--inner-w) - var(--canvas-w) - var(--frame) - var(--frame-l)
+    - 2 * var(--pad)) / 2);
+  --start-w: min(var(--side-w), max(calc(var(--u) * 16), 76px));
+  --spk-fit: calc((var(--pad) + var(--side-w) - var(--start-w) - var(--u) * 6.5) / 12);
+  --spk: max(0px, min(var(--u), var(--spk-fit), calc((var(--spk-fit) - var(--u) * 0.5) * 1000)));
   position: absolute;
   right: calc(var(--u) * 5.5 + var(--sar));
   bottom: calc(var(--u) * 3 + var(--sab));
   display: flex;
-  gap: calc(var(--u) * 1);
+  gap: var(--spk);
   transform: rotate(-30deg);
   pointer-events: none;
 }
 
 .speaker i {
   display: block;
-  width: calc(var(--u) * 0.9);
-  height: calc(var(--u) * 6);
-  border-radius: calc(var(--u) * 0.45);
+  width: calc(var(--spk) * 0.9);
+  height: calc(var(--spk) * 6);
+  border-radius: calc(var(--spk) * 0.45);
   background: linear-gradient(90deg, #6f6c64, var(--plastic-shadow));
   box-shadow:
-    inset calc(var(--u) * 0.2) calc(var(--u) * 0.3) calc(var(--u) * 0.3) rgb(0 0 0 / 0.5),
-    calc(var(--u) * 0.15) calc(var(--u) * 0.15) 0 var(--plastic-light);
+    inset calc(var(--spk) * 0.2) calc(var(--spk) * 0.3) calc(var(--spk) * 0.3) rgb(0 0 0 / 0.5),
+    calc(var(--spk) * 0.15) calc(var(--spk) * 0.15) 0 var(--plastic-light);
 }
 
 @media (orientation: portrait) {

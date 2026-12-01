@@ -81,18 +81,28 @@ pub const POST_BOOT_CGB_COMPAT_COUNTER: u16 = 0x2674;
 /// M-cycles), fitted to Mooneye `boot_div-cgb0` (DMG cartridge). CGB
 /// cartridges get the same delay, which no test checks.
 pub const POST_BOOT_CGB0_EXTRA: u16 = 0x020C;
-/// PPU dots from the DMG-ABC post-boot position (line 0, dot 3) to the
-/// DMG0's: in VBlank on line 145 (LY = `$91`, STAT = `$81`, Pan Docs).
-/// Mooneye's `boot_hwio-dmg0` (LY = 1 in mode 3 when it reads STAT)
-/// passes for dots 88-252 of the line; this is the middle.
+/// PPU dots from power-on ([`Ppu::new`], line 0 dot 3) to where the
+/// DMG-ABC and MGB boot ROMs leave the PPU: line 153, dot 399, in
+/// VBlank with LY already reading 0. Gambatte's hwtests
+/// `display_startstate/` (DMG-CPU-08) read STAT `$85` in the 14th
+/// M-cycle from `$0100` and `$84` (line 0, mode 0) in the 15th, and LY
+/// 0 in the 11th; one M-cycle earlier or later fails one of them, and
+/// one dot off fails Mooneye's DMG `ppu/` timing tests. It equals
+/// Gambatte's `setPostBiosState` (`videoCycles = 153 * 456 + 396`),
+/// mapped as for [`POST_BOOT_CGB_PPU_DOTS`].
+const POST_BOOT_DMG_PPU_DOTS: u32 = 153 * DOTS_PER_LINE + 396;
+/// PPU dots from power-on (line 0, dot 3) to where the DMG0 boot ROM
+/// leaves the PPU: in VBlank on line 145 (LY = `$91`, STAT = `$81`,
+/// Pan Docs). Mooneye's `boot_hwio-dmg0` (LY = 1 in mode 3 when it
+/// reads STAT) passes for dots 88-252 of the line; this is the middle.
 const POST_BOOT_DMG0_PPU_DOTS: u32 = 145 * DOTS_PER_LINE + 168;
-/// PPU dots from the DMG-ABC post-boot position to where the SGB boot
+/// PPU dots from power-on (line 0, dot 3) to where the SGB boot
 /// ROM ends: its last LY poll sees line 144, then 35 M-cycles of code
 /// run before `$0100`. The poll's own phase adds `4 * sgb_boot_phase`
 /// dots. Every offset is a multiple of 4 dots: the PPU's dot phase
 /// within an M-cycle is fixed by the hardware, not by the boot ROM.
 const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
-/// PPU dots from the DMG-ABC post-boot position to where the CGB boot
+/// PPU dots from power-on (line 0, dot 3) to where the CGB boot
 /// ROM leaves the PPU for a CGB cartridge (CGB mode): line 144, dot
 /// 167, in VBlank. Gambatte's hwtests `display_startstate/` (CPU CGB C)
 /// read LY = 144 in the 11th M-cycle from `$0100`, and STAT `$87` then
@@ -101,7 +111,7 @@ const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
 /// 143-145 that passes all of them. It equals Gambatte's
 /// `setPostBiosState` (`videoCycles = 144 * 456 + 164`). The
 /// compatibility-mode boot ends about 500 M-cycles later, but no test
-/// pins down its PPU, so it keeps the DMG-ABC position.
+/// pins down its PPU, so it stays at power-on (line 0, dot 3).
 const POST_BOOT_CGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 164;
 /// M-cycles the AGB boot ROM runs after the CGB one would hand over:
 /// its extra `INC B` (Pan Docs "Power Up Sequence"). Mooneye's
@@ -237,8 +247,8 @@ impl GbBus {
         let cgb_mode = model.is_cgb() && cartridge.header().cgb != CgbSupport::DmgOnly;
         let counter = post_boot_counter(model, &cartridge);
         let mut ppu = Ppu::new(cgb_mode);
-        // Line 0 dot 3 is where the DMG-ABC boot ROM leaves the PPU;
-        // other boot ROMs end elsewhere in the frame. The CGB0 gets the
+        // `Ppu::new` starts at line 0 dot 3 (power-on); each boot ROM
+        // leaves the PPU elsewhere in the frame. The CGB0 gets the
         // CGB's position: its later hand-over (`POST_BOOT_CGB0_EXTRA`)
         // may come before the LCD is turned on, and no test tells.
         let cgb_dots = if cgb_mode { POST_BOOT_CGB_PPU_DOTS } else { 0 };
@@ -247,7 +257,7 @@ impl GbBus {
             Model::Sgb | Model::Sgb2 => {
                 POST_BOOT_SGB_PPU_DOTS + 4 * u32::from(sgb_boot_phase(&cartridge))
             }
-            Model::Dmg | Model::Mgb => 0,
+            Model::Dmg | Model::Mgb => POST_BOOT_DMG_PPU_DOTS,
             Model::Cgb | Model::Cgb0 => cgb_dots,
             // The CGB's position plus the extra `INC B`.
             Model::Agb => cgb_dots + 4 * u32::from(AGB_BOOT_EXTRA_MCYCLES),

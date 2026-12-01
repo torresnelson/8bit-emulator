@@ -13,7 +13,7 @@ fn solid_tile(ppu: &mut Ppu, base: u16, index: u16, color: u8) {
     }
 }
 
-/// Runs from the post-boot position (line 0, dot 3) until line `ly`
+/// Runs from power-on (line 0, dot 3) until line `ly`
 /// has been rendered (dot [`RENDER_DOT`]).
 fn render_to_line(ppu: &mut Ppu, ly: u32) {
     ppu.tick(ly * DOTS_PER_LINE + RENDER_DOT - LY_DOT);

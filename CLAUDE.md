@@ -22,8 +22,8 @@ New worktrees copy `target/` from a seed build of origin/master in
 `~/.cache/retrobox/seed` (refreshed in the background when
 `Cargo.lock` or the flake changed; see the top of `scripts/dev`).
 
-`.ai/run-tests/test-harness-reference.md` has the full command
-table and the change-to-test mapping. Run the targeted tests first, then
+`.claude/skills/run-tests/test-harness-reference.md` has the full
+command table and the change-to-test mapping. Run the targeted tests first, then
 the full suite.
 
 ## Workflow
@@ -83,19 +83,28 @@ the full suite.
 
 General workflow skills (commit-msg, commit-plan, git-mgmt, gish,
 code-review, pr-msg, run-tests, ...) come from the `ai.skillz` submodule
-at `.ai/ai.skillz` (https://github.com/baudco/ai.skillz) and are linked
-into `.claude/skills/` with relative symlinks. The `emu-*` skills and
-`.ai/run-tests/test-harness-reference.md` (upstream's runtime path) are
-this repo's own files. Fresh clones and worktrees do not initialize the
-submodule, so `scripts/dev` and a SessionStart hook in
-`.claude/settings.json` run `git submodule update --init .ai/ai.skillz`
-when it is missing; the links then resolve everywhere.
+at `.claude/ai.skillz` (https://github.com/baudco/ai.skillz) and are
+linked into `.claude/skills/` with relative symlinks; everything agents
+use lives under `.claude/` (there is no `.ai/` directory). Upstream's
+`deploy-manifest.conf` sets each skill's shape: most are one link to the
+whole skill; `commit-msg`, `commit-plan`, `pr-msg` and `run-tests` are
+real directories linking only their listed files, so repo-owned files
+and the skills' runtime state stay out of the submodule. The `emu-*`,
+`frontend-verify` and `nes-*` skills and
+`.claude/skills/run-tests/test-harness-reference.md` are this repo's own
+files. Fresh clones and worktrees do not initialize the submodule, so
+`scripts/dev` and a SessionStart hook in `.claude/settings.json` run
+`git submodule update --init .claude/ai.skillz` when it is missing.
 
 ```sh
 git submodule update --init                 # after cloning
-bash .ai/ai.skillz/scripts/deploy.sh update "$PWD"   # bump the pin
-bash .ai/ai.skillz/scripts/deploy.sh status "$PWD" --provider claude
+scripts/skills.sh status                    # pin vs upstream, broken links
+scripts/skills.sh update                    # bump the pin and relink
 ```
+
+Upstream's `deploy.sh` expects `.ai/ai.skillz` and is not used here. The
+upstream workflow skills may create an ignored `.ai/` for runtime state;
+it is never committed.
 
 Linked skill content is vendored: `scripts/check-repo.sh` skips symlinks
 for the ASCII rule, so edit those skills upstream, not here.

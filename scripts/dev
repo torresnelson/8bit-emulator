@@ -39,9 +39,9 @@ set -eo pipefail
 root=$(git rev-parse --show-toplevel)
 # Fresh clones and worktrees lack the ai.skillz submodule, which leaves
 # the `.claude/skills/` symlinks dangling; initialize it when missing.
-if [ ! -d "$root/.ai/ai.skillz/skills" ]; then
-  git -C "$root" submodule update --init --quiet .ai/ai.skillz ||
-    echo "scripts/dev: warning: could not init .ai/ai.skillz" >&2
+if [ ! -d "$root/.claude/ai.skillz/skills" ]; then
+  git -C "$root" submodule update --init --quiet .claude/ai.skillz ||
+    echo "scripts/dev: warning: could not init .claude/ai.skillz" >&2
 fi
 # The main checkout; seed refreshes run git there, so they keep working
 # if the worktree that started them is removed.

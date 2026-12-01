@@ -31,15 +31,25 @@ the full suite.
 - Work in small slices: one device, instruction group, mapper or feature
   per branch, about 10 minutes of work, with its tests.
 - Branch from `origin/master` (`git switch -c <topic> origin/master`).
-  Never stack on open PRs, never push to `master`, never force-push.
+  Never stack on open PRs and never push to `master`. Force-push only
+  your own PR branch, with `--force-with-lease`; never `master`.
+- History shape: `master` is a straight line of merge bubbles, one per
+  PR. Each PR branch sits on the current `origin/master` tip when it
+  merges, and merges with a merge commit (`gh pr merge --merge`, never
+  squash or rebase merges), so `git log --graph` shows no crossing lines.
+  Every commit and every merge must pass fmt, clippy, tests and
+  `scripts/check-repo.sh`.
 - When fmt, clippy, tests and `scripts/check-repo.sh` pass: commit, push
   the branch and open a PR against `master` with `gh pr create`. CI is the
   final gate; fix the branch until it is green.
 - Add a `changelog.d/<topic>.md` fragment instead of editing
   `CHANGELOG.md` (format in `changelog.d/README.md`).
-- Merge your own PR as soon as CI is green: first `git fetch origin` and
-  check `git merge-tree --write-tree origin/master HEAD` is clean (if not,
-  `git merge origin/master`, fix, re-run checks, push, wait for CI), then
+- Merge your own PR as soon as CI is green: first `git fetch origin`. If
+  `git merge-base HEAD origin/master` is not `origin/master` (master moved),
+  `git rebase origin/master` (never `git merge origin/master` into the
+  branch), fix conflicts, re-run the checks on every commit
+  (`git rebase origin/master --exec '<checks>'` is fine for multi-commit
+  branches), `git push --force-with-lease` and wait for CI again. Then
   `gh pr merge <n> --merge`. Report the merge commit. Never merge a red PR.
 - PR body: summary, verification (commands and results), limitations, and
   the line `Generated with [Claude Code](https://claude.com/claude-code)`.

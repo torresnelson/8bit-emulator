@@ -345,6 +345,23 @@ device; `--mute` skips opening it (`nes --mute roms/some-game.nes`). Without
 an audio device or backend (headless machines, CI under Xvfb) the frontend
 prints one warning and runs silently.
 
+Original (DMG-only) Game Boy games run as a DMG in the green shades by
+default. `--gb-palette <name>` (or `gb.palette = <name>` in the input
+config file; the flag wins) runs them on a Game Boy Color instead, in
+its compatibility mode: `cgb` uses the palette the Color's boot ROM
+picks for the title, and `cgb-up`, `cgb-up-a`, `cgb-up-b`, `cgb-left`,
+`cgb-left-a`, `cgb-left-b`, `cgb-down`, `cgb-down-a`, `cgb-down-b`,
+`cgb-right`, `cgb-right-a` and `cgb-right-b` pick one of the 12
+palettes the boot ROM offers for a button combination held at power-on.
+`dmg` is the default. The choice applies when the game starts (restart
+`nes` to change it; the battery save is untouched) and Color-aware
+games ignore it; the terminal prints the palette in use
+(`game boy palette: Color: Up+A (gbc)`). A save state remembers whether
+it was saved on a DMG or a Game Boy Color: loading it under the other
+setting is refused with `this state was saved in DMG mode; restart with
+--gb-palette dmg to load it` (or the Color counterpart) and the game
+keeps running.
+
 ### In the browser
 
 `crates/nes-web` compiles `nes-core` to WebAssembly with a plain C ABI (no

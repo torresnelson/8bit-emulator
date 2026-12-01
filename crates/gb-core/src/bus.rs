@@ -118,11 +118,6 @@ const POST_BOOT_CGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 164;
 /// `boot_div-A` reads DIV one M-cycle earlier than `boot_div-cgbABCDE`
 /// for the same values.
 const AGB_BOOT_EXTRA_MCYCLES: u16 = 1;
-/// BCPS and OCPS after the CGB boot ROM wrote the DMG compatibility
-/// palettes (one BG and two OBJ palettes, auto-increment on): `$C8`
-/// and `$D0` with the always-set bit 6 (Mooneye `boot_hwio-C`).
-const POST_BOOT_COMPAT_BCPS: u8 = 0x88;
-const POST_BOOT_COMPAT_OCPS: u8 = 0x90;
 /// SC bits a CGB-mode boot leaves set: internal and fast clock, which
 /// read back as `$7F` with the unused bits.
 const POST_BOOT_CGB_SC: u8 = 0x03;
@@ -163,6 +158,11 @@ fn load_boot_vram(ppu: &mut Ppu, model: Model, cartridge: &Cartridge) {
             ppu.load_cgb_boot_vram(&logo, dmg_map);
         }
     }
+}
+
+/// The compatibility palettes the CGB boot ROM loads for `cartridge`.
+fn compat_colors(cartridge: &Cartridge) -> [u16; 12] {
+    crate::compat::colors(crate::compat::palette_id(cartridge.rom()))
 }
 
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`.
@@ -275,10 +275,27 @@ impl GbBus {
         Ok(Self::new(Cartridge::from_rom(data)?))
     }
 
+    /// Rewrites the compatibility palettes in palette RAM, keeping BCPS
+    /// and OCPS, when a CGB runs a DMG cartridge. Compatibility mode
+    /// locks palette RAM, so it still holds what the boot ROM wrote;
+    /// this fixes states saved before the palettes were emulated (all
+    /// `$FF`, a white screen). Needs the ROM, which a state lacks.
+    pub(crate) fn reload_compat_palettes(&mut self) {
+        if self.model.is_cgb() && !self.cgb_mode {
+            let bcps = self.ppu.compat_palette_index(0xFF68);
+            let ocps = self.ppu.compat_palette_index(0xFF6A);
+            self.ppu
+                .load_compat_palettes(&compat_colors(&self.cartridge));
+            self.ppu.set_compat_palette_index(0xFF68, bcps);
+            self.ppu.set_compat_palette_index(0xFF6A, ocps);
+        }
+    }
+
     /// Builds the bus for a given model. A CGB or AGB runs CGB-aware
-    /// cartridges in CGB mode; DMG-only cartridges run in DMG mode with
-    /// the DMG shades (the CGB boot ROM's compatibility palettes are not
-    /// emulated).
+    /// cartridges in CGB mode; DMG-only cartridges run in DMG
+    /// compatibility mode, colored with the palettes the CGB boot ROM
+    /// picks from the header (`compat.rs`; the player's
+    /// button-combination override is not emulated).
     pub fn with_model(cartridge: Cartridge, model: Model) -> Self {
         let cgb_mode = model.is_cgb() && cartridge.header().cgb != CgbSupport::DmgOnly;
         let counter = post_boot_counter(model, &cartridge);
@@ -303,8 +320,7 @@ impl GbBus {
         ppu.take_frame_ready();
         ppu.take_hblank();
         if model.is_cgb() && !cgb_mode {
-            ppu.set_compat_palette_index(0xFF68, POST_BOOT_COMPAT_BCPS);
-            ppu.set_compat_palette_index(0xFF6A, POST_BOOT_COMPAT_OCPS);
+            ppu.load_compat_palettes(&compat_colors(&cartridge));
         }
         load_boot_vram(&mut ppu, model, &cartridge);
         let mut joypad = Joypad::new();
@@ -851,6 +867,7 @@ impl GbBus {
         self.cgb_mode = r.read_bool()?;
         self.cartridge.load(r)?;
         self.ppu.load(r)?;
+        self.ppu.set_compat(self.model.is_cgb() && !self.cgb_mode);
         self.timer.load(r)?;
         self.joypad.load(r)?;
         self.serial.load(r)?;

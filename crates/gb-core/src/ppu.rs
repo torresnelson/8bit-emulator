@@ -195,6 +195,11 @@ pub struct Ppu {
     /// OPRI bit 0: 1 = DMG-style sprite priority by X.
     opri: u8,
     cgb: bool,
+    /// A CGB in DMG compatibility mode: BGP, OBP0 and OBP1 pick colors
+    /// from BG palette 0 and OBJ palettes 0 and 1 instead of the DMG
+    /// shades (Pan Docs "Power Up Sequence"). Not saved: the bus
+    /// derives it from the model and mode.
+    compat: bool,
     /// Mode as STAT bits 0-1 read it.
     mode: Mode,
     /// Line being timed (0-153); LY follows it a few dots later.
@@ -279,6 +284,7 @@ impl Ppu {
             ocps: 0,
             opri: 0,
             cgb,
+            compat: false,
             mode: Mode::HBlank,
             line: 0,
             dot: LY_DOT,
@@ -352,7 +358,8 @@ impl Ppu {
     }
 
     /// Sets the four DMG shades, lightest first. Affects lines drawn
-    /// from now on.
+    /// from now on, except on a CGB in compatibility mode, which
+    /// colors through palette RAM.
     pub fn set_dmg_shades(&mut self, shades: [u32; 4]) {
         self.dmg_shades = shades;
     }
@@ -607,6 +614,32 @@ impl Ppu {
         }
     }
 
+    /// Turns CGB compatibility-mode coloring on or off (see
+    /// [`Ppu::load_compat_palettes`]).
+    pub(crate) fn set_compat(&mut self, compat: bool) {
+        self.compat = compat;
+    }
+
+    /// Puts a DMG-mode PPU on a CGB in compatibility mode with the boot
+    /// ROM's palettes `colors` (RGB555: OBJ 0, OBJ 1, BG 0), written
+    /// as the boot ROM does: 16 bytes to OCPD from OCPS = `$80`, then 8
+    /// to BCPD from BCPS = `$80`. That leaves OCPS at `$90` and BCPS at
+    /// `$88` (`$D0` and `$C8` as read; Mooneye `boot_hwio-C`).
+    pub(crate) fn load_compat_palettes(&mut self, colors: &[u16; 12]) {
+        self.compat = true;
+        let (obj, bg) = colors.split_at(8);
+        for (ram, spec, colors) in [
+            (&mut self.obj_palette, &mut self.ocps, obj),
+            (&mut self.bg_palette, &mut self.bcps, bg),
+        ] {
+            *spec = 0x80;
+            for byte in colors.iter().flat_map(|c| c.to_le_bytes()) {
+                ram[usize::from(*spec & 0x3F)] = byte;
+                *spec = auto_increment(*spec);
+            }
+        }
+    }
+
     fn write_lcdc(&mut self, value: u8) {
         let was_on = self.lcd_on();
         self.lcdc = value;
@@ -633,7 +666,7 @@ impl Ppu {
     }
 
     fn blank_color(&self) -> u32 {
-        if self.cgb {
+        if self.cgb || self.compat {
             0xFFFFFF
         } else {
             self.dmg_shades[0]
@@ -877,8 +910,16 @@ impl Ppu {
 
     // ---- Rendering ----
 
-    fn dmg_color(&self, palette: u8, index: u8) -> u32 {
-        self.dmg_shades[usize::from((palette >> (index * 2)) & 0x03)]
+    /// Color `index` through DMG palette register `palette`: a DMG
+    /// shade, or in compatibility mode a color of CGB palette `cgb`
+    /// in `ram`.
+    fn dmg_color(&self, palette: u8, index: u8, ram: &[u8; 64], cgb: u8) -> u32 {
+        let shade = (palette >> (index * 2)) & 0x03;
+        if self.compat {
+            cgb_color(ram, cgb, shade)
+        } else {
+            self.dmg_shades[usize::from(shade)]
+        }
     }
 
     /// Tile row bytes (low, high) for `tile_addr` (offset into a VRAM
@@ -979,7 +1020,7 @@ impl Ppu {
             row[x] = if self.cgb {
                 cgb_color(&self.bg_palette, attr & 0x07, index)
             } else {
-                self.dmg_color(self.bgp, index)
+                self.dmg_color(self.bgp, index, &self.bg_palette, 0)
             };
         }
         if window_drawn {
@@ -1106,12 +1147,12 @@ impl Ppu {
             let color = if self.cgb {
                 cgb_color(&self.obj_palette, attr & 0x07, color_index)
             } else {
-                let palette = if attr & 0x10 != 0 {
-                    self.obp1
+                let (palette, cgb) = if attr & 0x10 != 0 {
+                    (self.obp1, 1)
                 } else {
-                    self.obp0
+                    (self.obp0, 0)
                 };
-                self.dmg_color(palette, color_index)
+                self.dmg_color(palette, color_index, &self.obj_palette, cgb)
             };
             obj[x as usize] = Some(ObjPixel {
                 color,
@@ -1212,6 +1253,7 @@ impl Snapshot for Ppu {
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
         self.cgb = r.read_bool()?;
+        self.compat = false;
         r.read_bytes_into(&mut self.vram)?;
         self.vram_bank = r.read_u8()?;
         r.read_array_into(&mut self.oam)?;

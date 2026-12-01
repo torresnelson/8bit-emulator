@@ -7,6 +7,7 @@ use crate::mbc::NINTENDO_LOGO;
 
 mod bus;
 mod cartridge;
+mod compat;
 mod devices;
 mod ppu;
 

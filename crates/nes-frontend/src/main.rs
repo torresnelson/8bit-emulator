@@ -11,8 +11,10 @@
 //! machine runs at its own frame rate (NTSC NES about 60.1 Hz), paced by
 //! wall-clock time independently of the window refresh rate. Both
 //! controllers can be driven by the keyboard (remappable) and by
-//! gamepads, see [`input`]. `F2` saves the machine state next to the
-//! ROM and `F4` loads it back (see [`state`]). Sound goes to the default output device
+//! gamepads, see [`input`]. `F2` saves the machine state to the
+//! selected slot next to the ROM, `F4` loads it back and `F3` opens the
+//! slot selector over the paused game (see [`state`] and
+//! [`slot_menu`]). Sound goes to the default output device
 //! through `cpal` (see [`audio`] for how it stays in sync); without a
 //! device it prints one warning and runs silently. Only the mappers listed
 //! by `nes_core::SUPPORTED_MAPPERS` are supported; other cartridges are
@@ -20,6 +22,7 @@
 
 mod audio;
 mod input;
+mod slot_menu;
 mod state;
 mod system;
 
@@ -48,7 +51,7 @@ fn usage() -> String {
      else the same file in the old 8bit-emulator directory)\n\
      --print-controls: print the effective controls and exit\n\
      F2 = save state to the selected slot (slot 1: <rom>.state next to\n  \
-     the ROM, slot N: <rom>.N.state), F3 = next slot (1-9), F4 = load state,\n\
+     the ROM, slot N: <rom>.N.state), F3 = save slot menu, F4 = load state,\n\
      F5 = reset, Esc = quit; see --print-controls for the keys and gamepad mapping"
         .to_string()
 }
@@ -194,37 +197,95 @@ fn run() -> Result<(), String> {
     let mut time_budget = 0.0;
     let mut last = Instant::now();
 
-    while window.is_open() && !window.is_key_down(Key::Escape) {
+    // The open save slot menu; the game is paused while it is shown.
+    let mut menu: Option<slot_menu::SlotMenu> = None;
+    // Keys held when the menu closed (Enter is also Start): kept from the
+    // game until released, so closing the menu does not press them.
+    let mut held_from_menu: Vec<Key> = Vec::new();
+
+    while window.is_open() {
         pads.poll();
-        for port in 0..2 {
-            let keys = controls.keyboard_mask(port, |key| window.is_key_down(key));
-            machine.set_buttons(port, keys | pads.mask(port, face));
-        }
-        if window.is_key_pressed(input::RESET_KEY, KeyRepeat::No) {
-            machine.reset();
-        }
-        // Each hotkey yields the title line; the terminal also gets the
-        // slot's path (or the error).
-        let status = if window.is_key_pressed(input::SELECT_SLOT_KEY, KeyRepeat::No) {
-            slot = state::next_slot(slot);
-            let slot_path = state::state_path(rom_path, slot);
-            let line = state::selected_status(slot, slot_path.exists());
-            println!("{line}: {}", slot_path.display());
-            Some(line)
-        } else if window.is_key_pressed(input::SAVE_STATE_KEY, KeyRepeat::No) {
-            let slot_path = state::state_path(rom_path, slot);
-            let saved = state::save(machine.as_ref(), &slot_path);
-            Some(report(saved.map(|()| "saved"), slot, &slot_path))
-        } else if window.is_key_pressed(input::LOAD_STATE_KEY, KeyRepeat::No) {
-            let slot_path = state::state_path(rom_path, slot);
-            let loaded = state::load(machine.as_mut(), &slot_path);
-            if let (Ok(()), Some(audio)) = (&loaded, &audio) {
-                audio.clear();
+        let mut status = None;
+        if let Some(open) = &mut menu {
+            for port in 0..2 {
+                machine.set_buttons(port, 0);
             }
-            Some(report(loaded.map(|()| "loaded"), slot, &slot_path))
+            let key = input::menu_key(|key| {
+                let repeat = if matches!(key, Key::Up | Key::Down) {
+                    KeyRepeat::Yes
+                } else {
+                    KeyRepeat::No
+                };
+                window.is_key_pressed(key, repeat)
+            });
+            let action = key.map_or(slot_menu::MenuAction::Stay, |key| open.key(key));
+            let mut close = true;
+            match action {
+                slot_menu::MenuAction::Stay => close = false,
+                slot_menu::MenuAction::Cancel => {}
+                slot_menu::MenuAction::Select(chosen) => {
+                    slot = chosen;
+                    let exists = open.times[usize::from(slot) - 1].is_some();
+                    let line = state::selected_status(slot, exists);
+                    println!("{line}: {}", state::state_path(rom_path, slot).display());
+                    status = Some(line);
+                }
+                slot_menu::MenuAction::Save(chosen) => {
+                    slot = chosen;
+                    let slot_path = state::state_path(rom_path, slot);
+                    let saved = state::save(machine.as_ref(), &slot_path);
+                    status = Some(report(saved.map(|()| "saved"), slot, &slot_path));
+                    open.times = state::slot_times(rom_path);
+                    close = false;
+                }
+                slot_menu::MenuAction::Load(chosen) => {
+                    slot = chosen;
+                    let slot_path = state::state_path(rom_path, slot);
+                    let loaded = state::load(machine.as_mut(), &slot_path);
+                    // A failed load keeps the menu open on the message.
+                    close = loaded.is_ok();
+                    status = Some(report(loaded.map(|()| "loaded"), slot, &slot_path));
+                }
+            }
+            if close {
+                menu = None;
+                held_from_menu = window.get_keys();
+            }
         } else {
-            None
-        };
+            if window.is_key_pressed(Key::Escape, KeyRepeat::No) {
+                break;
+            }
+            held_from_menu.retain(|&key| window.is_key_down(key));
+            for port in 0..2 {
+                let keys = controls.keyboard_mask(port, |key| {
+                    window.is_key_down(key) && !held_from_menu.contains(&key)
+                });
+                machine.set_buttons(port, keys | pads.mask(port, face));
+            }
+            if window.is_key_pressed(input::RESET_KEY, KeyRepeat::No) {
+                machine.reset();
+            }
+            // Each hotkey yields the title line; the terminal also gets
+            // the slot's path (or the error).
+            if window.is_key_pressed(input::SLOT_MENU_KEY, KeyRepeat::No) {
+                menu = Some(slot_menu::SlotMenu::new(slot, state::slot_times(rom_path)));
+                // Drop queued sound so the pause is silent at once.
+                if let Some(audio) = &audio {
+                    audio.clear();
+                }
+            } else if window.is_key_pressed(input::SAVE_STATE_KEY, KeyRepeat::No) {
+                let slot_path = state::state_path(rom_path, slot);
+                let saved = state::save(machine.as_ref(), &slot_path);
+                status = Some(report(saved.map(|()| "saved"), slot, &slot_path));
+            } else if window.is_key_pressed(input::LOAD_STATE_KEY, KeyRepeat::No) {
+                let slot_path = state::state_path(rom_path, slot);
+                let loaded = state::load(machine.as_mut(), &slot_path);
+                if let (Ok(()), Some(audio)) = (&loaded, &audio) {
+                    audio.clear();
+                }
+                status = Some(report(loaded.map(|()| "loaded"), slot, &slot_path));
+            }
+        }
         if let Some(line) = status {
             window.set_title(&format!("{title} - {line}"));
             status_until = Some(Instant::now() + STATUS_TIME);
@@ -236,6 +297,10 @@ fn run() -> Result<(), String> {
         let now = Instant::now();
         time_budget += (now - last).min(MAX_FRAME_TIME).as_secs_f64();
         last = now;
+        if menu.is_some() {
+            // Paused: no emulated time builds up behind the menu.
+            time_budget = 0.0;
+        }
         while time_budget >= frame_period {
             time_budget -= frame_period;
             machine
@@ -255,6 +320,10 @@ fn run() -> Result<(), String> {
         buffer.resize(window_width * window_height, 0);
         machine.frame_rgb(&mut frame);
         scale_frame(&frame, width, &mut buffer, window_width);
+        if let Some(open) = &menu {
+            // The paused picture stays underneath, dimmed.
+            slot_menu::draw(&mut buffer, window_width, scale, open);
+        }
         window
             .update_with_buffer(&buffer, window_width, window_height)
             .map_err(|e| format!("cannot update window: {e}"))?;

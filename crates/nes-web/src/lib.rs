@@ -22,6 +22,10 @@
 //!    `nes_run_frame()`, then read width x height RGBA words at
 //!    `nes_frame_ptr()` and `nes_audio_len()` `f32` samples at
 //!    `nes_audio_ptr()`.
+//! 4. Save states: `nes_save_state()` (0 = ok) leaves the snapshot at
+//!    `nes_state_ptr()`, `nes_state_len()` bytes; to restore one, copy it
+//!    into `nes_state_buffer(len)` and call `nes_load_state()` (0 = ok,
+//!    else see `nes_message_*`: another game's state, a damaged file).
 //!
 //! Pointers stay valid until the next call that mutates the instance.
 
@@ -97,6 +101,15 @@ pub trait Machine {
     fn set_buttons(&mut self, port: usize, mask: u32);
     /// Presses the reset button.
     fn reset(&mut self);
+    /// Snapshot of the whole machine: the core's save state blob, tagged
+    /// with the machine and a fingerprint of the ROM it belongs to
+    /// (NES about 76 KB, SNES 0.5 to 1.3 MB).
+    fn save_state(&self) -> Vec<u8>;
+    /// Restores a [`Machine::save_state`] blob. A blob from another game,
+    /// another machine or a damaged file is rejected with the core's
+    /// reason and leaves the running game untouched. Sound the core had
+    /// buffered is dropped.
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
 }
 
 /// Builds the machine for a `SYSTEM_*` id from ROM bytes.
@@ -225,6 +238,14 @@ impl Machine for WebNes {
     fn reset(&mut self) {
         WebNes::reset(self);
     }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.nes.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.nes.load_state(data).map_err(|e| e.to_string())
+    }
 }
 
 /// `0x00RRGGBB` as a little-endian RGBA word (R, G, B, A in memory).
@@ -319,6 +340,14 @@ impl Machine for WebGb {
     fn reset(&mut self) {
         self.gb.reset();
     }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.gb.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.gb.load_state(data).map_err(|e| e.to_string())
+    }
 }
 
 /// SNES joypad bits (`snes_core::buttons`) for a [`pad`] mask.
@@ -410,12 +439,23 @@ impl Machine for WebSnes {
     fn reset(&mut self) {
         self.snes.reset();
     }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.snes.save_state()
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.snes.load_state(data).map_err(|e| e.to_string())
+    }
 }
 
 thread_local! {
     static ROM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static MACHINE: RefCell<Option<Box<dyn Machine>>> = const { RefCell::new(None) };
     static MESSAGE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Save state exchange buffer: the last `nes_save_state` snapshot, or
+    /// the blob the page uploads for `nes_load_state`.
+    static STATE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 fn set_message(msg: String) -> i32 {
@@ -542,6 +582,55 @@ pub extern "C" fn nes_set_buttons(port: u32, mask: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_reset() {
     with_machine((), |m| m.reset());
+}
+
+/// Snapshots the running game into the state buffer (`nes_state_ptr`,
+/// `nes_state_len`). Returns 0, or 2 without a loaded game.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_save_state() -> i32 {
+    match with_machine(None, |m| Some(m.save_state())) {
+        Some(data) => {
+            STATE.with_borrow_mut(|state| *state = data);
+            0
+        }
+        None => 2,
+    }
+}
+
+/// Address of the state buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_state_ptr() -> *const u8 {
+    STATE.with_borrow(|state| state.as_ptr())
+}
+
+/// Length in bytes of the state buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_state_len() -> usize {
+    STATE.with_borrow(Vec::len)
+}
+
+/// Resizes the state buffer to `len` bytes for an upload and returns its
+/// address.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_state_buffer(len: usize) -> *mut u8 {
+    STATE.with_borrow_mut(|state| {
+        state.clear();
+        state.resize(len, 0);
+        state.as_mut_ptr()
+    })
+}
+
+/// Restores the state buffer into the running game. Returns 0, 1 with
+/// the reason in `nes_message_*` (a state of another game, a damaged
+/// blob; the game keeps running as it was), or 2 without a loaded game.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_load_state() -> i32 {
+    let result = STATE.with_borrow(|state| with_machine(None, |m| Some(m.load_state(state))));
+    match result {
+        Some(Ok(())) => 0,
+        Some(Err(e)) => set_message(e),
+        None => 2,
+    }
 }
 
 /// Address of the last error message (UTF-8).
@@ -754,9 +843,63 @@ mod tests {
         assert_eq!(display_size(512, 478), (256, 239));
     }
 
+    /// NROM image whose reset handler counts in zero page `$00` forever;
+    /// `fill` makes the PRG (and so the ROM fingerprint) differ per game.
+    fn counter_rom(fill: u8) -> Vec<u8> {
+        let mut rom = vec![fill; 16 + 0x4000 + 0x2000];
+        rom[..16].copy_from_slice(b"NES\x1A\x01\x01\0\0\0\0\0\0\0\0\0\0");
+        // $8000: INC $00; JMP $8000
+        rom[16..21].copy_from_slice(&[0xE6, 0x00, 0x4C, 0x00, 0x80]);
+        rom[16 + 0x3FFC] = 0x00; // reset vector -> $8000
+        rom[16 + 0x3FFD] = 0x80;
+        rom
+    }
+
+    #[test]
+    fn save_states_per_machine() {
+        let mut machines = [
+            load_machine(SYSTEM_NES, &counter_rom(0)).unwrap(),
+            load_machine(SYSTEM_GB, &idle_gb_rom()).unwrap(),
+            load_machine(SYSTEM_SNES, &idle_snes_rom()).unwrap(),
+        ];
+        let mut states = Vec::new();
+        for m in &mut machines {
+            m.run_frame().unwrap();
+            let saved = m.save_state();
+            for _ in 0..3 {
+                m.run_frame().unwrap();
+            }
+            m.load_state(&saved).unwrap();
+            assert_eq!(m.save_state(), saved);
+            states.push(saved);
+        }
+        // The counter ROM changes RAM every frame: a load really rewinds.
+        machines[0].run_frame().unwrap();
+        assert_ne!(machines[0].save_state(), states[0]);
+        machines[0].load_state(&states[0]).unwrap();
+        // Another game's state, other machines' states and junk are
+        // refused; the game is kept.
+        let other = load_machine(SYSTEM_NES, &counter_rom(0xEA))
+            .unwrap()
+            .save_state();
+        assert!(machines[0].load_state(&other).is_err());
+        for (i, m) in machines.iter_mut().enumerate() {
+            for (j, state) in states.iter().enumerate() {
+                if i != j {
+                    assert!(!m.load_state(state).unwrap_err().is_empty());
+                }
+            }
+            assert!(m.load_state(b"junk").is_err());
+            assert_eq!(m.save_state(), states[i]);
+            m.run_frame().unwrap();
+        }
+    }
+
     #[test]
     fn c_abi_round_trip() {
         assert_eq!(nes_run_frame(), 2, "no game loaded yet");
+        assert_eq!(nes_save_state(), 2, "no game to snapshot");
+        assert_eq!(nes_load_state(), 2, "no game to restore into");
         assert_eq!((nes_frame_width(), nes_frame_height()), (0, 0));
         assert_eq!((nes_display_width(), nes_display_height()), (0, 0));
         assert_eq!(nes_button_mask(), 0);
@@ -780,6 +923,24 @@ mod tests {
         assert_eq!(nes_run_frame(), 0);
         assert!(!nes_frame_ptr().is_null());
         assert_eq!(nes_audio_len(), 0, "sound is off by default");
+
+        // Save, copy the blob out, run on, then upload it and load it.
+        assert_eq!(nes_save_state(), 0);
+        // SAFETY: the state buffer holds `nes_state_len()` bytes.
+        let saved =
+            unsafe { std::slice::from_raw_parts(nes_state_ptr(), nes_state_len()) }.to_vec();
+        assert!(!saved.is_empty());
+        assert_eq!(nes_run_frame(), 0);
+        let buf = nes_state_buffer(saved.len());
+        // SAFETY: `buf` points to `saved.len()` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(saved.as_ptr(), buf, saved.len()) };
+        assert_eq!(nes_load_state(), 0);
+        let buf = nes_state_buffer(4);
+        // SAFETY: `buf` points to 4 writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(b"JUNK".as_ptr(), buf, 4) };
+        assert_eq!(nes_load_state(), 1);
+        assert!(nes_message_len() > 0);
+        assert_eq!(nes_run_frame(), 0, "a failed load keeps the game");
 
         // A failed load (an NES image read as SNES) reports the core's
         // message and keeps the running game.

@@ -130,7 +130,7 @@ workspace; there is no Python code or pytest here.
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | blargg cpu_interrupts_v2 + ppu_vbl_nmi | `cargo test --release -p nes-core --test interrupt_test -- --nocapture` (about 2.5 s release) |
 | blargg dmc_dma_during_read4 + sprdma_and_dmc_dma | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
-| AccuracyCoin (one test per menu page, `accuracycoin_*`) | `cargo test --release -p nes-core --test accuracycoin -- --nocapture` (one page: append its test name, for example `accuracycoin_dma_tests`) |
+| AccuracyCoin (all 22 menu pages, one `accuracycoin_*` test each; known failures pinned by exact result byte) | `cargo test --release -p nes-core --test accuracycoin -- --nocapture` (about 4 s release; one page: append its test name, for example `accuracycoin_dma_tests`) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |
@@ -185,7 +185,7 @@ case weekly and when `crates/mos6502` changes.
 | `scripts/fetch-apu-testdata.sh`, `scripts/fetch-nes-testdata.sh` | `bash scripts/fetch-nes-testdata.sh`, then `REQUIRE_TESTDATA=1 cargo test -p nes-core -- --nocapture` |
 | `scripts/fetch-65816-testdata.sh`, `scripts/fetch-spc700-testdata.sh` | run the script into a scratch copy of `scripts/` (see the CI suite job), then the CI suite job command; a pinned revision change refreshes the CI cache |
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
-| `crates/nes-core/src/ppu.rs` | also `--test render`; if a rendering change is intended, re-check pictures with the `nes-screenshot` example and update the hashes in `tests/render.rs` |
+| `crates/nes-core/src/ppu.rs` | also `--test render` and `--release --test accuracycoin` (its PPU pages pin known failures by exact result byte: update the expectation of a test a fix makes pass); if a rendering change is intended, re-check pictures with the `nes-screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `crates/snes-apu/**` | `cargo test -p snes-apu`, then `cargo test --release -p snes-core` (the APU drives `Snes`), then the full suite |
 | `crates/retro-state/**` | `cargo test -p retro-state`, then the full suite (every core's save states use it) |
@@ -247,7 +247,8 @@ into a failure).
   `src/apu/tests.rs` and the save-state tests in
   `src/tests/save_state.rs`) plus `tests/nestest.rs`,
   `tests/render.rs`, `tests/apu_test.rs`, `tests/mmc3_test.rs`,
-  `tests/interrupt_test.rs` and `tests/save_state.rs` (replay of
+  `tests/interrupt_test.rs`, `tests/dmc_dma_test.rs`,
+  `tests/accuracycoin.rs` and `tests/save_state.rs` (replay of
   nestest,
   `mmc3_test_2/4-scanline_timing` and `apu_test/4-jitter`, about 1 s).
   With the data present, `blargg_apu_test` passes all 8 `apu_test`
@@ -258,7 +259,13 @@ into a failure).
   expected result per ROM and fails if one flips either way.
   `interrupt_test` passes all 5 `cpu_interrupts_v2` and all 10
   `ppu_vbl_nmi` ROMs, with the same exact expected-result list (an
-  expected failure records its code and full text). With the data present,
+  expected failure records its code and full text). `accuracycoin`
+  runs all 22 AccuracyCoin menu pages (23 tests with the DMA page on
+  the late CPU revision, about 4 s release): 127 of 152 results pass
+  and 25 known failures are pinned by exact result byte (SH* stores,
+  interrupt flag latency, PPU open bus decay, greyscale palette
+  reads, and most of the sprite, PPU misc and advanced evaluation
+  pages; README "AccuracyCoin" table), none skipped. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles
   and the PPU scanline/dot column) and ends with `$02 = $03 = $00` (about
   0.02 s); without it, it prints `skipping nestest: ...` and passes.

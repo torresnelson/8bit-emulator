@@ -564,6 +564,34 @@ fn dmc_rate_sets_bit_period() {
     assert_eq!(cycles, 1 + 428);
 }
 
+#[test]
+fn dmc_rate_write_on_the_reload_cycle_reloads_with_the_new_rate() {
+    let mut dmc = Dmc::new();
+    dmc.write(0, 0x00); // rate 428
+    dmc.timer = 0;
+    dmc.clock_timer();
+    assert_eq!(dmc.timer, 427);
+    // Same CPU cycle as the reload: the new period is loaded.
+    dmc.write(0, 0x0F); // rate 54
+    assert_eq!(dmc.timer, 53);
+}
+
+#[test]
+fn dmc_rate_write_between_reloads_keeps_the_count() {
+    let mut dmc = Dmc::new();
+    dmc.write(0, 0x00); // rate 428
+    dmc.timer = 0;
+    dmc.clock_timer();
+    dmc.clock_timer();
+    dmc.write(0, 0x0F); // rate 54
+    assert_eq!(dmc.timer, 426);
+    // The next reload uses the new rate.
+    for _ in 0..427 {
+        dmc.clock_timer();
+    }
+    assert_eq!(dmc.timer, 53);
+}
+
 // ---- Mixer and samples ----
 
 #[test]

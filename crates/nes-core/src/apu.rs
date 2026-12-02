@@ -441,6 +441,9 @@ struct Dmc {
     /// Set on the cycle a delayed disable takes effect, until the bus
     /// takes it to stop a DMC DMA in flight.
     stop_dma: bool,
+    /// The timer reloaded on the current CPU cycle. Only read by a
+    /// `$4010` write in the same cycle, so it is not saved.
+    reloaded: bool,
 }
 
 impl Dmc {
@@ -468,6 +471,7 @@ impl Dmc {
             start_delay: 0,
             disable_delay: 0,
             stop_dma: false,
+            reloaded: false,
         }
     }
 
@@ -480,6 +484,14 @@ impl Dmc {
                 }
                 self.looping = value & 0x40 != 0;
                 self.rate = DMC_RATES[usize::from(value & 0x0F)];
+                // The APU clocks before the CPU's write in a cycle, but
+                // a write on the cycle the timer reloads still sets
+                // its period (AccuracyCoin's "DMC Reload Timing",
+                // recorded on consoles); later writes wait for the
+                // next reload.
+                if self.reloaded {
+                    self.timer = self.rate - 1;
+                }
             }
             1 => self.level = value & 0x7F,
             2 => self.sample_addr = 0xC000 | (u16::from(value) << 6),
@@ -571,6 +583,7 @@ impl Dmc {
             }
         }
         self.start_delay = self.start_delay.saturating_sub(1);
+        self.reloaded = self.timer == 0;
         if self.timer > 0 {
             self.timer -= 1;
             return;
@@ -1166,6 +1179,7 @@ impl Dmc {
         )?;
         self.silence = r.read_bool()?;
         self.irq = r.read_bool()?;
+        self.reloaded = false;
         Ok(())
     }
 }

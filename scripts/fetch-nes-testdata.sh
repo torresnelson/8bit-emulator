@@ -35,8 +35,15 @@
 #             100thCoin's AccuracyCoin.nes (MIT, from
 #             github.com/100thCoin/AccuracyCoin) into
 #             testdata/accuracycoin/.
-# With no arguments, fetches all ten. Existing files are kept. The
-# files of the last seven targets are checked against SHA-256 sums.
+#   ppu_timing
+#             the PPU timing and PPU-register audit ROMs (32 files):
+#             blargg's `vbl_nmi_timing`, `blargg_ppu_tests_2005.09.15b`,
+#             `ppu_read_buffer`, `oam_read`, `oam_stress`,
+#             `cpu_dummy_writes`, `cpu_dummy_reads`, `cpu_exec_space`
+#             (PPU I/O), the older `mmc3_test` and `mmc3_irq_tests`,
+#             each into testdata/<suite>/.
+# With no arguments, fetches all eleven. Existing files are kept. The
+# files of the last eight targets are checked against SHA-256 sums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -73,7 +80,7 @@ fetch_checked() {
 }
 
 [ "$#" -eq 0 ] && set -- nestest apu_test mmc3 cpu_interrupts ppu_vbl_nmi \
-  dmc_dma sprite_hit sprite_overflow ppu_open_bus accuracycoin
+  dmc_dma sprite_hit sprite_overflow ppu_open_bus accuracycoin ppu_timing
 for arg in "$@"; do
   case $arg in
     nestest)
@@ -155,6 +162,50 @@ d4208a3ff6340532dd0fced7f9d408d5b6585853a0ddc9c1f64ee1722ef08e67  ppu_open_bus.n
     accuracycoin)
       fetch_checked testdata/accuracycoin "$accuracycoin_url" "\
 76081aeafa8e0df857eb7cace90a826cb562282aabed3b42123d5b8bd9a9d622  AccuracyCoin.nes"
+      ;;
+    ppu_timing)
+      fetch_checked testdata/vbl_nmi_timing "$url/vbl_nmi_timing" "\
+719bf4b4ea9022aad4216b159f59846ea57f98c8bddc5069b70286f5b810e998  1.frame_basics.nes
+39231f002784b62e5d0ab67735855198b6b62c6c6ef06b0549333cd818879fb2  2.vbl_timing.nes
+268d5e305ab73a29ff524906f92db7da1944763ea3de464e14a44c5b4199049e  3.even_odd_frames.nes
+8552a65de49b677cdf7fd419f5ac51f96766786e1e1442f6f9d62c87f4c15c2c  4.vbl_clear_timing.nes
+059c8df6a9b41a95e827608f1c0edb496b763e0c2b861f22614f5f228f1e10aa  5.nmi_suppression.nes
+4573dcff3c57351b0e6ce76d86334586ba3d1cd6d4f9ec014887e94912f543cf  6.nmi_disable.nes
+26a2475828ef9ebd6178129f530a8aaa6f9f1ddd493616f1524d8323d6e56a4c  7.nmi_timing.nes"
+      fetch_checked testdata/blargg_ppu_tests \
+        "$url/blargg_ppu_tests_2005.09.15b" "\
+11c1de16c67795b247169819a34b9d4dd46165478d6de19d7cd6e7311e906a80  palette_ram.nes
+4a02958db36d1e1affb6e6b80d556e4a6840847cc42027d2c875fbe917db9f49  power_up_palette.nes
+81275795ea64dfe22f05e35ef3316e6cf84eba40fc9538fc637a08bf263a3110  sprite_ram.nes
+1a1d3ae8062ce0d4f1f3eafa35bf3c3e5df94fe198e7630a09678a60b03b73a0  vbl_clear_time.nes
+a0cde2a3c98d9f62afcba62d4e8f4f4228574ff96ce96fbfdc777e1393c16ee6  vram_access.nes"
+      fetch_checked testdata/ppu_read_buffer "$url/ppu_read_buffer" "\
+230a52fc557c098eba163801d1b6bbf9f57fe8c5ff79a3f968c804dedb1290ba  test_ppu_read_buffer.nes"
+      fetch_checked testdata/oam_read "$url/oam_read" "\
+f298973dabeb61ca35007445f7a615f77e87703c958c870986af83b1aabde926  oam_read.nes"
+      fetch_checked testdata/oam_stress "$url/oam_stress" "\
+95882d72a7acabe928fd277e3b3e0372f21ef3d41e36d7d8fb17fc017a356f70  oam_stress.nes"
+      fetch_checked testdata/cpu_dummy_writes "$url/cpu_dummy_writes" "\
+7c1d71a38b2e873d0874add8b823ff39b99151bb29f50096d8021787020c566c  cpu_dummy_writes_oam.nes
+f59ac329f4872277ccbeff9dd595b901d861af8d53e8a43dcca93bb86752a6b3  cpu_dummy_writes_ppumem.nes"
+      fetch_checked testdata/cpu_dummy_reads "$url/cpu_dummy_reads" "\
+db4f91b80c5fbc123e7dcb420fb7fea9b8a18613edf4de7f3d1e3ed95e3117c9  cpu_dummy_reads.nes"
+      fetch_checked testdata/cpu_exec_space "$url/cpu_exec_space" "\
+9f7f24d420033e032f5da0e1eb721cce1d843e032b31973acddb0255ef479251  test_cpu_exec_space_ppuio.nes"
+      fetch_checked testdata/mmc3_test "$url/mmc3_test" "\
+57c77c66edde8c45e17bda02691dd3c7fd0b270c1ec024dff4e11a7778dfaa37  1-clocking.nes
+89e1f16514aafeee90b5ab849dd73dbf1456dbd363ec2e3b798461125a33068a  2-details.nes
+dc6779b3d64e27b8d3b2b6dee7a1b528b9b6401ac0e6a9a1d5ab928dcd8ad6bb  3-A12_clocking.nes
+0474550dbf811bf1acda2178bf355edd5c100088479a09d881f84994c1690b82  4-scanline_timing.nes
+f714089b5d056a50d63854a8d13359914d20d6144d8b25e48f880116ae73d8fd  5-MMC3.nes
+e6bdbadf46cc4bf7b26e496ecab44e60a8b1279c1b9cf16df090c9832adf6943  6-MMC6.nes"
+      fetch_checked testdata/mmc3_irq_tests "$url/mmc3_irq_tests" "\
+699d0644bd2b6ff4c9ba598c9609f4a3da536594b6363585b2caf82cf337ac88  1.Clocking.nes
+0af95238b69806c072c28aed0fa8ad812157dfee928a6c9cea8d5420268baade  2.Details.nes
+3b936e1079f12bdc5e55aa82def017ddc76fd79e3879ff0478d41ca718302e7c  3.A12_clocking.nes
+3369e8f73a96ec97918c6c9440804a369a19256c57df91e62881555f21528894  4.Scanline_timing.nes
+6b662c2d08ee4094d89b6d1ddde330e47f81929fb642dc217b6e4c33f8926944  5.MMC3_rev_A.nes
+d8a2af42cdafe8046b36109e6f6ff71ca0d7f5d62c7d5953e0aa1d1828a86088  6.MMC3_rev_B.nes"
       ;;
     *)
       echo "unknown argument: $arg" >&2

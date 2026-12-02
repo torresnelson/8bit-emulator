@@ -109,8 +109,10 @@ fn save_state_replays_identically() {
     assert_eq!(record(&mut fresh, 20), original);
 }
 
-/// `state` (current version) rewritten in the layout of `version` 1,
-/// 2 or 3: version 3 lacked the DMC disable delay (a `u8` after the
+/// `state` (current version) rewritten in the layout of `version` 1
+/// to 4: version 4 lacked the `$4016` output register (a `u8` after the
+/// DMC disable delay; the running machine's is 0, like its OUT0, so
+/// the older layouts' derived value matches), version 3 lacked the DMC disable delay (a `u8` after the
 /// `PPUDATA` flag), version 2 stored DMC stall cycles (a `u32`, always
 /// 0 between steps) where version 3 stores the pending DMC DMA flag,
 /// the DMC start delay and whether the last cycle read `PPUDATA`, and
@@ -120,8 +122,13 @@ fn downgrade(state: &[u8], version: u16) -> Vec<u8> {
     let cpu_end = STATE_HEADER_SIZE + 2 + 5 + 8 + 2;
     let dmc = cpu_end + 2 + RAM_SIZE + 3;
     assert_eq!(state[dmc..dmc + 4], [0; 4], "nothing pending at the save");
+    assert_eq!(state[dmc + 4], 0, "`$4016` register");
     let mut old = state.to_vec();
     old[8..10].copy_from_slice(&version.to_le_bytes());
+    old.remove(dmc + 4);
+    if version == 4 {
+        return old;
+    }
     if version == 3 {
         old.remove(dmc + 3);
         return old;
@@ -134,10 +141,10 @@ fn downgrade(state: &[u8], version: u16) -> Vec<u8> {
 }
 
 #[test]
-fn version_1_to_3_states_still_load() {
+fn version_1_to_4_states_still_load() {
     let nes = running_nes();
     let state = nes.save_state();
-    for version in [1, 2, 3] {
+    for version in [1, 2, 3, 4] {
         let mut loaded = Nes::from_ines(&rom()).unwrap();
         loaded.load_state(&downgrade(&state, version)).unwrap();
         // The derived values match what the running machine had.

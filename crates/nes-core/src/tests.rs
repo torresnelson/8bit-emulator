@@ -1333,24 +1333,20 @@ fn dmc_dma_halt_reads_controllers_once() {
     assert_eq!(nes.bus.read(0x4016) & 1, 0, "Select, the third");
 }
 
-/// CPU cycles at the end of a program that starts a 17-byte DMC
-/// sample, waits `lead` (at least 2) cycles, NOPs after an `LDA $00`
-/// when odd, stops the sample with `STA $4015`, then runs NOPs: the
-/// same number of NOPs in all, so the instructions take the same
-/// cycles for every `lead` of one parity.
-fn cycles_with_dmc_stop_after(lead: usize) -> u64 {
+/// CPU cycles at the end of a program that runs `setup`, waits
+/// `lead` (at least 2) cycles, NOPs after an `LDA $00` when odd,
+/// writes `value` to `$4015` with `LDA #value; STA $4015`, then runs
+/// NOPs: the same number of NOPs in all, so the instructions take the
+/// same cycles for every `lead` of one parity.
+fn cycles_with_4015_write_after(setup: &[u8], lead: usize, value: u8) -> u64 {
     const NOPS: usize = 500;
-    let mut program = vec![
-        0xA9, 0x0F, 0x8D, 0x10, 0x40, // rate 54
-        0xA9, 0x01, 0x8D, 0x13, 0x40, // 17 bytes
-        0xA9, 0x10, 0x8D, 0x15, 0x40, // start
-    ];
+    let mut program = setup.to_vec();
     if lead & 1 == 1 {
         program.extend([0xA5, 0x00]);
     }
     let nops = (lead - 3 * (lead & 1)) / 2;
     program.extend(core::iter::repeat_n(0xEA, nops));
-    program.extend([0xA9, 0x00, 0x8D, 0x15, 0x40]); // stop
+    program.extend([0xA9, value, 0x8D, 0x15, 0x40]);
     program.extend(core::iter::repeat_n(0xEA, NOPS - nops));
     let end = 0x8000 + program.len() as u16;
     let mut nes = nes_with(ines(1, 1, 0, 0), &program);
@@ -1358,6 +1354,16 @@ fn cycles_with_dmc_stop_after(lead: usize) -> u64 {
         nes.step().unwrap();
     }
     nes.cpu.cycles
+}
+
+/// Cycles stolen by DMA for each `lead` from 2 up to 990 of
+/// [`cycles_with_4015_write_after`], relative to `lead` 2 or 3 (later
+/// writes leave too few NOPs for a DMA after them).
+fn stolen_by_4015_write(setup: &[u8], value: u8) -> Vec<i64> {
+    let base = [2, 3].map(|lead| cycles_with_4015_write_after(setup, lead, value));
+    (2..990)
+        .map(|lead| cycles_with_4015_write_after(setup, lead, value) as i64 - base[lead & 1] as i64)
+        .collect()
 }
 
 #[test]
@@ -1377,13 +1383,49 @@ fn dmc_stop_aborts_a_reload_dma_on_its_halt_cycle() {
     // RP2A03G, has the same sequence: 0 0 1 1 4 3 4 4. The sweep is
     // long because the first reload waits for the DMC timer's
     // power-on period (428 cycles) and 8 output bits.
-    let base = [2, 3].map(cycles_with_dmc_stop_after);
-    let stolen: Vec<i64> = (2..1000)
-        .map(|lead| cycles_with_dmc_stop_after(lead) as i64 - base[lead & 1] as i64)
-        .collect();
+    let start = [
+        0xA9, 0x0F, 0x8D, 0x10, 0x40, // rate 54
+        0xA9, 0x01, 0x8D, 0x13, 0x40, // 17 bytes
+        0xA9, 0x10, 0x8D, 0x15, 0x40, // start
+    ];
+    let stolen = stolen_by_4015_write(&start, 0x00);
     let first = stolen.iter().position(|&s| s != 0).unwrap();
     assert!(first >= 2, "{stolen:?}");
     assert_eq!(stolen[first..first + 6], [1, 1, 4, 3, 4, 4], "{stolen:?}");
+}
+
+#[test]
+fn dmc_one_byte_sample_ending_before_a_reload_aborts_its_dma() {
+    // Starting a 1-byte sample that does not loop, with the buffer
+    // empty, takes a 3-cycle load DMA. When the load ends the sample
+    // on the APU cycle before the output unit empties the buffer
+    // (the start write 8 or 9 cycles before that reload DMA would
+    // halt), the reload DMA still starts and is aborted after its
+    // halt cycle: 1 more cycle, for 2 neighbouring write cycles in
+    // each output byte (NESdev wiki, "DMA"; Fiskbit's implicit stop
+    // test; AccuracyCoin's "Implicit DMA Abort" keys 1 and 2, 0 then
+    // 1 1 then 0). The first reload waits for the DMC timer's
+    // power-on period (428 cycles) and 8 output bits, so the sweep
+    // reaches one such window.
+    let setup = [
+        0xA9, 0x0F, 0x8D, 0x10, 0x40, // rate 54, no loop
+        0xA9, 0x00, 0x8D, 0x13, 0x40, // 1 byte
+    ];
+    let stolen = stolen_by_4015_write(&setup, 0x10);
+    let first = stolen.iter().position(|&s| s != 0).expect("no aborted DMA");
+    assert_eq!(stolen[first..first + 3], [1, 1, 0], "{stolen:?}");
+    assert!(
+        stolen.iter().filter(|&&s| s != 0).count() == 2,
+        "{stolen:?}"
+    );
+
+    // A looping sample never stops, so it never aborts a DMA.
+    let looping = [
+        0xA9, 0x4F, 0x8D, 0x10, 0x40, // rate 54, loop
+        0xA9, 0x00, 0x8D, 0x13, 0x40, // 1 byte
+    ];
+    let stolen = stolen_by_4015_write(&looping, 0x10);
+    assert!(stolen.iter().all(|&s| s != 1), "{stolen:?}");
 }
 
 #[test]

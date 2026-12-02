@@ -1506,3 +1506,94 @@ fn sh_stores_and_with_high_byte_plus_one() {
     assert_eq!(step(&mut cpu, &mut bus), 6);
     assert_eq!(bus.mem[0x1002], 0x11);
 }
+
+/// RAM bus whose DMA wants `steal` cycles from the first read on or
+/// after `from` accesses; logs the address of every stolen cycle.
+struct DmaBus {
+    ram: Ram,
+    accesses: u32,
+    from: u32,
+    steal: usize,
+    stolen: [u16; 8],
+    len: usize,
+    irq_on_steal: bool,
+}
+
+impl Bus for DmaBus {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.accesses += 1;
+        self.ram.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, value: u8) {
+        self.accesses += 1;
+        self.ram.write(addr, value);
+    }
+
+    fn interrupt_lines(&mut self) -> Option<InterruptLines> {
+        Some(InterruptLines {
+            irq: self.irq_on_steal && self.len > 0,
+            nmi: false,
+        })
+    }
+
+    fn dma_cycle(&mut self, addr: u16) -> bool {
+        if self.accesses < self.from || self.len == self.steal {
+            return false;
+        }
+        self.stolen[self.len] = addr;
+        self.len += 1;
+        true
+    }
+}
+
+fn dma_bus(ram: Ram, from: u32, steal: usize) -> DmaBus {
+    DmaBus {
+        ram,
+        accesses: 0,
+        from,
+        steal,
+        stolen: [0; 8],
+        len: 0,
+        irq_on_steal: false,
+    }
+}
+
+#[test]
+fn dma_halts_on_a_read_and_counts_its_cycles() {
+    // LDA $1234: the DMA wants the bus from the third access (the
+    // operand's high byte) and halts that read, repeating its address.
+    let (mut cpu, mut ram) = setup(&[0xAD, 0x34, 0x12]);
+    ram.write(0x1234, 0x56);
+    let mut bus = dma_bus(ram, 2, 3);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 4 + 3);
+    assert_eq!(cpu.cycles, 7);
+    assert_eq!(cpu.a, 0x56);
+    assert_eq!(bus.stolen[..3], [ORG + 2; 3]);
+}
+
+#[test]
+fn dma_waits_for_a_read_cycle() {
+    // STA $10 then NOP: a DMA wanting the bus from the write (after two
+    // accesses) waits for the NOP's opcode fetch.
+    let (mut cpu, ram) = setup(&[0x85, 0x10, 0xEA]);
+    let mut bus = dma_bus(ram, 2, 4);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 3);
+    assert_eq!(bus.len, 0);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 2 + 4);
+    assert_eq!(bus.stolen[..4], [ORG + 2; 4]);
+}
+
+#[test]
+fn dma_cycles_poll_interrupts() {
+    // An IRQ that rises during a DMA halting a NOP's last read is seen
+    // by the NOP's poll (the stolen cycles come before that read).
+    let (mut cpu, ram) = setup(&[0xEA, 0xEA]);
+    cpu.p &= !INTERRUPT;
+    let mut bus = dma_bus(ram, 1, 2);
+    bus.irq_on_steal = true;
+    bus.ram.load(IRQ_VECTOR, &[0x00, 0x03]);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 2 + 2);
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.pc, 0x0300, "IRQ taken after the NOP");
+}

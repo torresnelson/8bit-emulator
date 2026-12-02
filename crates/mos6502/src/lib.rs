@@ -35,7 +35,10 @@
 //!   taken branch that stays in its page does not poll on its last
 //!   cycle, an NMI that arrives while `BRK` or an IRQ pushes the
 //!   return address takes over the vector, and an interrupt sequence
-//!   does not poll, so a handler's first instruction always runs.
+//!   does not poll, so a handler's first instruction always runs;
+//! - DMA that halts the CPU on read cycles ([`Bus::dma_cycle`]): the
+//!   stolen cycles count in [`Cpu::step`]'s result and poll interrupts
+//!   like any other cycle.
 //!
 //! Validated against Klaus Dormann's 6502 functional test, Bruce Clark's
 //! decimal mode test, Tom Harte's SingleStepTests (`nes6502` and `6502`:
@@ -109,6 +112,19 @@ pub trait Bus {
     /// [`Cpu::trigger_nmi`].
     fn interrupt_lines(&mut self) -> Option<InterruptLines> {
         None
+    }
+
+    /// Called before every read cycle of [`Cpu::step`], with the address
+    /// the CPU is about to read. A DMA unit that wants the bus (the NES
+    /// DMC sample fetch and OAM DMA) halts the CPU on a read: the bus
+    /// then runs one stolen cycle (repeating the read of `addr`, an
+    /// alignment cycle or the DMA's own access) and returns `true`, and
+    /// the CPU samples its interrupt inputs as after any cycle, counts
+    /// the cycle and calls again. Writes are never halted, so a DMA
+    /// waits for the CPU's next read. The default returns `false`.
+    fn dma_cycle(&mut self, addr: u16) -> bool {
+        let _ = addr;
+        false
     }
 }
 
@@ -218,6 +234,8 @@ pub struct Cpu {
     /// far. When an instruction ends, `polls[0]` decides whether an
     /// interrupt follows it.
     polls: [bool; 2],
+    /// Cycles stolen by [`Bus::dma_cycle`] during the current step.
+    stolen: u32,
 }
 
 impl Default for Cpu {
@@ -249,6 +267,7 @@ impl Cpu {
             nmi_line: false,
             irq_line: false,
             polls: [false; 2],
+            stolen: 0,
         }
     }
 
@@ -348,8 +367,17 @@ impl Cpu {
 
     /// Runs one instruction, or the interrupt sequence (NMI or IRQ) that
     /// the previous instruction's poll requested, and returns the cycles
-    /// taken.
+    /// taken, including cycles stolen by DMA ([`Bus::dma_cycle`]).
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<u32, Error> {
+        self.stolen = 0;
+        let result = self.run_one(bus);
+        let stolen = self.stolen;
+        self.cycles += u64::from(stolen);
+        result.map(|cycles| cycles + stolen)
+    }
+
+    /// [`Cpu::step`] without the stolen DMA cycles.
+    fn run_one(&mut self, bus: &mut impl Bus) -> Result<u32, Error> {
         if self.polls[0] {
             return Ok(self.hardware_interrupt(bus));
         }
@@ -384,8 +412,13 @@ impl Cpu {
         self.nmi_pending || (self.irq_line && !self.flag(INTERRUPT))
     }
 
-    /// One read cycle, then the interrupt sample at its end.
+    /// One read cycle, then the interrupt sample at its end. A DMA
+    /// halts the CPU here first; its stolen cycles sample the inputs too.
     fn read(&mut self, bus: &mut impl Bus, addr: u16) -> u8 {
+        while bus.dma_cycle(addr) {
+            self.end_cycle(bus);
+            self.stolen += 1;
+        }
         let value = bus.read(addr);
         self.end_cycle(bus);
         value

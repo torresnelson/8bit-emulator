@@ -9,8 +9,10 @@
 //! every other CPU cycle (APU cycles); the triangle, noise and DMC timers
 //! and the frame counter count CPU cycles. The DMC sample reader does not
 //! access memory itself: after each clock the bus asks
-//! [`Apu::dmc_fetch_address`], reads the byte and hands it back with
-//! [`Apu::dmc_fill`], stalling the CPU for [`DMC_STALL_CYCLES`].
+//! [`Apu::dmc_fetch_address`] whether it wants a byte, runs the DMA that
+//! halts the CPU (3 or 4 cycles, more around OAM DMA), reads
+//! [`Apu::dmc_address`] on its last cycle and hands the byte back with
+//! [`Apu::dmc_fill`].
 //!
 //! Audio: every CPU cycle the channel outputs go through the nonlinear
 //! mixer (lookup tables), are averaged over each output sample period (a
@@ -28,10 +30,6 @@ mod tests;
 pub const CPU_CLOCK_NTSC: f64 = 236_250_000.0 / 11.0 / 12.0;
 /// Output sample rate used until [`Apu::set_sample_rate`] is called.
 pub const DEFAULT_SAMPLE_RATE: f64 = 44_100.0;
-/// CPU cycles stolen by one DMC sample fetch. Hardware takes 1 to 4
-/// depending on what the CPU is doing (usually 3 or 4); this emulator
-/// always uses 4.
-pub const DMC_STALL_CYCLES: u32 = 4;
 /// Samples kept when nobody drains the buffer (about 0.7 s at 44.1 kHz);
 /// newer samples are dropped beyond it.
 pub const MAX_BUFFERED_SAMPLES: usize = 1 << 15;
@@ -433,6 +431,9 @@ struct Dmc {
     bits_remaining: u8,
     silence: bool,
     irq: bool,
+    /// CPU cycles until a `$4015` enable may request its first sample
+    /// byte (the "load" DMA), 0 when none is waiting.
+    start_delay: u8,
 }
 
 impl Dmc {
@@ -441,7 +442,12 @@ impl Dmc {
             irq_enabled: false,
             looping: false,
             rate: DMC_RATES[0],
-            timer: DMC_RATES[0] - 1,
+            // The rates are even, so this power-on phase fixes the
+            // parity of every output-unit step: a reload DMA is
+            // requested on an even CPU cycle and halts the CPU on the
+            // odd (put) one after it, 4 cycles in all. The other parity
+            // gives 3 and never lets blargg's DMC sync loops converge.
+            timer: DMC_RATES[0] - 2,
             level: 0,
             sample_addr: 0xC000,
             sample_len: 1,
@@ -452,6 +458,7 @@ impl Dmc {
             bits_remaining: 8,
             silence: true,
             irq: false,
+            start_delay: 0,
         }
     }
 
@@ -476,16 +483,26 @@ impl Dmc {
         self.bytes_remaining = self.sample_len;
     }
 
-    fn set_enabled(&mut self, enabled: bool) {
+    /// `$4015` bit 4, written on the CPU cycle that made the APU's
+    /// clock count `cycles`. Starting a sample waits until the second
+    /// APU cycle after the write to request its first byte, 2 or 3 CPU
+    /// cycles, so that DMA halts the CPU on a get cycle and takes 3
+    /// cycles, where a reload (the buffer emptied by the output unit)
+    /// halts on a put cycle and takes 4 (NESdev wiki, "DMA"; Mesen 2's
+    /// `_transferStartDelay`).
+    fn set_enabled(&mut self, enabled: bool, cycles: u64) {
         if !enabled {
             self.bytes_remaining = 0;
+            self.start_delay = 0;
         } else if self.bytes_remaining == 0 {
             self.restart();
+            self.start_delay = if cycles & 1 == 0 { 2 } else { 3 };
         }
     }
 
     fn fetch_address(&self) -> Option<u16> {
-        (self.buffer.is_none() && self.bytes_remaining > 0).then_some(self.addr)
+        (self.buffer.is_none() && self.bytes_remaining > 0 && self.start_delay == 0)
+            .then_some(self.addr)
     }
 
     fn fill(&mut self, value: u8) {
@@ -510,6 +527,7 @@ impl Dmc {
 
     /// CPU-cycle clock.
     fn clock_timer(&mut self) {
+        self.start_delay = self.start_delay.saturating_sub(1);
         if self.timer > 0 {
             self.timer -= 1;
             return;
@@ -770,7 +788,7 @@ impl Apu {
                 self.triangle.length.set_enabled(value & 0x04 != 0);
                 self.noise.length.set_enabled(value & 0x08 != 0);
                 self.dmc.irq = false;
-                self.dmc.set_enabled(value & 0x10 != 0);
+                self.dmc.set_enabled(value & 0x10 != 0, self.cycles);
             }
             0x4017 => {
                 self.frame_last_write = value;
@@ -793,7 +811,24 @@ impl Apu {
         self.dmc.fetch_address()
     }
 
-    /// Delivers the byte read for [`Apu::dmc_fetch_address`].
+    /// Cycles left before a started sample may request its first byte
+    /// (saved by the bus, see [`Nes::save_state`](crate::Nes)).
+    pub(crate) fn dmc_start_delay(&self) -> u8 {
+        self.dmc.start_delay
+    }
+
+    pub(crate) fn set_dmc_start_delay(&mut self, delay: u8) {
+        self.dmc.start_delay = delay;
+    }
+
+    /// Address of the DMC's next sample byte, read by the DMA's fetch
+    /// cycle even when the request is no longer wanted.
+    pub fn dmc_address(&self) -> u16 {
+        self.dmc.addr
+    }
+
+    /// Delivers the byte read for [`Apu::dmc_fetch_address`]; ignored
+    /// when no bytes remain (the DMC was disabled meanwhile).
     pub fn dmc_fill(&mut self, value: u8) {
         self.dmc.fill(value);
     }

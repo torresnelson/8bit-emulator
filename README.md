@@ -48,6 +48,8 @@ crates/
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
+    tests/dmc_dma_test.rs  blargg dmc_dma_during_read4 and sprdma_and_dmc_dma runners
+    tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
     examples/nestest.rs    run any .nes in nestest automation mode
     examples/nes-screenshot.rs render N frames headlessly to a PPM image
@@ -264,7 +266,7 @@ wc -l testdata/nestest/nestest.log   # 8991
 
 Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
 pinned mirror below; it also fetches `apu_test`, `mmc3`,
-`cpu_interrupts` and `ppu_vbl_nmi` without arguments). Mirror if those hosts are down:
+`cpu_interrupts`, `ppu_vbl_nmi` and `dmc_dma` without arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -556,6 +558,26 @@ scripts/fetch-nes-testdata.sh cpu_interrupts ppu_vbl_nmi
 cargo test --release -p nes-core --test interrupt_test -- --nocapture
 ```
 
+DMA timing ROMs (blargg, same commit, SHA-256 checked) feed
+`crates/nes-core/tests/dmc_dma_test.rs`, with the same expected-outcome
+lists. The `dmc_dma_during_read4` ROMs only print to the screen, which
+the runner reads from the nametable; `dma_2007_read` and
+`double_2007_read` print just a CRC, checked against the accepted
+values in their sources:
+
+| Suite | ROMs | Result | What it needs |
+|-------|------|--------|---------------|
+| `dmc_dma_during_read4` | `dma_2007_read`, `dma_2007_write`, `dma_4016_read`, `double_2007_read`, `read_write_2007` | 4 / 5 | DMC DMA halting the CPU on a read inside the instruction (writes delay it), the halt and dummy cycles repeating the read (`$2007` increments, one extra controller shift); `double_2007_read` fails (CRC `D84F6815`): the PPU counts both reads of a back-to-back `$2007` pair |
+| `sprdma_and_dmc_dma` | `sprdma_and_dmc_dma`, `sprdma_and_dmc_dma_512` | 2 / 2 | DMC and OAM DMA in one get/put cycle stream: a DMC fetch wins a get cycle (+2 in the middle of an OAM DMA, +1 or +3 at its end), 4-cycle reloads, 3-cycle starts after `$4015` |
+
+```sh
+scripts/fetch-nes-testdata.sh dmc_dma
+cargo test --release -p nes-core --test dmc_dma_test -- --nocapture
+```
+
+The `dmc_tests` ROMs of that repository are not run: they only play
+sounds for a listener to judge.
+
 Headless rendering, handy for debugging and for recording test hashes:
 
 ```sh
@@ -630,10 +652,12 @@ cargo test -p nes-core --test apu_test -- --nocapture
 
 APU limitations:
 
-- A DMC sample fetch always stalls the CPU 4 cycles (hardware: 1 to 4
-  depending on the CPU cycle it lands on), and the stall is applied after the
-  current instruction instead of in the middle of it. The fetch's extra reads
-  of `$4016`/`$2007` (the DMC/controller conflict) are not modeled.
+- DMC DMA halts the CPU inside the instruction, on the right cycle,
+  and repeats the halted read (NESdev wiki "DMA", Mesen 2's model).
+  Not modeled: aborting a DMA by disabling the DMC just as it halts
+  (the request is dropped only before the halt), the 2A03 reading its
+  own `$4015-$4017` registers when the DMA fetch is halted on one of
+  them, and PAL and Famicom controller behavior.
 - Triangle periods 0 and 1 freeze the sequencer instead of producing an
   ultrasonic tone (common practice; it avoids aliasing).
 - Not modeled: reading `$4015` on the same cycle the frame IRQ is set, the

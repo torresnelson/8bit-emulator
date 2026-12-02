@@ -390,6 +390,12 @@ fn dmc_registers_and_enable() {
     assert_eq!(apu.dmc_fetch_address(), None);
     apu.write_register(0x4015, 0x10);
     assert_eq!(apu.peek_status() & 0x10, 0x10);
+    // The first byte is requested in the second APU cycle after the
+    // write: 2 CPU cycles after one on an even APU count, else 3.
+    assert_eq!(apu.dmc_fetch_address(), None);
+    apu.clock();
+    assert_eq!(apu.dmc_fetch_address(), None);
+    apu.clock();
     assert_eq!(apu.dmc_fetch_address(), Some(0xFFC0));
     apu.dmc_fill(0x55);
     assert_eq!(apu.dmc_fetch_address(), None, "buffer is full");
@@ -404,7 +410,7 @@ fn dmc_address_wraps_to_8000_and_irq_at_end() {
     dmc.write(0, 0x80); // IRQ enabled
     dmc.write(2, 0xFF);
     dmc.write(3, 0x04); // 65 bytes from $FFC0
-    dmc.set_enabled(true);
+    dmc.set_enabled(true, 0);
     for _ in 0..64 {
         dmc.fill(0);
         dmc.buffer = None;
@@ -424,7 +430,7 @@ fn dmc_loop_restarts_without_irq() {
     dmc.write(0, 0xC0); // IRQ + loop
     dmc.write(2, 0x00);
     dmc.write(3, 0x00); // 1 byte from $C000
-    dmc.set_enabled(true);
+    dmc.set_enabled(true, 0);
     dmc.fill(0xAA);
     assert!(!dmc.irq);
     assert_eq!((dmc.addr, dmc.bytes_remaining), (0xC000, 1));
@@ -436,7 +442,7 @@ fn dmc_output_unit_moves_level_by_two_and_clamps() {
     dmc.write(0, 0x0F); // rate 54
     dmc.write(1, 0x7E); // level 126
     dmc.write(3, 0x00);
-    dmc.set_enabled(true);
+    dmc.set_enabled(true, 0);
     dmc.fill(0b0000_0011);
     // Finish the current (silent) output cycle so the byte is loaded.
     while dmc.silence {
@@ -597,17 +603,18 @@ fn dmc_fetch_reads_rom_and_stalls_the_cpu() {
         0xEA, // NOP
     ];
     let mut nes = nes_with(&program, &[], 0xEA);
-    // The fetch happens on the first APU tick after the $4015 write,
-    // during the NOP.
     let mut taken = 0;
-    for _ in 0..6 {
+    for _ in 0..7 {
         taken += nes.step().unwrap();
     }
     // The byte is in the buffer, or already in the output shift register.
     let dmc = &nes.bus.apu.dmc;
     assert!(dmc.buffer == Some(0xA9) || dmc.shift == 0xA9);
     assert_eq!(nes.bus.apu.peek_status() & 0x10, 0);
-    assert_eq!(taken, 2 + 4 + 4 + 2 + 4 + 2 + DMC_STALL_CYCLES);
+    // The $4015 write lands on cycle 22 (even), so the request comes 3
+    // cycles later (25), after the NOP, and halts the next NOP's opcode
+    // fetch on 26 (a get cycle): halt, dummy (27), fetch (28).
+    assert_eq!(taken, 2 + 4 + 4 + 2 + 4 + 2 + 2 + 3);
     assert_eq!(nes.cpu.cycles, 7 + u64::from(taken));
     assert_eq!(nes.bus.apu.cycles(), nes.cpu.cycles);
 }

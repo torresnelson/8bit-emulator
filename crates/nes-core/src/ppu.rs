@@ -168,8 +168,17 @@ pub struct Ppu {
     // Sprite evaluation (dots 1-256) and fetch (dots 257-320).
     /// Secondary OAM: the up to 8 sprites found for the next line.
     oam2: [u8; 32],
-    /// Secondary OAM address during evaluation; 32 once it is full.
+    /// Secondary OAM address (5 bits).
     oam2_addr: u8,
+    /// The "OAM2 overflowed" flag: raised when `oam2_addr` wraps (a
+    /// full secondary OAM, or the end of the sprite fetches on dot
+    /// 321), and while raised `oam2_addr` cannot be incremented.
+    /// Cleared when rendering is on at dots 63, 255 and 339
+    /// (AccuracyCoin "Frozen OAM2 Increment").
+    oam2_overflow: bool,
+    /// Rendering was on at dot 255: dot 256 clears `oam2_overflow`
+    /// once evaluation is done with it.
+    oam2_unfreeze: bool,
     /// The OAM read buffer: the last byte evaluation read (`$FF` during
     /// the secondary OAM clear) or, from dot 257 on, the secondary OAM
     /// byte at `oam2_addr`. `OAMDATA` reads during rendering return it.
@@ -251,6 +260,8 @@ impl Ppu {
             at_shift_hi: 0,
             oam2: [0xFF; 32],
             oam2_addr: 0,
+            oam2_overflow: false,
+            oam2_unfreeze: false,
             oam_latch: 0xFF,
             eval_n: 0,
             eval_m: 0,
@@ -723,17 +734,33 @@ impl Ppu {
         line.wrapping_sub(u16::from(y)) < self.sprite_height()
     }
 
+    /// Steps the secondary OAM address unless the "OAM2 overflowed"
+    /// flag freezes it; wrapping raises the flag.
+    fn increment_oam2_addr(&mut self) {
+        if !self.oam2_overflow {
+            self.oam2_addr = (self.oam2_addr + 1) & 31;
+            self.oam2_overflow = self.oam2_addr == 0;
+        }
+    }
+
     /// The sprite half of a rendered dot on a visible or pre-render line
     /// (NESdev "PPU sprite evaluation"): secondary OAM clear on dots
     /// 1-64, evaluation on 65-256 (neither on the pre-render line),
     /// pattern fetches on 257-320 and arming the X counters on 339.
     fn sprite_dot(&mut self, dot: u16, pre_render: bool, cart: &mut Cartridge) {
+        if dot == 63 {
+            self.oam2_overflow = false;
+        }
+        if dot == 255 {
+            self.oam2_unfreeze = true;
+        }
         match dot {
             1..=64 if !pre_render => {
                 // Evaluation's reads are forced to $FF, so its writes
                 // fill secondary OAM with $FF, one byte per 2 dots.
                 self.oam_latch = 0xFF;
-                self.oam2[usize::from((dot - 1) >> 1)] = 0xFF;
+                self.oam2_addr = ((dot - 1) >> 1) as u8;
+                self.oam2[usize::from(self.oam2_addr)] = 0xFF;
             }
             65..=256 if !pre_render => self.evaluate_dot(dot),
             // The pre-render line evaluates nothing, so the next line has
@@ -744,14 +771,25 @@ impl Ppu {
                 self.fetch_sprite_dot(dot, pre_render, cart);
             }
             321..=340 => {
-                self.oam_latch = self.oam2[0];
+                // The fetches' last increment, on dot 321, wraps the
+                // address and raises the overflow flag; dot 339 resets
+                // both.
+                if dot == 321 {
+                    self.increment_oam2_addr();
+                }
                 if dot == 339 {
+                    self.oam2_addr = 0;
+                    self.oam2_overflow = false;
                     for unit in &mut self.sprite_units {
                         unit.counting = true;
                     }
                 }
+                self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
             }
             _ => {}
+        }
+        if dot == 256 && core::mem::take(&mut self.oam2_unfreeze) {
+            self.oam2_overflow = false;
         }
     }
 
@@ -781,14 +819,14 @@ impl Ppu {
         let line = self.scanline;
         if self.eval_done {
             self.eval_n = (self.eval_n + 1) & 0x3F;
-            if self.oam2_addr >= 32 {
-                self.oam_latch = self.oam2[usize::from(self.oam2_addr & 31)];
+            if self.oam2_overflow {
+                self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
             }
         } else {
             if !self.eval_in_range && self.sprite_in_range(line, self.oam_latch) {
                 self.eval_in_range = true;
             }
-            if self.oam2_addr < 32 {
+            if !self.oam2_overflow {
                 // Every Y is copied; only an in-range sprite advances.
                 self.oam2[usize::from(self.oam2_addr)] = self.oam_latch;
                 if self.eval_in_range {
@@ -796,7 +834,7 @@ impl Ppu {
                         self.sprite_zero_next = true;
                     }
                     self.eval_m += 1;
-                    self.oam2_addr += 1;
+                    self.increment_oam2_addr();
                     if self.eval_m == 4 {
                         self.eval_m = 0;
                         self.next_eval_sprite();
@@ -814,7 +852,7 @@ impl Ppu {
                     self.next_eval_sprite();
                 }
             } else {
-                self.oam_latch = self.oam2[usize::from(self.oam2_addr & 31)];
+                self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
                 if self.eval_in_range {
                     self.status |= status::SPRITE_OVERFLOW;
                     self.eval_m += 1;
@@ -852,7 +890,12 @@ impl Ppu {
     /// One dot of the sprite fetches (dots 257-320, rendering on): per
     /// 8-dot slot, two garbage nametable fetches while Y, tile,
     /// attributes and X come from secondary OAM, then the pattern low
-    /// and high bytes. The range check is made again here, with the
+    /// and high bytes. Secondary OAM is read at `oam2_addr`, reset on
+    /// dot 257 and stepped on the slot's dots 2-4 and on the next
+    /// slot's first dot (AccuracyCoin's sprite fetch notes), so a
+    /// frozen address fetches byte 0 for every field of every slot, and
+    /// dots spent in forced blank leave it behind (AccuracyCoin "Frozen
+    /// OAM2 Increment", "Misaligned OAM2 Address"). The range check is made again here, with the
     /// sprite height of the slot's fifth dot, so changing it during
     /// HBlank affects only the slots not fetched yet (AccuracyCoin
     /// "Suddenly Resize Sprite"); an out-of-range slot loads a
@@ -866,8 +909,11 @@ impl Ppu {
         let step = offset % 8;
         if dot == 257 {
             self.sprite_zero_line = self.sprite_zero_next;
+            self.oam2_addr = 0;
+        } else if matches!((dot - 258) % 8, 0..=2 | 7) {
+            self.increment_oam2_addr();
         }
-        let byte = self.oam2[slot * 4 + usize::from(step.min(3))];
+        let byte = self.oam2[usize::from(self.oam2_addr)];
         self.oam_latch = byte;
         match step {
             0 => {
@@ -1105,6 +1151,8 @@ impl Ppu {
     fn save_sprite_state(&self, w: &mut StateWriter) {
         w.write_array(&self.oam2);
         w.write_u8(self.oam2_addr);
+        w.write_bool(self.oam2_overflow);
+        w.write_bool(self.oam2_unfreeze);
         w.write_u8(self.oam_latch);
         w.write_u8(self.eval_n);
         w.write_u8(self.eval_m);
@@ -1132,7 +1180,9 @@ impl Ppu {
     fn load_sprite_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
         r.read_array_into(&mut self.oam2)?;
         self.oam2_addr = r.read_u8()?;
-        ensure(self.oam2_addr <= 32, "PPU secondary OAM address")?;
+        ensure(self.oam2_addr < 32, "PPU secondary OAM address")?;
+        self.oam2_overflow = r.read_bool()?;
+        self.oam2_unfreeze = r.read_bool()?;
         self.oam_latch = r.read_u8()?;
         self.eval_n = r.read_u8()?;
         self.eval_m = r.read_u8()?;
@@ -1209,6 +1259,8 @@ impl Ppu {
         self.sprite_zero_next = false;
         self.oam2 = [0xFF; 32];
         self.oam2_addr = 0;
+        self.oam2_overflow = false;
+        self.oam2_unfreeze = false;
         self.oam_latch = 0xFF;
         self.eval_n = 0;
         self.eval_m = 0;

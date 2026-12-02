@@ -207,3 +207,60 @@ fn rendering_changes_reach_the_pipelines_one_dot_late() {
     ppu.tick(&mut cart);
     assert_eq!(ppu.vram_addr(), v, "no fetches either");
 }
+
+#[test]
+fn full_secondary_oam_freezes_its_address_for_the_fetches() {
+    let (mut ppu, mut cart) = sprite_setup();
+    // Tile $30 solid color 1; tile 0 empty.
+    for row in 0..8 {
+        cart.chr_write(0x300 + row, 0xFF);
+        cart.chr_write(row, 0);
+        cart.chr_write(8 + row, 0);
+    }
+    // Sprite 0 has the empty tile; byte 0 ($30) read as every field
+    // gives Y = 48, tile $30, attributes $30 and X = 48. Seven more
+    // sprites fill secondary OAM on line 48.
+    set_sprite(&mut ppu, &mut cart, 0, [0x30, 0, 0x30, 0x30]);
+    for n in 1..8 {
+        set_sprite(&mut ppu, &mut cart, n, [0x30, 0, 0, 200]);
+    }
+    render(&mut ppu, &mut cart);
+    assert_eq!(pixel(&ppu, 48, 49), BACKDROP, "normal fetch: empty tile");
+
+    // Off after line 48's evaluation filled secondary OAM (raising the
+    // flag), back on for dot 257 of line 50: dot 255 was in forced
+    // blank, so the flag stays and every fetch reads byte 0.
+    tick_until(&mut ppu, &mut cart, 48, 245);
+    ppu.write_register(1, 0, &mut cart);
+    tick_until(&mut ppu, &mut cart, 50, 256);
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    tick_until(&mut ppu, &mut cart, 52, 0);
+    assert_eq!(pixel(&ppu, 48, 51), RED);
+    assert_eq!(pixel(&ppu, 47, 51), BACKDROP);
+}
+
+#[test]
+fn oam2_address_pauses_in_forced_blank_during_the_fetches() {
+    let (mut ppu, mut cart) = sprite_setup();
+    // AccuracyCoin's layout: sprites 0-7 are Y = n, then $n1-$n3 with
+    // n in the high 3 bits, all in range on line 7.
+    for n in 0..8u8 {
+        let hi = n << 5;
+        set_sprite(&mut ppu, &mut cart, n, [n, hi | 1, hi | 2, hi | 3]);
+    }
+    tick_until(&mut ppu, &mut cart, 7, 333);
+    assert_eq!(
+        ppu.read_register(4, &mut cart),
+        0x00,
+        "address wrapped to 0"
+    );
+    // Next frame, off for dots 269-286 of line 7: 8 increments are
+    // lost, so the fetches end on address $18 (sprite 6's Y).
+    tick_until(&mut ppu, &mut cart, 8, 0);
+    tick_until(&mut ppu, &mut cart, 7, 268);
+    ppu.write_register(1, 0, &mut cart);
+    tick_until(&mut ppu, &mut cart, 7, 286);
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    tick_until(&mut ppu, &mut cart, 7, 333);
+    assert_eq!(ppu.read_register(4, &mut cart), 0x06);
+}

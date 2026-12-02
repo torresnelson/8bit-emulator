@@ -607,7 +607,7 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 133 pass and 19 are known
+tests that only print the power-on state): 135 pass and 17 are known
 failures; none needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
@@ -629,7 +629,7 @@ frames, 3.7 s).
 | Sprite Evaluation (18) | 8 | 6 | `$2002` flag timing (1), OAM Corruption (2) |
 | PPU Misc. (19) | 7 | 3 | Address `$2004` behavior (4), `$2007` read w/ rendering (2), `$2004` and `$2007` Stress Tests (2) |
 | Advanced Background Evaluation (20) | 5 | 2 | BG Serial In, ALE + Read, Hybrid Addresses (2) |
-| Advanced Sprite Evaluation (21) | 4 | 2 | Frozen OAM2 Increment (2), Misaligned OAM2 Address (4) |
+| Advanced Sprite Evaluation (21) | 4 | 4 | |
 
 Notes on the passing DMA and APU pages: `Explicit DMA Abort` needs a
 `$4015` stop to take effect 2 or 3 cycles after the write, and one
@@ -753,9 +753,10 @@ Limitations:
   `vbl_nmi_timing` ROMs were not re-checked, and mid-scanline
   `PPUMASK` effects can be a few pixels off (`scanline.nes`).
 - Sprites are evaluated and fetched dot by dot (including the buggy
-  diagonal overflow scan), but `PPUMASK` takes effect at once rather
-  than after the hardware's 2-3 dot delay, and `OAMDATA` reads during
-  rendering only return the OAM bus on dots 321-340.
+  diagonal overflow scan). A `PPUMASK` write reaches the fetches one
+  dot after it lands, a fixed stand-in for the hardware's 2-3 dot,
+  alignment-dependent delay, and `OAMDATA` reads during rendering only
+  return the OAM bus on dots 321-340.
 - Not modeled: PPU open-bus decay (`ppu_open_bus` fails), the power-up
   register warm-up period, color emphasis bits, writes to
   `OAMDATA`/`PPUDATA` during rendering and PAL timing.

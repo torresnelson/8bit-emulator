@@ -454,15 +454,8 @@ const SPRITE_EVAL_PAGE: Page = Page {
         // PPUs give `$05`).
         ("Sprites On Scanline 0", 0x484, Expect::Exact(0x09)),
         ("Stale Sprite Shift Regs", 0x48F, Expect::Pass),
-        // Error 2: "If the "OAM2 Overflowed Flag" is raised, the OAM2
-        // Address cannot be incremented."
-        ("Frozen OAM2 Increment", 0x493, Expect::Fail(0x0A)),
-        // Error 4 (README error 3): "If rendering is disabled
-        // temporarily during sprite fetch and quickly re-enabled, then
-        // the OAM2 Address did not increment while rendering was
-        // disabled", so a `$2004` read on dots 321-340 reads another
-        // OAM2 address.
-        ("Misaligned OAM2 Address", 0x495, Expect::Fail(0x12)),
+        ("Frozen OAM2 Increment", 0x493, Expect::Pass),
+        ("Misaligned OAM2 Address", 0x495, Expect::Pass),
     ],
 };
 

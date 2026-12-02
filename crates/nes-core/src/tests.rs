@@ -1417,6 +1417,38 @@ fn oam_dma_from_page_40_reads_open_bus() {
     assert_eq!(pad_bit(&mut nes, 0x4016), 1, "A: pad not clocked");
 }
 
+#[test]
+fn oam_dma_writes_drive_the_data_bus() {
+    // AccuracyCoin's "APU Register Activation" test 5: the CPU halts on
+    // `$4001` (a `STA $4014` run from `$3FFE`), so the copy of page
+    // `$50`, which nothing drives, reads `$4015-$4017` at every `$xx15-
+    // $xx17`. Each OAM write puts the copied byte on the bus, and the
+    // next open bus read or port read (bits 5-7) sees it: after the
+    // second `$4015` read (`$00`, its frame IRQ flag acknowledged) the
+    // bus is `$00`, not the `$40` left by the reads before it.
+    let mut nes = nes_for_dma_conflicts(0, &[]);
+    nes.bus.write(0x4015, 0x04);
+    nes.bus.write(0x4008, 0xFF);
+    nes.bus.write(0x400B, 0xF0);
+    nes.bus.in_instruction = true;
+    nes.bus.write(0x4014, 0x50);
+    nes.bus.open_bus = 0x50;
+    let mut cycles = 0;
+    while nes.bus.dma_cycle(0x4001) {
+        cycles += 1;
+    }
+    assert!((513..=514).contains(&cycles), "{cycles} cycles");
+    let oam = nes.bus.ppu.oam();
+    // Bits 2-4 of every attribute byte (`$xx02`) do not exist.
+    let row = |r: usize| [oam[r], oam[r + 1], oam[r + 3]];
+    assert_eq!(row(0x00), [0x50; 3]);
+    assert_eq!(oam[0x15..0x18], [0x44, 0x41, 0x40], "status, A, pad 2");
+    assert_eq!(row(0x18), [0x40; 3]);
+    assert_eq!(oam[0x35..0x38], [0x04, 0x00, 0x00], "status, B, pad 2");
+    assert_eq!(row(0x38), [0x00; 3]);
+    assert_eq!(nes.bus.open_bus, 0x00, "a BRK at $4001");
+}
+
 /// CPU cycles at the end of a program that runs `setup`, waits
 /// `lead` (at least 2) cycles, NOPs after an `LDA $00` when odd,
 /// writes `value` to `$4015` with `LDA #value; STA $4015`, then runs

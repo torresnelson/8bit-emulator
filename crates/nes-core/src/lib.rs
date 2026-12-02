@@ -509,6 +509,14 @@ impl NesBus {
     /// waits for its halt and dummy cycles, which OAM DMA cycles also
     /// count as, and wins a get cycle over OAM DMA. Other cycles repeat
     /// the CPU's read.
+    ///
+    /// An OAM write is a `$2004` write on the external bus: like a CPU
+    /// write it drives the byte onto the data bus, so the next open
+    /// bus read sees it. This matters when the byte was read from an
+    /// internal register (`$4015` drives only the internal bus): with
+    /// the CPU halted on `$40xx`, a copy from an undriven page reads
+    /// the status, then a port read takes bits 5-7 from it
+    /// (AccuracyCoin's "APU Register Activation" answer key).
     fn run_dma_cycle(&mut self, addr: u16) {
         let get = (self.step_start + u64::from(self.cycle)) & 1 == 0;
         let dmc_ready = self.dmc_dma && !self.dma_halt && !self.dma_dummy;
@@ -540,6 +548,7 @@ impl NesBus {
                     oam.value = self.dma_read(src, addr);
                 } else {
                     self.sync_ppu(WRITE_DOT);
+                    self.open_bus = oam.value;
                     self.ppu.write_oam(oam.value);
                 }
                 oam.count += 1;

@@ -1333,6 +1333,59 @@ fn dmc_dma_halt_reads_controllers_once() {
     assert_eq!(nes.bus.read(0x4016) & 1, 0, "Select, the third");
 }
 
+/// CPU cycles at the end of a program that starts a 17-byte DMC
+/// sample, waits `lead` (at least 2) cycles, NOPs after an `LDA $00`
+/// when odd, stops the sample with `STA $4015`, then runs NOPs: the
+/// same number of NOPs in all, so the instructions take the same
+/// cycles for every `lead` of one parity.
+fn cycles_with_dmc_stop_after(lead: usize) -> u64 {
+    const NOPS: usize = 500;
+    let mut program = vec![
+        0xA9, 0x0F, 0x8D, 0x10, 0x40, // rate 54
+        0xA9, 0x01, 0x8D, 0x13, 0x40, // 17 bytes
+        0xA9, 0x10, 0x8D, 0x15, 0x40, // start
+    ];
+    if lead & 1 == 1 {
+        program.extend([0xA5, 0x00]);
+    }
+    let nops = (lead - 3 * (lead & 1)) / 2;
+    program.extend(core::iter::repeat_n(0xEA, nops));
+    program.extend([0xA9, 0x00, 0x8D, 0x15, 0x40]); // stop
+    program.extend(core::iter::repeat_n(0xEA, NOPS - nops));
+    let end = 0x8000 + program.len() as u16;
+    let mut nes = nes_with(ines(1, 1, 0, 0), &program);
+    while nes.cpu.pc != end {
+        nes.step().unwrap();
+    }
+    nes.cpu.cycles
+}
+
+#[test]
+fn dmc_stop_aborts_a_reload_dma_on_its_halt_cycle() {
+    // The `$4015` write moves 1 cycle per `lead` against the first
+    // reload DMA, which halts on a put cycle H and takes 4 cycles.
+    // The stop takes effect 2 cycles after a write on a put cycle, 3
+    // after one on a get, at the start of a put cycle (NESdev wiki,
+    // "DMA"; Mesen 2's `_disableDelay`). By write cycle:
+    // - up to H-4: the request never happens, 0 cycles;
+    // - H-3 and H-2: it lands on the halt cycle, the DMA stops after
+    //   it, 1 cycle;
+    // - H-1: it lands after the halt, the whole DMA runs, 4;
+    // - H: the write delays the halt to a get cycle, 3;
+    // - later: the DMA ran before the write, 4.
+    // AccuracyCoin's "Explicit DMA Abort" answer key, measured on an
+    // RP2A03G, has the same sequence: 0 0 1 1 4 3 4 4. The sweep is
+    // long because the first reload waits for the DMC timer's
+    // power-on period (428 cycles) and 8 output bits.
+    let base = [2, 3].map(cycles_with_dmc_stop_after);
+    let stolen: Vec<i64> = (2..1000)
+        .map(|lead| cycles_with_dmc_stop_after(lead) as i64 - base[lead & 1] as i64)
+        .collect();
+    let first = stolen.iter().position(|&s| s != 0).unwrap();
+    assert!(first >= 2, "{stolen:?}");
+    assert_eq!(stolen[first..first + 6], [1, 1, 4, 3, 4, 4], "{stolen:?}");
+}
+
 #[test]
 fn controller_shifts_buttons_in_order() {
     let mut nes = nes_with(ines(1, 1, 0, 0), &[]);

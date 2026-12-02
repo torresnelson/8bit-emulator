@@ -113,8 +113,9 @@ pub const WRITE_DOT: u32 = 1;
 /// changes. Version 2 added the CPU's NMI line level and poll result,
 /// version 3 a pending DMC DMA request, the DMC's start delay and
 /// whether the last cycle read `PPUDATA`, in place of the DMC stall
-/// cycles; version 1 and 2 states still load.
-pub const SAVE_STATE_VERSION: u16 = 3;
+/// cycles, version 4 the DMC's `$4015` disable delay; versions 1 to 3
+/// still load.
+pub const SAVE_STATE_VERSION: u16 = 4;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -205,6 +206,9 @@ pub struct NesBus {
     dma_halt: bool,
     /// The DMC DMA still needs its dummy cycle (`_needDummyRead`).
     dma_dummy: bool,
+    /// A `$4015` disable caught the DMC DMA on or after its halt cycle
+    /// (`_abortDmcDma`): it stops before its next cycle.
+    dmc_abort: bool,
     /// The CPU is halted: the DMA unit runs the cycles.
     dma_active: bool,
     /// OAM DMA in progress.
@@ -238,6 +242,7 @@ impl NesBus {
             dmc_dma: false,
             dma_halt: false,
             dma_dummy: false,
+            dmc_abort: false,
             dma_active: false,
             oam_dma: None,
             cycle: 0,
@@ -294,10 +299,33 @@ impl NesBus {
     /// on its next read (NESdev wiki, "APU DMC" and "DMA").
     fn tick_apu(&mut self) {
         self.apu.clock();
+        if self.apu.take_dmc_dma_stop() {
+            self.stop_dmc_dma();
+        }
         if !self.dmc_dma && self.apu.dmc_fetch_address().is_some() {
             self.dmc_dma = true;
             self.dma_halt = true;
             self.dma_dummy = true;
+        }
+    }
+
+    /// A `$4015` disable taking effect (Mesen 2's `StopDmcTransfer`): a
+    /// DMC DMA that has not halted the CPU yet, because the CPU is
+    /// writing or has not reached a read, is dropped; one that has (the
+    /// disable landed on its halt cycle, or later) is aborted before its
+    /// next cycle. Only an abort on the halt cycle cuts it short: later,
+    /// its fetch happens but the byte is dropped (no bytes remain).
+    fn stop_dmc_dma(&mut self) {
+        if !self.dmc_dma {
+            return;
+        }
+        if self.dma_halt {
+            self.dmc_dma = false;
+            self.dma_dummy = false;
+            // A pending OAM DMA still needs the halt.
+            self.dma_halt = self.dma_page.is_some();
+        } else {
+            self.dmc_abort = true;
         }
     }
 
@@ -367,8 +395,15 @@ impl NesBus {
     fn run_dma_cycle(&mut self, addr: u16) {
         let get = (self.step_start + u64::from(self.cycle)) & 1 == 0;
         let dmc_ready = self.dmc_dma && !self.dma_halt && !self.dma_dummy;
-        // The cycle starts: it serves as the halt or dummy cycle.
-        if self.dma_halt {
+        // The cycle starts: it serves as the halt or dummy cycle. An
+        // aborted DMC DMA stops, though a fetch it was ready for still
+        // happens.
+        if self.dmc_abort {
+            self.dmc_abort = false;
+            self.dmc_dma = false;
+            self.dma_dummy = false;
+            self.dma_halt = false;
+        } else if self.dma_halt {
             self.dma_halt = false;
         } else {
             self.dma_dummy = false;
@@ -380,6 +415,7 @@ impl NesBus {
                 let value = self.read_cycle(fetch);
                 self.apu.dmc_fill(value);
                 self.dmc_dma = false;
+                self.dmc_abort = false;
             }
             Some(mut oam) if get || oam.count & 1 == 1 => {
                 if get {
@@ -423,13 +459,6 @@ impl Bus for NesBus {
             }
             0x4000..=0x4013 | 0x4015 | 0x4017 => {
                 self.apu.write_register(addr, value);
-                // Disabling the DMC drops a request that has not halted
-                // the CPU yet.
-                if self.dmc_dma && !self.dma_active && self.apu.dmc_fetch_address().is_none() {
-                    self.dmc_dma = false;
-                    self.dma_dummy = false;
-                    self.dma_halt = self.dma_page.is_some();
-                }
             }
             0x4000..=0x5FFF => {}
             _ => self.cartridge.cpu_write(addr, value),
@@ -474,7 +503,17 @@ impl Bus for NesBus {
                 });
             }
             self.start_cycle();
-            self.repeat_read(addr, true);
+            // A DMC DMA aborted on its halt cycle leaves just that cycle;
+            // the controller ports skip its read, as the CPU's read
+            // follows at once and they see both as one.
+            if !(self.dmc_abort && matches!(addr, 0x4016 | 0x4017)) {
+                self.repeat_read(addr, true);
+            }
+            if self.dmc_abort {
+                self.dmc_abort = false;
+                self.dmc_dma = false;
+                self.dma_dummy = false;
+            }
             return true;
         }
         if !self.dmc_dma && self.oam_dma.is_none() {
@@ -508,16 +547,20 @@ impl NesBus {
             ensure(r.read_u32()? <= 16, "DMC stall")?;
             (false, 0, false)
         };
+        let disable_delay = if version >= 4 { r.read_u8()? } else { 0 };
         ensure(start_delay <= 3, "DMC start delay")?;
+        ensure(disable_delay <= 3, "DMC disable delay")?;
         self.dmc_dma = dmc_dma;
         // Between steps a DMA can only be waiting for its halt cycle.
         self.dma_halt = self.dmc_dma || dma;
         self.dma_dummy = self.dmc_dma;
+        self.dmc_abort = false;
         self.dma_active = false;
         self.oam_dma = None;
         self.ppu.load(r)?;
         self.apu.load(r)?;
         self.apu.set_dmc_start_delay(start_delay);
+        self.apu.set_dmc_disable_delay(disable_delay);
         for pad in &mut self.controllers {
             pad.load(r)?;
         }
@@ -545,6 +588,8 @@ impl Snapshot for NesBus {
         w.write_bool(self.dmc_dma);
         w.write_u8(self.apu.dmc_start_delay());
         w.write_bool(self.ppudata_read.is_some_and(|c| c + 1 == self.now()));
+        // Version 4.
+        w.write_u8(self.apu.dmc_disable_delay());
         self.ppu.save(w);
         self.apu.save(w);
         for pad in &self.controllers {

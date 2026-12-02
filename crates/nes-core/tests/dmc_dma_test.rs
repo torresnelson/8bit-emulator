@@ -183,9 +183,7 @@ const ACCURACYCOIN_DMA_TESTS: [(&str, u16, Option<u8>); 10] = [
     // conflict with the APU registers."
     ("DMC DMA Bus Conflicts", 0x46B, Some(0x0A)),
     ("DMC DMA + OAM DMA", 0x477, None),
-    // Error 2: "The aborted DMAs did not spend the correct number of
-    // CPU cycles."
-    ("Explicit DMA Abort", 0x479, Some(0x0A)),
+    ("Explicit DMA Abort", 0x479, None),
     // Error 2: "The aborted DMAs did not spend the correct number of
     // CPU cycles." The 1-cycle DMA when a 1-byte sample ends just
     // before the output unit needs the next byte is not modelled.

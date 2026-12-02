@@ -844,6 +844,25 @@ fn nmi_only_when_enabled() {
 }
 
 #[test]
+fn status_read_just_before_vblank_suppresses_the_flag() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
+    // One dot before the flag is set: reads clear, and the flag (and
+    // the NMI) never come this frame.
+    tick_until(&mut ppu, &mut cart, 241, 1);
+    assert_eq!(ppu.read_register(2, &mut cart) & 0x80, 0);
+    ppu.tick(&mut cart);
+    assert_eq!(ppu.status() & status::VBLANK, 0);
+    assert!(!ppu.nmi_line());
+    // A read on any other dot leaves the next frame alone.
+    ppu.read_register(2, &mut cart);
+    tick_until(&mut ppu, &mut cart, 240, 0);
+    tick_until(&mut ppu, &mut cart, 241, 2);
+    assert_ne!(ppu.status() & status::VBLANK, 0);
+    assert!(ppu.nmi_line());
+}
+
+#[test]
 fn nmi_line_follows_enable_and_vblank_flag() {
     let (mut ppu, mut cart) = ppu_with(0);
     tick_until(&mut ppu, &mut cart, 250, 0);

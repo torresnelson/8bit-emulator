@@ -17,10 +17,10 @@
 //! Each test keeps the expected outcome of every ROM (pass, or the
 //! exact failure code and text) and fails if any ROM differs, so an
 //! expected failure that starts passing must be moved to the pass list.
-//! Status: `cpu_interrupts_v2` passes 5 / 5 and `ppu_vbl_nmi` 7 / 10.
-//! 02 and 06 (row 04) need a `$2002` read one PPU dot before vblank
-//! to suppress the flag and NMI, and 10 needs PPU register writes to
-//! land later in the CPU cycle than reads: PPU timing, not CPU.
+//! All 15 ROMs pass: the CPU polls interrupts on each instruction's
+//! second-to-last cycle (`mos6502`), the PPU suppresses vblank on a
+//! `PPUSTATUS` read one dot early, and PPU writes land
+//! `nes_core::WRITE_DOT` dots into their cycle.
 
 use std::fs;
 use std::path::PathBuf;
@@ -125,33 +125,15 @@ fn ppu_vbl_nmi() {
         "ppu_vbl_nmi",
         &[
             ("01-vbl_basics", None),
-            (
-                "02-vbl_set_time",
-                Some((
-                    1,
-                    "T+ 1 2\n00 - V\n01 - V\n02 - V\n03 - V\n04 - V\n05 V -\n06 V -\n07 V -\n08 V -\n\n4103C340\n02-vbl_set_time\n\nFailed",
-                )),
-            ),
+            ("02-vbl_set_time", None),
             ("03-vbl_clear_time", None),
             ("04-nmi_control", None),
             ("05-nmi_timing", None),
-            (
-                "06-suppression",
-                Some((
-                    1,
-                    "00 - N\n01 - N\n02 - N\n03 - N\n04 - N\n05 V -\n06 V -\n07 V N\n08 V N\n09 V N\n\nB6085CF5\n06-suppression\n\nFailed",
-                )),
-            ),
+            ("06-suppression", None),
             ("07-nmi_on_timing", None),
             ("08-nmi_off_timing", None),
             ("09-even_odd_frames", None),
-            (
-                "10-even_odd_timing",
-                Some((
-                    3,
-                    "08 07 \nClock is skipped too late, relative to enabling BG\n\n10-even_odd_timing\n\nFailed #3",
-                )),
-            ),
+            ("10-even_odd_timing", None),
         ],
     );
 }

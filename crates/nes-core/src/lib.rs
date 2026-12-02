@@ -90,6 +90,13 @@ pub const OAM_DMA_CYCLES: u32 = 513;
 /// IRQ sample (11 of 12). blargg's `mmc3_test_2/4-scanline_timing` pins
 /// this to the dot: 0 or 2 fail it.
 pub const IRQ_SAMPLE_DOT: u32 = 1;
+/// PPU dots of a CPU cycle that run before a register write reaches the
+/// PPU. The CPU drives write data later in the cycle than it latches
+/// read data (Mesen 2: 7 versus 5 of 12 master clocks), so a write lands
+/// one dot after a read would. blargg's `ppu_vbl_nmi` pins it: 0 fails
+/// `10-even_odd_timing` (a `PPUMASK` write against the odd-frame skipped
+/// dot), 2 also fails `07-nmi_on_timing`.
+pub const WRITE_DOT: u32 = 1;
 /// Layout version of [`Nes::save_state`]; bump it when the layout
 /// changes. Version 2 added the CPU's NMI line level and poll result;
 /// version 1 states still load.
@@ -196,17 +203,18 @@ impl NesBus {
         }
     }
 
-    /// Catches the PPU up to the start of the current bus access, so a
-    /// PPU register access lands on the right dot instead of seeing the
-    /// PPU as of the previous instruction's end. The cycles of earlier
-    /// accesses and of DMC stalls so far are clocked; [`Nes::step`] clocks
-    /// the rest after the instruction.
-    fn sync_ppu(&mut self) {
+    /// Catches the PPU up to `dot` dots into the current bus access (0
+    /// for reads, [`WRITE_DOT`] for writes), so a PPU register access
+    /// lands on the right dot instead of seeing the PPU as of the previous
+    /// instruction's end. The cycles of earlier accesses and of DMC stalls
+    /// so far are clocked; [`Nes::step`] clocks the rest after the
+    /// instruction.
+    fn sync_ppu(&mut self, dot: u32) {
         if !self.in_instruction {
             return;
         }
         let target = self.accesses.saturating_sub(1) + self.dmc_stall;
-        self.sync_ppu_to(target * DOTS_PER_CPU_CYCLE);
+        self.sync_ppu_to(target * DOTS_PER_CPU_CYCLE + dot);
     }
 
     /// Clocks the PPU up to `dots` dots into the current instruction.
@@ -263,7 +271,7 @@ impl Bus for NesBus {
         self.accesses += 1;
         let value = match addr {
             0x2000..=0x3FFF => {
-                self.sync_ppu();
+                self.sync_ppu(0);
                 self.ppu.read_register(addr, &mut self.cartridge)
             }
             // Only bit 0 is driven (standard pads); bits 5-7 are open bus.
@@ -283,7 +291,7 @@ impl Bus for NesBus {
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)] = value,
             0x2000..=0x3FFF => {
-                self.sync_ppu();
+                self.sync_ppu(WRITE_DOT);
                 self.ppu.write_register(addr, value, &mut self.cartridge);
             }
             0x4014 => self.dma_page = Some(value),

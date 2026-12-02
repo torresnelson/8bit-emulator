@@ -140,6 +140,9 @@ pub struct Ppu {
     frame: u64,
     /// Dots since power-on, passed to [`Cartridge::notify_ppu_a12`].
     cycle: u64,
+    /// A `PPUSTATUS` read landed on the dot just before vblank starts, so
+    /// the vblank flag (and with it the NMI) is not set this frame.
+    suppress_vblank: bool,
 
     // Background pipeline.
     nt_latch: u8,
@@ -190,6 +193,7 @@ impl Ppu {
             odd_frame: false,
             frame: 0,
             cycle: 0,
+            suppress_vblank: false,
             nt_latch: 0,
             at_latch: 0,
             pattern_lo_latch: 0,
@@ -306,6 +310,12 @@ impl Ppu {
             2 => {
                 let value = (self.status & 0xE0) | (self.io_latch & 0x1F);
                 self.status &= !status::VBLANK;
+                // Reading one dot before the flag is set reads it clear
+                // and keeps it from being set (NESdev "PPU frame
+                // timing"; blargg's `ppu_vbl_nmi` 02 and 06).
+                if self.scanline == VBLANK_SCANLINE && self.dot == 1 {
+                    self.suppress_vblank = true;
+                }
                 self.w = false;
                 value
             }
@@ -487,7 +497,9 @@ impl Ppu {
             self.status &= !(status::VBLANK | status::SPRITE_ZERO_HIT | status::SPRITE_OVERFLOW);
         }
         if self.scanline == VBLANK_SCANLINE && dot == 1 {
-            self.status |= status::VBLANK;
+            if !core::mem::take(&mut self.suppress_vblank) {
+                self.status |= status::VBLANK;
+            }
             self.frame += 1;
         }
 
@@ -812,7 +824,7 @@ impl Snapshot for Ppu {
         w.write_u64(self.cycle);
         // Save state version 1 had the PPU's NMI request latch here,
         // which was always clear between steps.
-        w.write_bool(false);
+        w.write_bool(self.suppress_vblank);
         w.write_u8(self.nt_latch);
         w.write_u8(self.at_latch);
         w.write_u8(self.pattern_lo_latch);
@@ -861,8 +873,7 @@ impl Snapshot for Ppu {
         self.odd_frame = r.read_bool()?;
         self.frame = r.read_u64()?;
         self.cycle = r.read_u64()?;
-        // Former NMI request latch, always clear between steps.
-        r.read_bool()?;
+        self.suppress_vblank = r.read_bool()?;
         self.nt_latch = r.read_u8()?;
         self.at_latch = r.read_u8()?;
         self.pattern_lo_latch = r.read_u8()?;

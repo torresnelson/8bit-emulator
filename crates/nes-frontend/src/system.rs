@@ -15,11 +15,13 @@
 //! [`System::load_rtc_footer`]; machines without them keep the defaults.
 //! DMG-only Game Boy cartridges run as a DMG or, with a [`GbPalette`]
 //! other than [`GbPalette::DMG`], as a Game Boy Color in compatibility
-//! mode with the boot ROM's colors.
+//! mode with the boot ROM's colors. The NES CPU revision
+//! ([`parse_nes_cpu`]) is set with [`System::set_nes_cpu`] after loading
+//! and kept across resets and state loads.
 
 use gb_core::{Cartridge, CgbSupport, GameBoy, Model};
 use gba_core::Gba;
-use nes_core::{NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
+use nes_core::{CpuRevision, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 use snes_core::Snes;
 
 /// Generic controller buttons, the superset of the NES, Game Boy, SNES
@@ -84,6 +86,9 @@ pub trait System {
     fn take_audio(&mut self, out: &mut Vec<f32>);
     /// Presses the reset button.
     fn reset(&mut self);
+    /// Sets the NES CPU revision (a hardware setting: resets and save
+    /// state loads keep it); other machines ignore it.
+    fn set_nes_cpu(&mut self, _revision: CpuRevision) {}
     /// Snapshot of the whole machine: the core's save state blob, tagged
     /// with the machine and a fingerprint of the ROM it belongs to.
     fn save_state(&self) -> Vec<u8>;
@@ -186,6 +191,41 @@ pub fn load_with_bios(
     }
 }
 
+/// NES CPU revisions by their name on the command line (`--nes-cpu`)
+/// and in the config file (`nes.cpu`), with the chips each stands for.
+pub const NES_CPUS: [(&str, CpuRevision, &str); 2] = [
+    (
+        "early",
+        CpuRevision::EarlyG,
+        "letterless, RP2A03E or RP2A03G before 1990",
+    ),
+    (
+        "late",
+        CpuRevision::LateGOrH,
+        "RP2A03G 1990 or later, RP2A03H",
+    ),
+];
+
+/// Looks an NES CPU revision up by name in [`NES_CPUS`], ignoring case
+/// and surrounding spaces.
+pub fn parse_nes_cpu(name: &str) -> Result<CpuRevision, String> {
+    let name = name.trim();
+    NES_CPUS
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
+        .map(|&(_, revision, _)| revision)
+        .ok_or_else(|| format!("unknown NES CPU revision `{name}`; valid: early, late"))
+}
+
+/// Name and chips of an NES CPU revision, as listed in [`NES_CPUS`].
+pub fn nes_cpu_label(revision: CpuRevision) -> (&'static str, &'static str) {
+    let (name, _, chips) = match revision {
+        CpuRevision::EarlyG => NES_CPUS[0],
+        CpuRevision::LateGOrH => NES_CPUS[1],
+    };
+    (name, chips)
+}
+
 /// NTSC NES: 39375000 / 655171 Hz, from the 21.477 MHz master clock.
 const NES_FRAME_RATE: f64 = 39_375_000.0 / 655_171.0;
 
@@ -245,6 +285,10 @@ impl System for NesSystem {
 
     fn reset(&mut self) {
         self.nes.reset();
+    }
+
+    fn set_nes_cpu(&mut self, revision: CpuRevision) {
+        self.nes.set_cpu_revision(revision);
     }
 
     fn save_state(&self) -> Vec<u8> {
@@ -1189,6 +1233,33 @@ mod tests {
         rom[16..19].copy_from_slice(&[0x4C, 0x00, 0x80]); // JMP $8000
         rom[16 + 0x3FFD] = 0x80; // reset vector -> $8000
         rom
+    }
+
+    #[test]
+    fn nes_cpu_names_parse_and_survive_reset_and_state_loads() {
+        assert_eq!(parse_nes_cpu("early"), Ok(CpuRevision::EarlyG));
+        assert_eq!(parse_nes_cpu(" LATE "), Ok(CpuRevision::LateGOrH));
+        let err = parse_nes_cpu("h").unwrap_err();
+        assert!(err.contains("`h`") && err.contains("early, late"), "{err}");
+        for &(name, revision, chips) in &NES_CPUS {
+            assert_eq!(parse_nes_cpu(name), Ok(revision));
+            assert_eq!(nes_cpu_label(revision), (name, chips));
+        }
+        let mut sys = NesSystem::load(&idle_rom()).unwrap();
+        assert_eq!(sys.nes.cpu_revision(), CpuRevision::EarlyG);
+        sys.run_frame().unwrap();
+        let early_state = sys.save_state();
+        sys.set_nes_cpu(CpuRevision::LateGOrH);
+        assert_eq!(sys.nes.cpu_revision(), CpuRevision::LateGOrH);
+        sys.reset();
+        sys.run_frame().unwrap();
+        assert_eq!(sys.nes.cpu_revision(), CpuRevision::LateGOrH);
+        sys.load_state(&early_state).unwrap();
+        assert_eq!(sys.nes.cpu_revision(), CpuRevision::LateGOrH);
+        // Other machines ignore it.
+        let mut gb = load(Kind::GameBoy, &idle_gb_rom()).unwrap();
+        gb.set_nes_cpu(CpuRevision::LateGOrH);
+        gb.run_frame().unwrap();
     }
 
     #[test]

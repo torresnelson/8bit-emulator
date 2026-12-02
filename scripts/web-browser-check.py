@@ -50,7 +50,10 @@ IMPORT loads back, and a junk file shows the load error; with
 STATE_OTHER_ROM fetched, that game saves and loads its own state (a second
 record) and refuses the exported NES state. With DMG_MODE_ROM fetched,
 check_dmg_mode sets GB (DMG) GAMES (persisted), runs the game in colour
-and refuses its colour state after switching to DMG. Then repeats the
+and refuses its colour state after switching to DMG. check_cpu_revision
+sets 2A03 CPU to late (persisted across a reload, screenshot
+cpu-revision-setting.png) and switches a running NES game back to early
+(its toast). Then repeats the
 desktop run in dark mode, once with a
 dark color scheme preference and once with Chrome's auto dark theme forced
 on (DARK_MODES), and checks that the shell is still painted in the light
@@ -257,6 +260,7 @@ STATE_CONTROLS: dict[str, str] = {
     'slot 1': '.state-slot:nth-child(1)',
     'slot 9': '.state-slot:nth-child(9)',
     'GB (DMG) GAMES': '#dmg-mode',
+    '2A03 CPU': '#cpu-revision',
 }
 # Number of save slots per game in the STATE menu.
 STATE_SLOTS = 9
@@ -324,6 +328,8 @@ ROM_RUNS: dict[str, RomRun] = {
 # (check_dmg_mode), and the setting's localStorage key in main.js.
 DMG_MODE_ROM = 'testdata/acid2/dmg-acid2.gb'
 DMG_MODE_KEY = 'retrobox.dmgMode'
+# The 2A03 CPU setting's localStorage key in main.js.
+CPU_REVISION_KEY = 'retrobox.cpuRevision'
 # Distinct colours on the canvas: the DMG run shows at most 4 shades.
 CANVAS_COLORS_JS = '''() => {
   const c = document.getElementById('screen');
@@ -1203,6 +1209,43 @@ def check_dmg_mode(page: Page, url: str, rom: Path, out: Path) -> list[str]:
     return problems
 
 
+def check_cpu_revision(page: Page, url: str, rom: Path, out: Path) -> list[str]:
+    '''2A03 CPU: chosen without a game it persists across a reload
+    (screenshot cpu-revision-setting.png, the open menu); switching it
+    while an NES game runs applies at once (toast, no restart).'''
+    problems: list[str] = []
+    watch_errors(page, problems)
+    page.goto(url)
+    page.click('#state-open')
+    page.wait_for_selector('#state-menu', state='visible', timeout=5_000)
+    page.select_option('#cpu-revision', 'late')
+    page.reload()
+    page.click('#state-open')
+    page.wait_for_selector('#state-menu', state='visible', timeout=5_000)
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(out / 'cpu-revision-setting.png'))
+    kept = page.locator('#cpu-revision').input_value()
+    if kept != 'late':
+        problems.append(f'setting after a reload is {kept!r}, want late')
+    stored = page.evaluate(f'localStorage.getItem({CPU_REVISION_KEY!r})')
+    print(f'  stored setting {stored!r}')
+    page.click('#state-close')
+    page.set_input_files('#rom-input', str(rom))
+    page.wait_for_selector('.screen.running', timeout=10_000)
+    page.wait_for_timeout(1000)
+    page.click('#state-open')
+    page.select_option('#cpu-revision', 'early')
+    problems += wait_toast(page, 'CPU: EARLY')
+    stored = page.evaluate(f'localStorage.getItem({CPU_REVISION_KEY!r})')
+    if stored != 'early':
+        problems.append(f'stored setting {stored!r} after the switch, want early')
+    page.click('#state-close')
+    page.wait_for_timeout(500)
+    if not page.locator('.screen.running').count():
+        problems.append('the game stopped after the switch')
+    return problems
+
+
 def check_unsupported(page: Page, url: str) -> list[str]:
     '''Broken ROM files show the core's load error.'''
     problems: list[str] = []
@@ -1323,6 +1366,11 @@ def main(argv: list[str]) -> int:
                     page.close()
                 else:
                     print(f'GB (DMG) GAMES setting: skipped, {DMG_MODE_ROM} not fetched')
+                page = browser.new_page(viewport={'width': 1280, 'height': 720})
+                print(f'2A03 CPU setting: screenshot {out}/cpu-revision-setting.png')
+                problems += [f'2A03 CPU: {m}'
+                             for m in check_cpu_revision(page, url, rom_copy, out)]
+                page.close()
                 page = browser.new_page()
                 print('load errors:')
                 problems += [f'load error: {m}' for m in check_unsupported(page, url)]

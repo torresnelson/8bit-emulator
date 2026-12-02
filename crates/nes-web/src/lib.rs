@@ -49,6 +49,11 @@
 //!    into `nes_state_buffer(len)` and call `nes_set_dmg_mode()` (0 =
 //!    stored, 3 = stored and the running DMG-only game restarted with
 //!    it, 1 = unknown id). Later Game Boy loads use it.
+//! 7. NES CPU revision: `nes_set_cpu_revision(id)` ([`CPU_REVISION_EARLY`]
+//!    or [`CPU_REVISION_LATE`]; 0 = stored, 3 = stored and applied to the
+//!    running NES game, 1 = unknown id). Later NES loads use it, and
+//!    resets and save state loads keep it. `nes_cpu_revision()` reads it
+//!    back (from the running NES game when there is one).
 //!
 //! Pointers stay valid until the next call that mutates the instance.
 
@@ -59,7 +64,7 @@ use std::cell::Cell;
 use gb_core::mbc::{RTC_FOOTER_SIZE, RTC_FOOTER_SIZE_32};
 use gb_core::{CgbSupport, GameBoy, Model};
 use gba_core::Gba;
-use nes_core::{Error, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
+use nes_core::{CpuRevision, Error, NES_PALETTE, Nes, SCREEN_HEIGHT, SCREEN_WIDTH};
 use snes_core::Snes;
 
 /// Generic controller buttons, the superset of the NES, Game Boy, SNES
@@ -180,6 +185,40 @@ pub trait Machine {
     fn set_dmg_mode(&mut self, _model: Model, _buttons: u8) -> bool {
         false
     }
+    /// Sets the NES CPU revision of a running NES game, returning
+    /// whether it applied; other machines ignore it.
+    fn set_cpu_revision(&mut self, _revision: CpuRevision) -> bool {
+        false
+    }
+    /// The running NES game's CPU revision, `None` on other machines.
+    fn cpu_revision(&self) -> Option<CpuRevision> {
+        None
+    }
+}
+
+/// `nes_set_cpu_revision` id of [`CpuRevision::EarlyG`] (letterless,
+/// RP2A03E, an RP2A03G before 1990; the default), `early` on the page
+/// and for the desktop `--nes-cpu`.
+pub const CPU_REVISION_EARLY: u32 = 0;
+/// `nes_set_cpu_revision` id of [`CpuRevision::LateGOrH`] (an RP2A03G
+/// from 1990 on, an RP2A03H), `late` on the page and the desktop.
+pub const CPU_REVISION_LATE: u32 = 1;
+
+/// The revision of a `CPU_REVISION_*` id, `None` for an unknown one.
+pub fn cpu_revision(id: u32) -> Option<CpuRevision> {
+    match id {
+        CPU_REVISION_EARLY => Some(CpuRevision::EarlyG),
+        CPU_REVISION_LATE => Some(CpuRevision::LateGOrH),
+        _ => None,
+    }
+}
+
+/// The `CPU_REVISION_*` id of a revision.
+pub fn cpu_revision_id(revision: CpuRevision) -> u32 {
+    match revision {
+        CpuRevision::EarlyG => CPU_REVISION_EARLY,
+        CpuRevision::LateGOrH => CPU_REVISION_LATE,
+    }
 }
 
 /// Settings ids for DMG-only Game Boy cartridges, the same as the
@@ -235,7 +274,11 @@ pub fn dmg_mode(id: &str) -> Option<(Model, u8)> {
 /// Builds the machine for a `SYSTEM_*` id from ROM bytes.
 pub fn load_machine(system: u32, rom: &[u8]) -> Result<Box<dyn Machine>, String> {
     match system {
-        SYSTEM_NES => Ok(Box::new(WebNes::load(rom).map_err(|e| e.to_string())?)),
+        SYSTEM_NES => {
+            let mut nes = WebNes::load(rom).map_err(|e| e.to_string())?;
+            nes.set_cpu_revision(NES_CPU.get());
+            Ok(Box::new(nes))
+        }
         // The header and the DMG mode pick the model, whatever the
         // extension says.
         SYSTEM_GB | SYSTEM_GBC => {
@@ -323,6 +366,16 @@ impl WebNes {
     pub fn reset(&mut self) {
         self.nes.reset();
     }
+
+    /// Sets the CPU revision; resets and save state loads keep it.
+    pub fn set_cpu_revision(&mut self, revision: CpuRevision) {
+        self.nes.set_cpu_revision(revision);
+    }
+
+    /// The CPU revision in use.
+    pub fn cpu_revision(&self) -> CpuRevision {
+        self.nes.cpu_revision()
+    }
 }
 
 impl Machine for WebNes {
@@ -370,6 +423,15 @@ impl Machine for WebNes {
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
         self.nes.load_state(data).map_err(|e| e.to_string())
+    }
+
+    fn set_cpu_revision(&mut self, revision: CpuRevision) -> bool {
+        WebNes::set_cpu_revision(self, revision);
+        true
+    }
+
+    fn cpu_revision(&self) -> Option<CpuRevision> {
+        Some(WebNes::cpu_revision(self))
     }
 }
 
@@ -899,6 +961,8 @@ thread_local! {
     /// Model and boot buttons for DMG-only Game Boy cartridges
     /// ([`dmg_mode`]), set by `nes_set_dmg_mode`.
     static DMG_MODE: Cell<(Model, u8)> = const { Cell::new((Model::Dmg, 0)) };
+    /// CPU revision for NES games, set by `nes_set_cpu_revision`.
+    static NES_CPU: Cell<CpuRevision> = const { Cell::new(CpuRevision::EarlyG) };
 }
 
 fn set_message(msg: String) -> i32 {
@@ -1167,6 +1231,33 @@ pub extern "C" fn nes_set_dmg_mode() -> i32 {
     }
 }
 
+/// Sets the CPU revision of NES games from a `CPU_REVISION_*` id
+/// (`CPU_REVISION_EARLY` 0, `CPU_REVISION_LATE` 1). Later NES loads use
+/// it, and a running NES game switches at once (no restart: it is the
+/// chip the game runs on from here). Returns 0, 3 when the running game
+/// took it, or 1 with the reason in `nes_message_*` (an unknown id; the
+/// setting is kept).
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_set_cpu_revision(id: u32) -> i32 {
+    let Some(revision) = cpu_revision(id) else {
+        return set_message(format!("unknown CPU revision id {id}"));
+    };
+    NES_CPU.set(revision);
+    if with_machine(false, |m| m.set_cpu_revision(revision)) {
+        3
+    } else {
+        0
+    }
+}
+
+/// The `CPU_REVISION_*` id of the running NES game, or of the setting
+/// later NES loads use when no NES game runs.
+#[unsafe(no_mangle)]
+pub extern "C" fn nes_cpu_revision() -> u32 {
+    let running = with_machine(None, |m| m.cpu_revision());
+    cpu_revision_id(running.unwrap_or(NES_CPU.get()))
+}
+
 /// Address of the last error message (UTF-8).
 #[unsafe(no_mangle)]
 pub extern "C" fn nes_message_ptr() -> *const u8 {
@@ -1212,6 +1303,29 @@ mod tests {
             bytes,
             [(red >> 16) as u8, (red >> 8) as u8, red as u8, 0xFF]
         );
+    }
+
+    #[test]
+    fn cpu_revision_ids_and_the_nes_machine() {
+        assert_eq!(cpu_revision(CPU_REVISION_EARLY), Some(CpuRevision::EarlyG));
+        assert_eq!(cpu_revision(CPU_REVISION_LATE), Some(CpuRevision::LateGOrH));
+        assert_eq!(cpu_revision(2), None);
+        for revision in [CpuRevision::EarlyG, CpuRevision::LateGOrH] {
+            assert_eq!(cpu_revision(cpu_revision_id(revision)), Some(revision));
+        }
+        let mut nes = WebNes::load(&red_screen_rom()).unwrap();
+        assert_eq!(nes.cpu_revision(), CpuRevision::EarlyG);
+        nes.run_frame().unwrap();
+        let state = Machine::save_state(&nes);
+        assert!(Machine::set_cpu_revision(&mut nes, CpuRevision::LateGOrH));
+        nes.reset();
+        nes.run_frame().unwrap();
+        Machine::load_state(&mut nes, &state).unwrap();
+        assert_eq!(Machine::cpu_revision(&nes), Some(CpuRevision::LateGOrH));
+        // Other machines do not take it.
+        let mut snes = load_machine(SYSTEM_SNES, &idle_snes_rom()).unwrap();
+        assert!(!snes.set_cpu_revision(CpuRevision::LateGOrH));
+        assert_eq!(snes.cpu_revision(), None);
     }
 
     #[test]
@@ -2064,6 +2178,13 @@ mod tests {
         assert_eq!((nes_frame_width(), nes_frame_height()), (0, 0));
         assert_eq!((nes_display_width(), nes_display_height()), (0, 0));
         assert_eq!(nes_button_mask(), 0);
+        // The CPU revision is a setting before any game: stored, and an
+        // unknown id is refused without changing it.
+        assert_eq!(nes_cpu_revision(), CPU_REVISION_EARLY);
+        assert_eq!(nes_set_cpu_revision(CPU_REVISION_LATE), 0);
+        assert_eq!(nes_set_cpu_revision(7), 1);
+        assert!(message().contains("unknown CPU revision id 7"));
+        assert_eq!(nes_cpu_revision(), CPU_REVISION_LATE);
         let rom = red_screen_rom();
         let buf = nes_rom_buffer(4);
         // SAFETY: `buf` points to 4 writable bytes.
@@ -2075,6 +2196,10 @@ mod tests {
         // SAFETY: `buf` points to `rom.len()` writable bytes.
         unsafe { std::ptr::copy_nonoverlapping(rom.as_ptr(), buf, rom.len()) };
         assert_eq!(nes_load(), 0);
+        assert_eq!(nes_cpu_revision(), CPU_REVISION_LATE, "a load applies it");
+        assert_eq!(nes_set_cpu_revision(CPU_REVISION_EARLY), 3, "running game");
+        assert_eq!(nes_cpu_revision(), CPU_REVISION_EARLY);
+        assert_eq!(nes_set_cpu_revision(CPU_REVISION_LATE), 3);
         assert_eq!((nes_frame_width(), nes_frame_height()), (256, 240));
         assert_eq!((nes_display_width(), nes_display_height()), (256, 240));
         assert_eq!(nes_button_mask(), 0xFF);
@@ -2102,6 +2227,11 @@ mod tests {
         assert_eq!(nes_load_state(), 1);
         assert!(nes_message_len() > 0);
         assert_eq!(nes_run_frame(), 0, "a failed load keeps the game");
+        assert_eq!(
+            nes_cpu_revision(),
+            CPU_REVISION_LATE,
+            "kept by reset and loads"
+        );
 
         // A failed load (an NES image read as SNES) reports the core's
         // message and keeps the running game.

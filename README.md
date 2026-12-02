@@ -620,8 +620,8 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 150 pass and 2 are known
-failures; none needs to be skipped. The whole runner takes about 4 s
+tests that only print the power-on state): all 152 pass, and none
+needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
 
@@ -640,7 +640,7 @@ frames, 3.7 s).
 | PPU Behavior (16) | 5 | 5 | |
 | PPU VBlank Timing (17) | 7 | 7 | |
 | Sprite Evaluation (18) | 8 | 8 | |
-| PPU Misc. (19) | 7 | 5 | `$2007` read w/ rendering (2), `$2007` Stress Test (2) |
+| PPU Misc. (19) | 7 | 7 | |
 | Advanced Background Evaluation (20) | 5 | 5 | |
 | Advanced Sprite Evaluation (21) | 4 | 4 | |
 
@@ -772,10 +772,11 @@ Limitations:
   dot after it lands, a fixed stand-in for the hardware's 2-3 dot,
   alignment-dependent delay. `OAMDATA` reads during rendering return
   the OAM bus of evaluation and loading, and writes then only bump
-  `OAMADDR`.
-- Not modeled: the power-up
-  register warm-up period, color emphasis bits, writes to
-  `OAMDATA`/`PPUDATA` during rendering and PAL timing.
+  `OAMADDR`. A `PPUDATA` access while rendering does a coarse X and
+  a Y increment, and a read fills the buffer on its /RD strobe from
+  that dot's rendering fetch.
+- Not modeled: the power-up register warm-up period, color emphasis
+  bits and PAL timing.
 
 ## 6502 test suites
 

@@ -158,6 +158,12 @@ pub struct Ppu {
     w: bool,
     /// `PPUDATA` read buffer.
     read_buffer: u8,
+    /// A `PPUDATA` read made while rendering waits for its /RD strobe
+    /// to fill `read_buffer` from `data_bus` and increment `v`.
+    buffer_fill: bool,
+    /// The last byte the PPU read from its memory (rendering fetches
+    /// and `PPUDATA` reads).
+    data_bus: u8,
     /// Dots left until `v` takes `t` after a `PPUADDR` write (0: none
     /// pending).
     v_delay: u8,
@@ -286,6 +292,8 @@ impl Ppu {
             x: 0,
             w: false,
             read_buffer: 0,
+            buffer_fill: false,
+            data_bus: 0,
             v_delay: 0,
             ppudata_rd_delay: 0,
             bus_latch: 0,
@@ -345,6 +353,7 @@ impl Ppu {
         self.t = 0;
         self.x = 0;
         self.read_buffer = 0;
+        self.buffer_fill = false;
         self.odd_frame = false;
     }
 
@@ -509,23 +518,42 @@ impl Ppu {
             // registers").
             7 => {
                 let addr = self.v & 0x3FFF;
-                // Bits 6-7 of a palette read are open bus.
-                let read = if addr >= 0x3F00 {
+                self.finish_buffer_fill(cart);
+                self.ppudata_rd_delay = PPUDATA_RD_DELAY;
+                if addr < 0x3F00 && self.rendering_active() {
+                    // The PPU's own read waits for the /RD strobe, on a
+                    // bus busy with rendering fetches: the buffer takes
+                    // the byte read then and `v` increments then
+                    // (AccuracyCoin's "$2007 Stress Test": "The PPU Read
+                    // Buffer should be set up 4 ppu cycles after the CPU
+                    // Read to $2007 ends").
+                    self.buffer_fill = true;
+                    (self.read_buffer, 0xFF)
+                } else if addr >= 0x3F00 {
                     self.read_buffer = self.fetch(addr - 0x1000, cart);
+                    self.increment_v_on_bus(cart);
+                    // Bits 6-7 of a palette read are open bus.
                     (self.vram_read(addr, cart) & self.palette_mask(), 0x3F)
                 } else {
                     let buffered = self.read_buffer;
                     self.read_buffer = self.fetch(addr, cart);
+                    self.increment_v_on_bus(cart);
                     (buffered, 0xFF)
-                };
-                self.increment_v_on_bus(cart);
-                self.ppudata_rd_delay = PPUDATA_RD_DELAY;
-                read
+                }
             }
             // Write-only registers return the I/O latch.
             _ => (0, 0),
         };
         self.drive_io(driven, value)
+    }
+
+    /// Completes a `PPUDATA` read waiting for its /RD strobe: the
+    /// buffer takes the byte on the data bus and `v` increments.
+    fn finish_buffer_fill(&mut self, cart: &mut Cartridge) {
+        if core::mem::take(&mut self.buffer_fill) {
+            self.read_buffer = self.data_bus;
+            self.increment_v_on_bus(cart);
+        }
     }
 
     /// Byte at `OAMADDR` as read through `OAMDATA`. Attribute bits 2-4 do
@@ -670,7 +698,8 @@ impl Ppu {
     /// (A12 watchers such as MMC3), then reads it.
     fn fetch(&mut self, addr: u16, cart: &mut Cartridge) -> u8 {
         cart.notify_ppu_a12(addr & 0x3FFF, self.cycle);
-        self.vram_read(addr, cart)
+        self.data_bus = self.vram_read(addr, cart);
+        self.data_bus
     }
 
     /// Writes the PPU address space (`$0000-$3FFF`) and tells the mapper
@@ -732,6 +761,9 @@ impl Ppu {
         }
         if rendering && (visible || pre_render) {
             self.sprite_dot(dot, pre_render, cart);
+        }
+        if ppudata_rd {
+            self.finish_buffer_fill(cart);
         }
 
         self.advance();
@@ -798,6 +830,7 @@ impl Ppu {
             } else {
                 let value = self.vram_read((addr & 0x3F00) | u16::from(self.bus_latch), cart);
                 self.bus_data = value;
+                self.data_bus = value;
                 match slot {
                     0 => self.nt_latch = value,
                     1 => {
@@ -1123,12 +1156,23 @@ impl Ppu {
                 self.fetch_y = byte;
                 cart.notify_ppu_a12(0x2000 | (self.v & 0x0FFF), self.cycle);
             }
-            1 => self.fetch_tile = byte,
+            1 => {
+                self.fetch_tile = byte;
+                // The garbage nametable fetches' bytes only reach the
+                // data bus (a delayed `PPUDATA` read); the background
+                // fetch reads dot 258's.
+                if dot != 258 {
+                    self.data_bus = self.vram_read(0x2000 | (self.v & 0x0FFF), cart);
+                }
+            }
             2 => {
                 self.fetch_attr = byte;
                 cart.notify_ppu_a12(0x2000 | (self.v & 0x0FFF), self.cycle);
             }
-            3 => self.sprite_units[slot].x = byte,
+            3 => {
+                self.sprite_units[slot].x = byte;
+                self.data_bus = self.vram_read(0x2000 | (self.v & 0x0FFF), cart);
+            }
             4 => {
                 let line = if pre_render {
                     PRE_RENDER_SCANLINE & 0xFF
@@ -1156,10 +1200,16 @@ impl Ppu {
                     };
                     table + u16::from(tile) * 16 + row
                 };
-                self.fetch_lo = self.fetch(self.fetch_addr, cart);
+                cart.notify_ppu_a12(self.fetch_addr, self.cycle);
+                self.fetch_lo = self.vram_read(self.fetch_addr, cart);
             }
+            // The pattern bytes reach the data bus on the fetches'
+            // second dots.
+            5 => self.data_bus = self.fetch_lo,
+            7 => self.data_bus = self.vram_read(self.fetch_addr + 8, cart),
             6 => {
-                let mut hi = self.fetch(self.fetch_addr + 8, cart);
+                cart.notify_ppu_a12(self.fetch_addr + 8, self.cycle);
+                let mut hi = self.vram_read(self.fetch_addr + 8, cart);
                 let mut lo = self.fetch_lo;
                 if !self.fetch_in_range {
                     (lo, hi) = (0, 0);
@@ -1206,9 +1256,14 @@ impl Ppu {
     /// Outside rendering `v` drives the PPU address bus, so a `PPUDATA`
     /// increment can raise A12 (MMC3 counter clock).
     fn increment_v_on_bus(&mut self, cart: &mut Cartridge) {
-        self.increment_v();
         if !self.rendering_enabled() {
+            self.increment_v();
             cart.notify_ppu_a12(self.v & 0x3FFF, self.cycle);
+        } else if self.scanline < 240 || self.scanline == PRE_RENDER_SCANLINE {
+            self.increment_coarse_x();
+            self.increment_y();
+        } else {
+            self.increment_v();
         }
     }
 
@@ -1288,20 +1343,29 @@ impl Ppu {
 impl Ppu {
     /// Saves what NES save state version 9 added after the cartridge:
     /// the age of each I/O latch bit (frames since it was driven, capped
-    /// at 255).
+    /// at 255), then whether a `PPUDATA` read waits for its /RD strobe
+    /// and the data bus.
     pub(crate) fn save_v9(&self, w: &mut StateWriter) {
         for &refresh in &self.io_refresh {
             w.write_u8(self.frame.saturating_sub(refresh).min(255) as u8);
         }
+        w.write_bool(self.buffer_fill);
+        w.write_u8(self.data_bus);
     }
 
     /// Loads what [`Ppu::save_v9`] saved, after [`Snapshot::load`].
-    /// `None` (older states) takes every I/O latch bit as just driven.
+    /// `None` (older states) takes every I/O latch bit as just driven,
+    /// with no `PPUDATA` read waiting.
     pub(crate) fn load_v9(&mut self, r: Option<&mut StateReader<'_>>) -> Result<(), StateError> {
         let mut ages = [0; 8];
+        let (mut buffer_fill, mut data_bus) = (false, 0);
         if let Some(r) = r {
             r.read_array_into(&mut ages)?;
+            buffer_fill = r.read_bool()?;
+            data_bus = r.read_u8()?;
         }
+        self.buffer_fill = buffer_fill;
+        self.data_bus = data_bus;
         for (refresh, age) in self.io_refresh.iter_mut().zip(ages) {
             *refresh = self.frame.saturating_sub(u64::from(age));
         }

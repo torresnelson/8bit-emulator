@@ -128,11 +128,12 @@ fn ppu_sprite_state(nes: &Nes) -> core::ops::Range<usize> {
 }
 
 /// Bytes of PPU state version 9 added at the end of the state.
-const V9_PPU_SIZE: usize = 8;
+const V9_PPU_SIZE: usize = 8 + 2;
 
 /// `state` (current version) rewritten in the layout of `version` 1
 /// to 8: version 8 lacked the PPU state at the end (the ages of the
-/// I/O latch bits: older layouts load it as zeros), version 7 lacked
+/// I/O latch bits, a waiting `PPUDATA` read: older layouts load it as
+/// zeros), version 7 lacked
 /// the PPU's `PPUADDR` and `PPUDATA` delays and
 /// address bus latches (four `u8`s at the end; nothing is pending in
 /// the running machine, as older layouts assume), before version 7 the PPU's sprite state (at `sprites`) was the

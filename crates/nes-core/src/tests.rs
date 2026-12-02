@@ -816,6 +816,54 @@ fn greyscale_masks_palette_reads_but_not_writes() {
     assert_eq!(ppu.read_register(7, &mut cart), 0x16);
 }
 
+#[test]
+fn ppudata_access_while_rendering_increments_coarse_x_and_y() {
+    // NESdev wiki "PPU scrolling": a `PPUDATA` access on a rendered line
+    // does a coarse X and a Y increment instead of +1/+32. AccuracyCoin
+    // "$2007 read w/ rendering" sees it as v += $1001.
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    ppu.write_register(0, ctrl::INCREMENT_32, &mut cart);
+    tick_until(&mut ppu, &mut cart, 5, 100);
+    let v = ppu.vram_addr();
+    assert_eq!(v & 0x73E0, 0x5000, "fine Y 5, coarse Y 0");
+    assert!(v & 0x1F < 31);
+    ppu.write_register(7, 0, &mut cart);
+    assert_eq!(ppu.vram_addr(), v + 0x1001);
+    // In vblank the usual increment applies.
+    tick_until(&mut ppu, &mut cart, 245, 0);
+    let v = ppu.vram_addr();
+    ppu.read_register(7, &mut cart);
+    assert_eq!(ppu.vram_addr(), (v + 32) & 0x7FFF);
+}
+
+#[test]
+fn ppudata_read_while_rendering_fills_buffer_from_a_later_fetch() {
+    // AccuracyCoin "$2007 Stress Test": the buffer is filled on the
+    // read's /RD strobe, 5 dots after it lands, with the byte the
+    // rendering fetch of that dot reads; `v` increments then.
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x2000);
+    for i in 0..0x400 {
+        ppu.write_register(7, if i < 0x3C0 { 0x11 } else { 0xAB }, &mut cart);
+    }
+    set_addr(&mut ppu, &mut cart, 0x2000);
+    ppu.read_register(7, &mut cart);
+    assert_eq!(ppu.peek_register(7), 0x11);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    // Dot 98 reads a nametable byte, dot 100 an attribute byte.
+    tick_until(&mut ppu, &mut cart, 6, 95);
+    assert_eq!(ppu.read_register(7, &mut cart), 0x11, "the old buffer");
+    for _ in 0..5 {
+        ppu.tick(&mut cart);
+        assert_eq!(ppu.peek_register(7), 0x11);
+    }
+    let v = ppu.vram_addr();
+    ppu.tick(&mut cart);
+    assert_eq!(ppu.peek_register(7), 0xAB, "dot 100's attribute read");
+    assert_eq!(ppu.vram_addr(), v + 0x1001);
+}
+
 /// A PPU with sprites on, OAM all `$F0` (off screen) but sprite 0 at
 /// Y 4, tile `$12`, attributes `$01`, X `$34`.
 fn ppu_with_one_sprite() -> (Ppu, Cartridge) {

@@ -50,6 +50,8 @@ enum Expect {
     /// `$01`, or a pass with an alternate behaviour (`n << 2 | 1`).
     Pass,
     /// This exact result byte, a known failure (`code << 2 | 2`).
+    /// Every test passes now; kept to pin the next known failure.
+    #[allow(dead_code)]
     Fail(u8),
     /// This exact result byte, a pass with one particular behaviour.
     Exact(u8),
@@ -400,14 +402,9 @@ const PPU_MISC_PAGE: Page = Page {
         ("Address $2004 behavior", 0x45B, Expect::Exact(0x41)),
         ("INC $4014", 0x480, Expect::Pass),
         ("Rendering Flag Behavior", 0x486, Expect::Pass),
-        // Error 2: "Reading from $2007 while rendering is enabled
-        // should result in a vertical increment of v."
-        ("$2007 read w/ rendering", 0x48A, Expect::Fail(0x0A)),
+        ("$2007 read w/ rendering", 0x48A, Expect::Pass),
         ("$2004 Stress Test", 0x48C, Expect::Pass),
-        // Error 2: "Reading from $2007 should set up the PPU Read
-        // Buffer two ppu cycles after the CPU Read ends", from the
-        // background or sprite fetch of that cycle while rendering.
-        ("$2007 Stress Test", 0x48E, Expect::Fail(0x0A)),
+        ("$2007 Stress Test", 0x48E, Expect::Pass),
     ],
 };
 

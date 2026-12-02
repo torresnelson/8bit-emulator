@@ -14,3 +14,8 @@ Category: Fixed
   and `OAMDATA` writes while rendering only bump `OAMADDR`;
   AccuracyCoin "Address $2004 behavior" and "$2004 Stress Test"
   pass.
+- NES: a `PPUDATA` access while rendering does a coarse X and a Y
+  increment of `v`, and a read fills the buffer on its /RD strobe
+  from that dot's rendering fetch; AccuracyCoin "$2007 read w/
+  rendering" and "$2007 Stress Test" pass, so all 152 AccuracyCoin
+  results now pass.

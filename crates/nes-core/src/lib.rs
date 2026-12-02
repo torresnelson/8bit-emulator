@@ -120,7 +120,8 @@ pub const WRITE_DOT: u32 = 1;
 /// output state in place of the sprites selected at dot 257, version 8
 /// the PPU's pending `PPUADDR` and `PPUDATA` effects and address bus
 /// latches, version 9 the age of each bit of the PPU's I/O latch (it
-/// decays); versions 1 to 8 still load.
+/// decays) and a `PPUDATA` read waiting for its /RD strobe; versions 1
+/// to 8 still load.
 pub const SAVE_STATE_VERSION: u16 = 9;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM

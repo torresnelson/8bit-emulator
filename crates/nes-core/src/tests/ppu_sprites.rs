@@ -187,3 +187,23 @@ fn oamdata_reads_secondary_oam_at_the_end_of_a_line() {
     ppu.write_register(3, 0, &mut cart);
     assert_eq!(ppu.read_register(4, &mut cart), 0xF0);
 }
+
+#[test]
+fn rendering_changes_reach_the_pipelines_one_dot_late() {
+    let (mut ppu, mut cart) = sprite_setup();
+    // Turning rendering off just before dot 256: that dot still renders
+    // and increments fine Y.
+    tick_until(&mut ppu, &mut cart, 10, 256);
+    let fine_y = |ppu: &Ppu| ppu.vram_addr() >> 12;
+    let y = fine_y(&ppu);
+    ppu.write_register(1, 0, &mut cart);
+    ppu.tick(&mut cart);
+    assert_eq!(fine_y(&ppu), y + 1);
+    // Turning it back on just before dot 256 of a later line: that dot
+    // still runs in forced blank, so fine Y stays.
+    tick_until(&mut ppu, &mut cart, 12, 256);
+    let v = ppu.vram_addr();
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    ppu.tick(&mut cart);
+    assert_eq!(ppu.vram_addr(), v, "no fetches either");
+}

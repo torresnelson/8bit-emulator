@@ -200,6 +200,13 @@ pub struct Ppu {
     fetch_lo: u8,
     /// The sprite output units.
     sprite_units: [SpriteUnit; 8],
+    /// Rendering as the fetch, evaluation and shifter logic see it:
+    /// `PPUMASK`'s rendering bits as of the previous dot, so a write
+    /// takes effect there one dot late (Mesen 2's `_renderingEnabled`;
+    /// with writes landing one dot into their CPU cycle this matches
+    /// AccuracyCoin's "Frozen OAM2 Increment" and "Misaligned OAM2
+    /// Address" dot counts).
+    pipeline_rendering: bool,
 
     frame_buffer: Vec<u8>,
 }
@@ -259,6 +266,7 @@ impl Ppu {
             fetch_in_range: false,
             fetch_lo: 0,
             sprite_units: [SpriteUnit::default(); 8],
+            pipeline_rendering: false,
             frame_buffer: vec![0; SCREEN_WIDTH * SCREEN_HEIGHT],
         }
     }
@@ -574,7 +582,8 @@ impl Ppu {
 
         // The background shifters move before the pixel is composed, so
         // pixel `dot - 1` reads bit `15 - x` after `dot - 1` shifts.
-        let rendering = self.rendering_enabled();
+        let now = self.rendering_enabled();
+        let rendering = core::mem::replace(&mut self.pipeline_rendering, now);
         if rendering && (visible || pre_render) {
             self.background_fetch(dot, pre_render, cart);
         }
@@ -1117,6 +1126,7 @@ impl Ppu {
             w.write_u8(unit.x);
             w.write_bool(unit.counting);
         }
+        w.write_bool(self.pipeline_rendering);
     }
 
     fn load_sprite_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
@@ -1149,6 +1159,7 @@ impl Ppu {
             unit.x = r.read_u8()?;
             unit.counting = r.read_bool()?;
         }
+        self.pipeline_rendering = r.read_bool()?;
         Ok(())
     }
 
@@ -1194,6 +1205,7 @@ impl Ppu {
             self.sprite_units[i] = unit;
         }
         self.sprite_zero_line = count > 0 && sprites[0].1;
+        self.pipeline_rendering = self.rendering_enabled();
         self.sprite_zero_next = false;
         self.oam2 = [0xFF; 32];
         self.oam2_addr = 0;

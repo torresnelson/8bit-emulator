@@ -31,6 +31,16 @@ pub(crate) fn rom_image(cart_type: u8, rom_code: u8, ram_code: u8) -> Vec<u8> {
     rom
 }
 
+/// [`rom_image`] with the licensee of Mooneye's test ROMs (old `$33`,
+/// new `"ZZ"`), which the CGB compatibility-mode DIV is fitted to.
+pub(crate) fn mooneye_rom() -> Vec<u8> {
+    let mut rom = rom_image(0, 0, 0);
+    rom[0x0144..0x0146].copy_from_slice(b"ZZ");
+    rom[0x014B] = 0x33;
+    fix_checksum(&mut rom);
+    rom
+}
+
 /// Recomputes the header checksum at `$014D`.
 pub(crate) fn fix_checksum(rom: &mut [u8]) {
     rom[0x014D] = rom[0x0134..=0x014C]

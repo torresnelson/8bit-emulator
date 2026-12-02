@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use super::ppu::{pixel, render_to_line, solid_tile, sprite};
 use super::{fix_checksum, rom_image};
-use crate::compat::{boot_colors, colors, combo_entry, palette_id};
+use crate::compat::{boot_colors, colors, combo_entry, lookup_mcycles, palette_id};
 use crate::*;
 
 /// A DMG-only ROM whose title sums to `checksum` with 4th letter
@@ -60,6 +60,66 @@ fn non_nintendo_cartridges_get_the_default() {
     assert_eq!(colors(0), DEFAULT);
     // Out-of-range IDs never panic.
     assert_eq!(colors(0xFF), DEFAULT);
+}
+
+#[test]
+fn header_lookup_mcycles_per_path() {
+    // `SetupGameBoyLogo` (ISSOtm's `src/cgb.asm`) from the licensee
+    // check to `.gotIndex`, then 30 `WriteShuffledPalTriplets` passes
+    // of 43 (flags `%011`), 55 (`%000`), 58 (`%101`) or 64 (`%100`).
+    let mut mooneye = titled(0x33, 0x00, 0);
+    mooneye[0x0144..0x0146].copy_from_slice(b"ZZ");
+    // Not Nintendo: 19 for `$33` and not `"0?"`, 20 for another old
+    // licensee, 28 for `$33` with `"0?"` but not `"01"`; then 2 for
+    // `.useDefaultIndex` and ID 0's flags `%011`.
+    assert_eq!(lookup_mcycles(&mooneye), 19 + 2 + 30 * 43);
+    assert_eq!(lookup_mcycles(&titled(0x00, 0xDB, b'R')), 20 + 2 + 30 * 43);
+    let mut rom = titled(0x33, 0xDB, b'R');
+    rom[0x0144..0x0146].copy_from_slice(b"02");
+    assert_eq!(lookup_mcycles(&rom), 28 + 2 + 30 * 43);
+    // TETRIS (`$DB`, index 5, ID 5 `$07`: flags `%000`): licensee 19
+    // (`$01`) or 27 (`"01"`), 153 to sum, search and check the index,
+    // 12 per checksum before it.
+    assert_eq!(
+        lookup_mcycles(&titled(0x01, 0xDB, b'R')),
+        19 + 153 + 12 * 5 + 30 * 55
+    );
+    rom[0x0145] = b'1';
+    assert_eq!(lookup_mcycles(&rom), 27 + 153 + 12 * 5 + 30 * 55);
+    // An unknown sum: 141 to sum, 79 misses of 12 less the last `jr`
+    // not taken, `jr` 3, `.useDefaultIndex` 2.
+    assert_eq!(
+        lookup_mcycles(&titled(0x01, 0x12, b'A')),
+        19 + 141 + 79 * 12 - 1 + 3 + 2 + 30 * 43
+    );
+    // Ambiguous `$46` (index 66): 160 + 12 * 66 to reach the letters,
+    // 23 per row missed, 11 for the hit. Row 0 is ID 66 (`$6A`,
+    // `%011`), row 1 ID 80 (`$B4`, `%101`); no hit tries both rows
+    // (23 + 22) and takes the default.
+    let lead = 19 + 160 + 12 * 66;
+    assert_eq!(
+        lookup_mcycles(&titled(0x01, 0x46, b'E')),
+        lead + 11 + 30 * 43
+    );
+    assert_eq!(
+        lookup_mcycles(&titled(0x01, 0x46, b'R')),
+        lead + 23 + 11 + 30 * 58
+    );
+    assert_eq!(
+        lookup_mcycles(&titled(0x01, 0x46, b'X')),
+        lead + 45 + 2 + 30 * 43
+    );
+    // `$B3` (index 65) has a third row: `R` is ID 93 (`$85`, `%100`);
+    // no hit tries all three (23 + 23 + 22).
+    let lead = 19 + 160 + 12 * 65;
+    assert_eq!(
+        lookup_mcycles(&titled(0x01, 0xB3, b'R')),
+        lead + 2 * 23 + 11 + 30 * 64
+    );
+    assert_eq!(
+        lookup_mcycles(&titled(0x01, 0xB3, b'X')),
+        lead + 68 + 2 + 30 * 43
+    );
 }
 
 /// BG palette 0 and OBJ palettes 0-1 as RGB555 (OBJ 0, OBJ 1, BG).
@@ -365,7 +425,9 @@ fn button_combinations_change_only_the_palettes() {
             assert_ne!(palette_ram(&plain.bus), palette_ram(&combo.bus));
             // Down picks triplet 23 instead of the title's 15: the
             // boot ROM's `AddPalTripletOffset` loops 8 more times, 64
-            // M-cycles, which DIV and the PPU both see.
+            // M-cycles, and finding the combination moves the last
+            // VBlank poll one M-cycle later: 65, which DIV and the PPU
+            // both see.
             let at = |gb: &GameBoy| {
                 let line = u32::from(gb.bus.ppu.line());
                 (
@@ -374,8 +436,8 @@ fn button_combinations_change_only_the_palettes() {
                 )
             };
             let ((plain_dots, plain_div), (combo_dots, combo_div)) = (at(&plain), at(&combo));
-            assert_eq!(combo_dots - plain_dots, 4 * 64, "{model:?}");
-            assert_eq!(combo_div - plain_div, 4 * 64, "{model:?}");
+            assert_eq!(combo_dots - plain_dots, 4 * 65, "{model:?}");
+            assert_eq!(combo_div - plain_div, 4 * 65, "{model:?}");
         } else {
             assert_eq!(plain.save_state(), combo.save_state());
         }

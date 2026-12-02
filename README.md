@@ -49,6 +49,7 @@ crates/
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
     tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma
+    tests/sprite_test.rs   blargg sprite_hit_tests and sprite_overflow_tests runners
     tests/accuracycoin.rs  AccuracyCoin runner (one test per menu page)
     tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
@@ -267,7 +268,8 @@ wc -l testdata/nestest/nestest.log   # 8991
 
 Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
 pinned mirror below; it also fetches `apu_test`, `mmc3`,
-`cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma` and `accuracycoin` without arguments). Mirror if those hosts are down:
+`cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`, `sprite_hit`,
+`sprite_overflow` and `accuracycoin` without arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -574,6 +576,22 @@ values in their sources (`159A7A8F` and `F018C287` here):
 ```sh
 scripts/fetch-nes-testdata.sh dmc_dma
 cargo test --release -p nes-core --test dmc_dma_test -- --nocapture
+```
+
+blargg's 2005 sprite ROMs (same commit, SHA-256 checked) feed
+`crates/nes-core/tests/sprite_test.rs`. They predate the `$6000`
+protocol: the runner waits for the final `JMP` to itself and reads
+the result code from zero page `$F8` (1 = passed), with the same
+exact expected-result list:
+
+| Suite | ROMs | Result |
+|-------|------|--------|
+| `sprite_hit_tests_2005.10.05` | `01.basics` to `11.edge_timing` | 11 / 11 |
+| `sprite_overflow_tests` | `1.Basics` to `5.Emulator` | 3 / 5 (`3.Timing` 5, `4.Obscure` 2) |
+
+```sh
+scripts/fetch-nes-testdata.sh sprite_hit sprite_overflow
+cargo test --release -p nes-core --test sprite_test -- --nocapture
 ```
 
 The `dmc_tests` ROMs of that repository are not run: they only play

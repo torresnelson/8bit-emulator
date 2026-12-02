@@ -172,9 +172,7 @@ const ACCURACYCOIN_DMA_PAGE: u8 = 12;
 /// reasons quote the ROM's README).
 const ACCURACYCOIN_DMA_TESTS: [(&str, u16, Option<u8>); 10] = [
     ("DMA + Open Bus", 0x46C, None),
-    // Error 2: "The DMC DMA was either on the wrong cycle, or the
-    // halt/alignment cycles did not read from $2002."
-    ("DMA + $2002 Read", 0x488, Some(0x0A)),
+    ("DMA + $2002 Read", 0x488, None),
     ("DMA + $2007 Read", 0x44C, None),
     ("DMA + $2007 Write", 0x44F, None),
     ("DMA + $4015 Read", 0x45D, None),

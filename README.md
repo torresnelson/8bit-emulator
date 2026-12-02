@@ -583,12 +583,14 @@ The same runner plays 100thCoin's AccuracyCoin (MIT,
 `scripts/fetch-nes-testdata.sh accuracycoin`), whose answer keys were
 measured on an RP2A03G console. It drives the menu with the
 controller to run the "APU Registers and DMA tests" page and reads
-each result byte from RAM: 9 of 10 pass, `Explicit DMA Abort` among
+each result byte from RAM: 10 of 10 pass, `Explicit DMA Abort` among
 them (a `$4015` stop takes effect 2 or 3 cycles after the write, and
-one landing on a DMC DMA's halt cycle cuts it to that 1 cycle), and
+one landing on a DMC DMA's halt cycle cuts it to that 1 cycle),
 `DMC DMA Bus Conflicts` (a DMA read while the CPU is halted on
-`$40xx` also reads register `$4000 | (addr & $1F)`). The failure,
-kept as an expected outcome, is `DMA + $2002 Read`, with error 2.
+`$40xx` also reads register `$4000 | (addr & $1F)`) and
+`DMA + $2002 Read` (a `$4015` read clears the frame IRQ flag only
+when the next get cycle starts, which its `SLO $4015,X` parity sync
+relies on).
 
 Headless rendering, handy for debugging and for recording test hashes:
 

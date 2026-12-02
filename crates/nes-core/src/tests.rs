@@ -1361,7 +1361,14 @@ fn dma_read_conflicting_with_4015_acks_the_frame_irq() {
     nes.bus.dma_last_read = 0x4000;
     let value = nes.bus.dma_read(0xC015, 0x4000);
     assert_eq!(value & 0x40, 0x40, "frame IRQ flag as read");
-    assert_eq!(nes.bus.apu.peek_status() & 0x40, 0, "flag acknowledged");
+    // Acknowledged like a CPU read: the IRQ output drops at once and
+    // the flag clears when the next get cycle (odd count) starts.
+    assert!(!nes.bus.apu.irq(), "IRQ acknowledged");
+    nes.bus.apu.clock();
+    if nes.bus.apu.cycles() & 1 == 0 {
+        nes.bus.apu.clock();
+    }
+    assert_eq!(nes.bus.apu.peek_status() & 0x40, 0, "flag cleared");
     assert_eq!(nes.bus.open_bus, 0xA5);
 }
 

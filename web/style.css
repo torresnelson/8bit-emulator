@@ -930,7 +930,9 @@ body {
   --side-w: calc((var(--inner-w) - var(--canvas-w) - var(--frame) - var(--frame-l)
     - 2 * var(--pad)) / 2);
   --start-w: min(var(--side-w), max(calc(var(--u) * 16), 76px));
-  --spk-fit: calc((var(--pad) + var(--side-w) - var(--start-w) - var(--u) * 6.5) / 12);
+  --spk-span: 12;
+  --spk-fit: calc((var(--pad) + var(--side-w) - var(--start-w) - var(--u) * 6.5)
+    / var(--spk-span));
 }
 
 .speaker {
@@ -996,10 +998,23 @@ body {
    upright handheld. That cell is half the shell, so --side-w is the
    column width; the same --spk-fit then gives the full size on phones
    for every machine (the diamond's column ends above the bottom row).
-   The grille below A/B is not used. */
+   The grille below A/B is not used, so the corner grille never hands
+   over: it takes --spk-fit when that is under --u, and hides only when
+   its slots would be under 2px (--spk under 2.25px). START keeps its
+   76px touch target, so the room beside it shrinks faster than the
+   shell: under 247px wide the six slots no longer fit at --u and four
+   remain (spanning about 8.6 --spk instead of 12). The grille hides
+   below about 224px of viewport width. */
 @media (orientation: portrait) {
   .console { --side-w: calc((var(--inner-w) - var(--pad)) / 2); }
   .speaker-low { display: none; }
+  .speaker, .console:not(.has-xy) .speaker {
+    --spk: max(0px, min(var(--u), var(--spk-fit), calc((var(--spk-fit) - 2.25px) * 1000)));
+  }
+}
+@media (orientation: portrait) and (max-width: 246.98px) {
+  .console { --spk-span: 8.6; }
+  .speaker i:nth-child(n + 5) { display: none; }
 }
 
 .hint {

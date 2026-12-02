@@ -51,6 +51,7 @@ crates/
     tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma
     tests/sprite_test.rs   blargg sprite_hit_tests and sprite_overflow_tests runners
     tests/ppu_open_bus.rs  blargg ppu_open_bus runner (PPU I/O latch decay)
+    tests/ppu_timing_test.rs PPU timing audit: vbl_nmi_timing, blargg_ppu_tests, ppu_read_buffer, OAM, dummy access and older MMC3 ROMs
     tests/accuracycoin.rs  AccuracyCoin runner (one test per menu page)
     tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
@@ -270,7 +271,8 @@ wc -l testdata/nestest/nestest.log   # 8991
 Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
 pinned mirror below; it also fetches `apu_test`, `mmc3`,
 `cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`, `sprite_hit`,
-`sprite_overflow`, `ppu_open_bus` and `accuracycoin` without arguments). Mirror if those hosts are down:
+`sprite_overflow`, `ppu_open_bus`, `accuracycoin` and `ppu_timing`
+without arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -625,6 +627,45 @@ scripts/fetch-nes-testdata.sh ppu_open_bus
 cargo test --release -p nes-core --test ppu_open_bus -- --nocapture
 ```
 
+PPU timing audit: `crates/nes-core/tests/ppu_timing_test.rs` runs the
+remaining ROMs of that commit that report a result
+(`scripts/fetch-nes-testdata.sh ppu_timing`, SHA-256 checked), with
+every result pinned like the runners above. `vbl_nmi_timing` and
+`mmc3_irq_tests` keep their code in `$F8`, `blargg_ppu_tests` in
+`$F0`; `cpu_dummy_reads` only prints to the screen; and
+`ppu_read_buffer` is a CNROM board without PRG RAM, so the runner
+reads its code from A at the final `$6000` report call:
+
+| Suite | ROMs | Result |
+|-------|------|--------|
+| `vbl_nmi_timing` | `1.frame_basics` to `7.nmi_timing` | 7 / 7 |
+| `blargg_ppu_tests_2005.09.15b` | `palette_ram`, `power_up_palette`, `sprite_ram`, `vbl_clear_time`, `vram_access` | 4 / 5: `power_up_palette` fails with 2 (blargg's own console's power-up palette, not a hardware rule) |
+| `ppu_read_buffer` | `test_ppu_read_buffer` | 1 / 1 (about 1270 frames) |
+| `oam_read`, `oam_stress` | one ROM each | 2 / 2 |
+| `cpu_dummy_writes` | `cpu_dummy_writes_oam`, `cpu_dummy_writes_ppumem` | 2 / 2 |
+| `cpu_dummy_reads` | `cpu_dummy_reads` | 1 / 1 |
+| `cpu_exec_space` | `test_cpu_exec_space_ppuio` | 1 / 1 |
+| `mmc3_test` (older) | `1-clocking` to `6-MMC6` | 5 / 6: `6-MMC6` fails with 3 (MMC6 IRQ not modeled) |
+| `mmc3_irq_tests` | `1.Clocking` to `6.MMC3_rev_B` | 5 / 6: `5.MMC3_rev_A` fails with 3 (the mapper is revision B; at most one of 5 and 6 can pass) |
+
+```sh
+scripts/fetch-nes-testdata.sh ppu_timing
+cargo test --release -p nes-core --test ppu_timing_test -- --nocapture
+```
+
+Which ROMs pin the PPU's tuned delays (each value nudged in a scratch
+build and every `nes-core` ROM runner re-run):
+
+| Value | Now | ROMs accept | Pinned by |
+|-------|-----|-------------|-----------|
+| `PPUMASK` -> sprites, output, OAM corruption | 1 dot | 1 | AccuracyCoin: 0 fails "Misaligned OAM2 Address" and "BG Serial In", 2 fails "Stale Sprite Shift Regs", "Frozen OAM2 Increment" and "$2007 Stress Test" |
+| `PPUMASK` -> background (extra dots) | +1 | +1 | AccuracyCoin: +0 fails "BG Serial In", +2 fails "$2007 Stress Test" |
+| `V_DELAY` (`PPUADDR` -> `v`) | 3 | 2 to 7 | AccuracyCoin "Hybrid Addresses" fails at 1; nothing tells 2 to 7 apart |
+| `PPUDATA_RD_DELAY` | 6 | 5 or 6 | AccuracyCoin "ALE + Read" fails at 4 and 7 ("$2007 Stress Test" too at 4) |
+| `IO_DECAY_FRAMES` | 3 | 0 to 59 | `ppu_open_bus` fails with 3 at 60; nothing sets a lower bound |
+
+None of the audit ROMs above flips for any of these nudges.
+
 The `dmc_tests` ROMs of that repository are not run: they only play
 sounds for a listener to judge.
 
@@ -712,13 +753,12 @@ the loopy `v`/`t`/`x`/`w` scroll registers and shift registers, 8x8 and 8x16
 sprites, sprite 0 hit, sprite overflow and left-column masking. The frame
 buffer holds palette indices, mapped to RGB through `nes_core::NES_PALETTE`.
 
-Also checked by hand with test ROMs from the
+The visual-only ROMs of the
 [nes-test-roms](https://github.com/christopherpow/nes-test-roms) collection
-(not committed; put them in the gitignored `roms/` and run them with the
-`nes-screenshot` example or the frontend). Passing: blargg's `palette_ram`,
-`sprite_ram`, `vram_access`, `sprite_hit_tests_2005.10.05` 01-11,
-`sprite_overflow_tests` 1-2, `vbl_nmi_timing` 1 and 4, and `oam_read`. The
-failures are listed under limitations.
+(`scanline`, `nmi_sync`, `full_palette`) can be checked by hand (not
+committed; put them in the gitignored `roms/` and run them with the
+`nes-screenshot` example or the frontend); the ROMs that report a result
+run automatically (see the PPU timing audit above).
 
 ### Audio (APU)
 
@@ -783,8 +823,8 @@ Limitations:
   `BIT $2002` vblank poll can win the race against the NMI, which
   Baseball Stars 2 needs), and the CPU samples IRQ and NMI one dot into
   every cycle and polls them on the second-to-last one, so blargg's
-  `cpu_interrupts_v2` and `ppu_vbl_nmi` pass. The older
-  `vbl_nmi_timing` ROMs were not re-checked, and mid-scanline
+  `cpu_interrupts_v2` and `ppu_vbl_nmi` pass, and so do the older
+  `vbl_nmi_timing` ROMs. Mid-scanline
   `PPUMASK` effects can be a few pixels off (`scanline.nes`).
 - Sprites are evaluated and fetched dot by dot (including the buggy
   diagonal overflow scan). A `PPUMASK` write reaches the fetches one

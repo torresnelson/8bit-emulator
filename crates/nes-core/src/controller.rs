@@ -47,6 +47,11 @@ impl Controller {
         self.buttons
     }
 
+    /// Strobe input level (OUT0): high holds the shift register loaded.
+    pub fn strobe(&self) -> bool {
+        self.strobe
+    }
+
     /// Strobe write (bit 0 of the value written to `$4016`).
     pub fn write_strobe(&mut self, value: u8) {
         self.strobe = value & 1 != 0;

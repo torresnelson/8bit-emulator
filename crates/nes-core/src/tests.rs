@@ -1324,8 +1324,7 @@ fn dmc_dma_halt_reads_controllers_once() {
     ];
     let mut nes = nes_with(ines(1, 1, 0, 0), &program);
     nes.set_buttons(0, buttons::B);
-    nes.bus.write(0x4016, 1);
-    nes.bus.write(0x4016, 0);
+    latch_pads(&mut nes);
     for _ in 0..3 {
         nes.step().unwrap();
     }
@@ -1347,8 +1346,7 @@ fn nes_for_dma_conflicts(byte: u8, program: &[u8]) -> Nes {
     }
     assert_ne!(nes.bus.apu.peek_status() & 0x40, 0);
     nes.set_buttons(0, buttons::A);
-    nes.bus.write(0x4016, 1);
-    nes.bus.write(0x4016, 0);
+    latch_pads(&mut nes);
     nes
 }
 
@@ -1514,13 +1512,79 @@ fn dmc_one_byte_sample_ending_before_a_reload_aborts_its_dma() {
     assert!(stolen.iter().all(|&s| s != 1), "{stolen:?}");
 }
 
+/// Strobes both pads and latches their buttons through `$4016`. A
+/// write reaches the pads at the start of the next put cycle, at most
+/// two cycles later, and a put write followed by a get write is lost
+/// (see [`NesBus::start_cycle`]): writing 1 twice raises the strobe
+/// whatever the parity, and two RAM reads let the 0 through. A third
+/// keeps the cycle count even: these direct bus accesses clock the APU
+/// ahead of the CPU, and DMA tests depend on the parity of that lead.
+fn latch_pads(nes: &mut Nes) {
+    nes.bus.write(0x4016, 1);
+    nes.bus.write(0x4016, 1);
+    nes.bus.write(0x4016, 0);
+    for _ in 0..3 {
+        nes.bus.read(0x0000);
+    }
+    assert!(!nes.bus.controllers[0].strobe());
+}
+
+/// Runs a RAM read if needed so that the next cycle is a put cycle
+/// (`put`) or a get cycle.
+fn align_to(nes: &mut Nes, put: bool) {
+    if (nes.bus.now() & 1 == 1) != put {
+        nes.bus.read(0x0000);
+    }
+}
+
+#[test]
+fn strobe_write_reaches_pads_on_the_next_put_cycle() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
+    let pad = |nes: &Nes| nes.bus.controllers[0].strobe();
+    // A write on a get cycle: the put cycle right after it.
+    align_to(&mut nes, false);
+    nes.bus.write(0x4016, 1);
+    assert!(!pad(&nes));
+    nes.bus.read(0x0000);
+    assert!(pad(&nes));
+    // A write on a put cycle: the put cycle after the next get.
+    align_to(&mut nes, true);
+    nes.bus.write(0x4016, 0);
+    nes.bus.read(0x0000);
+    assert!(pad(&nes), "not on the get cycle");
+    nes.bus.read(0x0000);
+    assert!(!pad(&nes));
+}
+
+#[test]
+fn strobe_pulse_from_put_to_get_is_lost() {
+    // AccuracyCoin's "Controller Strobing" errors 3 and 4: the two
+    // writes of `DEC $4016` ($41, then $40) strobe the pads when the
+    // first lands on a get cycle, and not when it lands on a put
+    // cycle, as the second overwrites it before the pins update.
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
+    latch_pads(&mut nes);
+    for _ in 0..8 {
+        nes.bus.read(0x4016);
+    }
+    // No button pressed: a reload would shift in 0s.
+    for (put, reloaded) in [(true, false), (false, true)] {
+        align_to(&mut nes, put);
+        nes.bus.write(0x4016, 0x41);
+        nes.bus.write(0x4016, 0x40);
+        nes.bus.read(0x0000);
+        nes.bus.read(0x0000);
+        let bit = nes.bus.read(0x4016) & 1;
+        assert_eq!(bit == 0, reloaded, "first write on a put cycle: {put}");
+    }
+}
+
 #[test]
 fn controller_shifts_buttons_in_order() {
     let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
     nes.set_buttons(0, buttons::A | buttons::START | buttons::LEFT);
     nes.set_buttons(1, buttons::B | buttons::RIGHT);
-    nes.bus.write(0x4016, 1);
-    nes.bus.write(0x4016, 0);
+    latch_pads(&mut nes);
     let read = |nes: &mut Nes, addr: u16| {
         let mut bits = [0; 10];
         for b in &mut bits {
@@ -1538,12 +1602,15 @@ fn controller_strobe_high_returns_a_repeatedly() {
     let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
     nes.set_buttons(0, buttons::A);
     nes.bus.write(0x4016, 1);
+    nes.bus.write(0x4016, 1);
     for _ in 0..10 {
         assert_eq!(nes.bus.read(0x4016) & 1, 1);
     }
     // Changes while strobe is high are latched when it goes low.
     nes.set_buttons(0, buttons::B);
     nes.bus.write(0x4016, 0);
+    nes.bus.read(0x0000);
+    nes.bus.read(0x0000);
     assert_eq!(nes.bus.read(0x4016) & 1, 0);
     assert_eq!(nes.bus.read(0x4016) & 1, 1);
     // Changes while strobe is low do not affect the shift register.
@@ -1556,8 +1623,7 @@ fn controller_read_keeps_open_bus_high_bits() {
     // LDA $4016 leaves $40 (the address high byte) on the bus.
     let mut nes = nes_with(ines(1, 1, 0, 0), &[0xAD, 0x16, 0x40]);
     nes.set_buttons(0, buttons::A);
-    nes.bus.write(0x4016, 1);
-    nes.bus.write(0x4016, 0);
+    latch_pads(&mut nes);
     nes.step().unwrap();
     assert_eq!(nes.cpu.a, 0x41);
 }

@@ -593,9 +593,9 @@ when the next get cycle starts, which its `SLO $4015,X` parity sync
 relies on). It also runs the "APU Tests" page (13 Right taps): the
 length counter, length table, frame counter IRQ, 4-step and 5-step
 and DMC tests pass (the frame IRQ flag reads as set on cycles 29828
-and 29829 even with IRQs inhibited, without raising an IRQ);
-`Controller Strobing` fails with error 4 (a `$4016`
-write strobes on either cycle parity); `Controller Clocking` reports
+and 29829 even with IRQs inhibited, without raising an IRQ), and so
+does `Controller Strobing` (a `$4016` write reaches the pads at the
+start of the next put cycle); `Controller Clocking` reports
 the Famicom double-read (`$09`), which the ROM counts as a failure
 for an NES; `APU Register Activation` is marked to be skipped, since
 its OAM DMA from page `$40` while executing at `$3FFE` runs the CPU

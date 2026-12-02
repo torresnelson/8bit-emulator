@@ -232,10 +232,10 @@ const ACCURACYCOIN_APU_PAGE: AccuracyCoinPage = AccuracyCoinPage {
         // executes a `BRK` from open bus. That bus model is missing
         // here: the CPU runs into a `JAM` ($02 at `$E8FA`).
         ("APU Register Activation", 0x45C, Expect::Skip),
-        // `$12`, error 4: "Controllers should not be strobed when the
-        // CPU transitions from a "put" cycle to a "get" cycle". A
-        // `$4016` write strobes on every cycle parity here.
-        ("Controller Strobing", 0x45F, Expect::Fail(0x12)),
+        // A `$4016` write reaches the pads at the start of the next
+        // put cycle, so `DEC $4016` starting on a put cycle never
+        // strobes them (error 4).
+        ("Controller Strobing", 0x45F, Expect::Pass),
         // `$09`, success code 2, "$4016 Double-Read like Famicom": two
         // back-to-back `$4016` reads clock the controller twice, which
         // the ROM asks to count as a failure for an NES.

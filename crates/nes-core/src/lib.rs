@@ -113,9 +113,10 @@ pub const WRITE_DOT: u32 = 1;
 /// changes. Version 2 added the CPU's NMI line level and poll result,
 /// version 3 a pending DMC DMA request, the DMC's start delay and
 /// whether the last cycle read `PPUDATA`, in place of the DMC stall
-/// cycles, version 4 the DMC's `$4015` disable delay; versions 1 to 3
-/// still load.
-pub const SAVE_STATE_VERSION: u16 = 4;
+/// cycles, version 4 the DMC's `$4015` disable delay, version 5 the
+/// `$4016` output register (a write reaches the controllers on the next
+/// put cycle); versions 1 to 4 still load.
+pub const SAVE_STATE_VERSION: u16 = 5;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -213,6 +214,10 @@ pub struct NesBus {
     dma_active: bool,
     /// OAM DMA in progress.
     oam_dma: Option<OamDma>,
+    /// The 2A03's `$4016` output register, set by every write. Its
+    /// bits reach the OUT pins (bit 0, OUT0, strobes the controllers)
+    /// only at the start of a put cycle; see [`NesBus::start_cycle`].
+    out_register: u8,
     /// Internal register the last DMA cycle read, starting at the
     /// halted CPU read (Mesen 2's `prevReadAddress`): a controller port
     /// read right after another one is no new read to it.
@@ -249,6 +254,7 @@ impl NesBus {
             dmc_abort: false,
             dma_active: false,
             oam_dma: None,
+            out_register: 0,
             dma_last_read: 0,
             cycle: 0,
             step_start: 0,
@@ -336,9 +342,31 @@ impl NesBus {
     }
 
     /// Starts a CPU cycle: the APU is clocked first, like on the 2A03.
+    /// A put cycle (odd here, see [`OAM_DMA_CYCLES`]) then copies the
+    /// `$4016` register to the OUT pins, before the cycle's bus access:
+    /// the pins sit behind a latch open only in the first half of
+    /// every other CPU cycle (NESdev wiki, "Expansion port": "updated
+    /// every APU cycle"). A write on a get cycle reaches the controllers
+    /// one cycle later, a write on a put cycle two; when a put write is
+    /// followed by a get write (`DEC $4016`), the pins only ever see
+    /// the second value (AccuracyCoin's "Controller Strobing"; Mesen 2's
+    /// `NesControlManager::ProcessWrites`).
     fn start_cycle(&mut self) {
         self.tick_apu();
+        if self.now() & 1 == 1 {
+            self.update_out_pins();
+        }
         self.cycle += 1;
+    }
+
+    /// Copies OUT0 from the `$4016` register to the controllers.
+    fn update_out_pins(&mut self) {
+        let strobe = self.out_register & 1 != 0;
+        for pad in &mut self.controllers {
+            if pad.strobe() != strobe {
+                pad.write_strobe(self.out_register);
+            }
+        }
     }
 
     /// CPU cycles started so far: the number of the next cycle.
@@ -508,11 +536,7 @@ impl Bus for NesBus {
                 self.dma_page = Some(value);
                 self.dma_halt = true;
             }
-            0x4016 => {
-                for pad in &mut self.controllers {
-                    pad.write_strobe(value);
-                }
-            }
+            0x4016 => self.out_register = value,
             0x4000..=0x4013 | 0x4015 | 0x4017 => {
                 self.apu.write_register(addr, value);
             }
@@ -605,6 +629,11 @@ impl NesBus {
             (false, 0, false)
         };
         let disable_delay = if version >= 4 { r.read_u8()? } else { 0 };
+        let out_register = if version >= 5 {
+            Some(r.read_u8()?)
+        } else {
+            None
+        };
         ensure(start_delay <= 3, "DMC start delay")?;
         ensure(disable_delay <= 3, "DMC disable delay")?;
         self.dmc_dma = dmc_dma;
@@ -621,6 +650,8 @@ impl NesBus {
         for pad in &mut self.controllers {
             pad.load(r)?;
         }
+        // Before version 5 a `$4016` write reached the pins at once.
+        self.out_register = out_register.unwrap_or(u8::from(self.controllers[0].strobe()));
         self.cartridge.load(r)?;
         self.cycle = 0;
         self.step_start = cpu_cycles;
@@ -647,6 +678,8 @@ impl Snapshot for NesBus {
         w.write_bool(self.ppudata_read.is_some_and(|c| c + 1 == self.now()));
         // Version 4.
         w.write_u8(self.apu.dmc_disable_delay());
+        // Version 5.
+        w.write_u8(self.out_register);
         self.ppu.save(w);
         self.apu.save(w);
         for pad in &self.controllers {

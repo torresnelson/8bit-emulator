@@ -31,9 +31,12 @@
 //!
 //! 100thCoin's AccuracyCoin (MIT, `testdata/accuracycoin/`,
 //! `scripts/fetch-nes-testdata.sh accuracycoin`) has a page of DMA
-//! tests, among them the explicit and implicit DMC DMA aborts, and a
-//! page of APU tests with the frame counter IRQ and step timing; see
-//! [`accuracycoin_dma_tests`] and [`accuracycoin_apu_tests`].
+//! tests, among them the explicit and implicit DMC DMA aborts, a page
+//! of APU tests with the frame counter IRQ and step timing, and the
+//! "CPU Behavior" and "CPU Behavior 2" pages with the open bus and
+//! internal data bus tests; see [`accuracycoin_dma_tests`],
+//! [`accuracycoin_apu_tests`], [`accuracycoin_cpu_tests`] and
+//! [`accuracycoin_cpu2_tests`].
 
 mod blargg;
 
@@ -176,7 +179,6 @@ enum Expect {
     /// `$01`, or a pass with an alternate behaviour (`n << 2 | 1`).
     Pass,
     /// This exact result byte, a known failure.
-    #[allow(dead_code, reason = "no page has a known failure right now")]
     Fail(u8),
     /// Marked to be skipped before the page runs (its result stays
     /// `$FF`): the test stops the emulated CPU, which would end the
@@ -194,6 +196,47 @@ struct AccuracyCoinPage {
     index: u8,
     tests: &'static [AccuracyCoinTest],
 }
+
+/// "CPU Behavior", with "Open Bus": a `$4015` read leaves the data
+/// bus alone (error 7) and its bit 5 is open bus (error 9).
+const ACCURACYCOIN_CPU_PAGE: AccuracyCoinPage = AccuracyCoinPage {
+    name: "CPU Behavior",
+    index: 0,
+    tests: &[
+        ("ROM is not writable", 0x405, Expect::Pass),
+        ("RAM Mirroring", 0x403, Expect::Pass),
+        ("PC Wraparound", 0x44D, Expect::Pass),
+        ("The Decimal Flag", 0x474, Expect::Pass),
+        ("The B Flag", 0x475, Expect::Pass),
+        ("Dummy read cycles", 0x406, Expect::Pass),
+        ("Dummy write cycles", 0x407, Expect::Pass),
+        ("Open Bus", 0x408, Expect::Pass),
+        ("All NOP instructions", 0x47D, Expect::Pass),
+    ],
+};
+
+/// "CPU Behavior 2" (`Suite_CPUBehavior2`), with "Internal Data Bus"
+/// (the reasons quote the ROM's README).
+const ACCURACYCOIN_CPU2_PAGE: AccuracyCoinPage = AccuracyCoinPage {
+    name: "CPU Behavior 2",
+    index: 14,
+    tests: &[
+        ("Instruction Timing", 0x460, Expect::Pass),
+        ("Implied Dummy Reads", 0x46D, Expect::Pass),
+        ("Branch Dummy Reads", 0x48B, Expect::Pass),
+        ("JSR Edge Cases", 0x47C, Expect::Pass),
+        // A `$4015` read drives only the internal bus, which a DMC DMA
+        // conflicting with `$4015` does not reach.
+        ("Internal Data Bus", 0x490, Expect::Pass),
+        // Passes with `$05`, success code 1: "The DMC Load DMA
+        // occurred after 2 APU cycles. (The common behavior)".
+        ("DMA Landing on Write", 0x496, Expect::Pass),
+        // Error 1: "Writing to $4010 as the DMC timer resets should
+        // cause the timer to reload using the new value."
+        ("DMC Reload Timing", 0x497, Expect::Fail(0x06)),
+        ("DMC Playback Rate", 0x498, Expect::Pass),
+    ],
+};
 
 /// "APU Registers and DMA tests" (the reasons quote the ROM's README).
 const ACCURACYCOIN_DMA_PAGE: AccuracyCoinPage = AccuracyCoinPage {
@@ -353,6 +396,20 @@ fn check_accuracycoin_page(page: &AccuracyCoinPage) {
         page.name,
         failures.join("\n")
     );
+}
+
+/// AccuracyCoin's "CPU Behavior" page: ROM writes, RAM mirroring, PC
+/// wraparound, flags, dummy reads and writes, open bus and NOPs.
+#[test]
+fn accuracycoin_cpu_tests() {
+    check_accuracycoin_page(&ACCURACYCOIN_CPU_PAGE);
+}
+
+/// AccuracyCoin's "CPU Behavior 2" page: instruction timing, dummy
+/// reads, `JSR`, the internal data bus and DMC DMA timing.
+#[test]
+fn accuracycoin_cpu2_tests() {
+    check_accuracycoin_page(&ACCURACYCOIN_CPU2_PAGE);
 }
 
 /// AccuracyCoin's "APU Registers and DMA tests" page.

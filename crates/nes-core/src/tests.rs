@@ -228,6 +228,32 @@ fn apu_registers_and_open_bus() {
 }
 
 #[test]
+fn status_read_leaves_the_external_bus_alone() {
+    // `LDX #$16; LDA $40FF,X`: the dummy read of `$4015` (status `$00`)
+    // drives only the 2A03's internal bus, so the read of `$4115`
+    // (open bus) still sees the operand's `$40` (AccuracyCoin "Open
+    // Bus" error 7, "Internal Data Bus" error 3).
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[0xA2, 0x16, 0xBD, 0xFF, 0x40]);
+    nes.step().unwrap();
+    nes.step().unwrap();
+    assert_eq!(nes.cpu.a, 0x40);
+}
+
+#[test]
+fn status_bit_5_comes_from_the_last_bus_value() {
+    // `LDA #$20; STA $2002; LDX #$25; LDA $3FF0,X`: the dummy read of
+    // `$3F15` returns the PPU's I/O latch (`$20`), which then shows
+    // in bit 5 of the `$4015` read (AccuracyCoin "Open Bus" error 9).
+    let program = [0xA9, 0x20, 0x8D, 0x02, 0x20, 0xA2, 0x25, 0xBD, 0xF0, 0x3F];
+    let mut nes = nes_with(ines(1, 1, 0, 0), &program);
+    for _ in 0..4 {
+        nes.step().unwrap();
+    }
+    assert_eq!(nes.cpu.a, 0x20);
+    assert_eq!(nes.bus.open_bus, 0x20, "the dummy read's value");
+}
+
+#[test]
 fn prg_ram_is_mapped_at_6000() {
     let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
     nes.bus.write(0x6000, 0x11);
@@ -1368,6 +1394,29 @@ fn dma_read_conflicting_with_4015_acks_the_frame_irq() {
     }
     assert_eq!(nes.bus.apu.peek_status() & 0x40, 0, "flag cleared");
     assert_eq!(nes.bus.open_bus, 0xA5);
+}
+
+#[test]
+fn dma_read_conflicting_with_4015_keeps_the_internal_bus() {
+    // The ROM byte (`$A5`, bit 5 set) reaches the external bus only:
+    // the CPU's `$4015` read after the DMA takes bit 5 from the
+    // internal bus, still `$40` from `LDA $4015`'s operand
+    // (AccuracyCoin "Internal Data Bus" error 2).
+    let mut nes = nes_for_dma_conflicts(0xA5, &[]);
+    nes.bus.write(0x0000, 0x40);
+    nes.bus.dma_last_read = 0x4015;
+    nes.bus.dma_read(0xC015, 0x4015);
+    assert_eq!(nes.bus.open_bus, 0xA5);
+    assert_eq!(nes.bus.internal_bus, 0x40);
+    assert_eq!(
+        nes.bus.read(0x4015) & 0x20,
+        0,
+        "bit 5 from the internal bus"
+    );
+    assert_eq!(
+        nes.bus.open_bus, 0xA5,
+        "the external bus keeps the ROM byte"
+    );
 }
 
 #[test]

@@ -415,6 +415,22 @@ impl Noise {
     }
 }
 
+/// 2A03 CPU revision, for the DMC DMA behaviour that differs between
+/// them (NESdev wiki, "DMA", Bugs; Fiskbit, NESdev forum t=23543).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CpuRevision {
+    /// An RP2A03G made before 1990, or an earlier revision (letterless,
+    /// RP2A03E): the default.
+    #[default]
+    EarlyG,
+    /// An RP2A03G made in 1990 or later, or an RP2A03H. When a 1-byte
+    /// sample's load DMA fetches its byte on the APU cycle the output
+    /// unit reloads, a full reload DMA from the same address follows
+    /// (4 cycles) and the byte plays twice. AccuracyCoin's "Implicit
+    /// DMA Abort" reports `$05` (alternate behaviour 1) instead of `$09`.
+    LateGOrH,
+}
+
 #[derive(Debug, Clone)]
 struct Dmc {
     irq_enabled: bool,
@@ -444,6 +460,8 @@ struct Dmc {
     /// The timer reloaded on the current CPU cycle. Only read by a
     /// `$4010` write in the same cycle, so it is not saved.
     reloaded: bool,
+    /// The CPU revision: a hardware setting, not machine state.
+    revision: CpuRevision,
 }
 
 impl Dmc {
@@ -472,6 +490,7 @@ impl Dmc {
             disable_delay: 0,
             stop_dma: false,
             reloaded: false,
+            revision: CpuRevision::EarlyG,
         }
     }
 
@@ -562,14 +581,36 @@ impl Dmc {
         // models it by restarting the sample, so the output unit
         // requests the DMA, and stopping it with the `$4015` disable
         // delay; the buffered byte is played again. The NESdev wiki
-        // ("DMA") and Fiskbit's implicit stop test give the cycles;
-        // the extra full DMA of late RP2A03G and RP2A03H CPUs (stop on
-        // the reload's own APU cycle) is not modelled, like Mesen 2's
-        // default.
+        // ("DMA") and Fiskbit's implicit stop test give the cycles.
         if self.sample_len == 1 && !self.looping && self.bits_remaining == 1 && self.timer < 2 {
             self.shift = value;
             self.restart();
             self.disable_delay = 3;
+        }
+        // On a late CPU (see [`CpuRevision::LateGOrH`]) a 1-byte
+        // sample's byte fetched on the cycle the output unit reloads
+        // its bit counter (`clock_timer` ran first: 8 bits left, the
+        // timer just reloaded) goes straight to the output unit, which
+        // an early CPU misses (it starts a silent cycle). The buffer
+        // is empty again, so a full reload DMA follows at once and
+        // fetches the same byte: a sample that does not loop restarts
+        // (the wiki's "unexpected reload DMA occurs from the same
+        // address"; Fiskbit's measurements; Mesen 2's
+        // `EnableDmcSampleDuplicationGlitch`), a looping one already
+        // did. The looping case rests only on AccuracyCoin's post-1990
+        // "Implicit DMA Abort" key (4 cycles at X = 8 and 9 in its
+        // looping loop); Mesen 2 leaves it out.
+        if self.revision == CpuRevision::LateGOrH
+            && self.sample_len == 1
+            && self.bits_remaining == 8
+            && self.timer == self.rate - 1
+        {
+            self.shift = value;
+            self.silence = false;
+            self.buffer = None;
+            if !self.looping {
+                self.restart();
+            }
         }
     }
 
@@ -875,6 +916,17 @@ impl Apu {
             }
             _ => {}
         }
+    }
+
+    /// Sets the CPU revision, which only changes DMC DMA timing (see
+    /// [`CpuRevision`]).
+    pub fn set_cpu_revision(&mut self, revision: CpuRevision) {
+        self.dmc.revision = revision;
+    }
+
+    /// The CPU revision set by [`Apu::set_cpu_revision`].
+    pub fn cpu_revision(&self) -> CpuRevision {
+        self.dmc.revision
     }
 
     /// Address the DMC wants to read next, if its sample buffer is empty

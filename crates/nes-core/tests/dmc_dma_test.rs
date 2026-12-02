@@ -43,7 +43,7 @@ mod blargg;
 use std::fs;
 
 use blargg::{data_dir, run_suite, screen_text, skip};
-use nes_core::{Nes, buttons};
+use nes_core::{CpuRevision, Nes, buttons};
 
 /// Frames to wait for a screen-only ROM to finish.
 const MAX_FRAMES: u32 = 1200;
@@ -182,6 +182,8 @@ enum Expect {
     /// fails today; kept for the next known failure.
     #[allow(dead_code)]
     Fail(u8),
+    /// This exact result byte, a pass with one particular behaviour.
+    Exact(u8),
     /// Marked to be skipped before the page runs (its result stays
     /// `$FF`): the test stops the emulated CPU, which would end the
     /// whole page.
@@ -252,10 +254,9 @@ const ACCURACYCOIN_DMA_PAGE: AccuracyCoinPage = AccuracyCoinPage {
         ("DMC DMA Bus Conflicts", 0x46B, Expect::Pass),
         ("DMC DMA + OAM DMA", 0x477, Expect::Pass),
         ("Explicit DMA Abort", 0x479, Expect::Pass),
-        // Passes with `$09`, "Implicit Abort Behavior 2" (a CPU from
-        // before mid-1990): the extra reload DMA of later CPUs is not
-        // modelled.
-        ("Implicit DMA Abort", 0x478, Expect::Pass),
+        // `$09`, success code 2, "Implicit Abort Behavior 2" (a CPU
+        // from before mid-1990, the default revision).
+        ("Implicit DMA Abort", 0x478, Expect::Exact(0x09)),
     ],
 };
 
@@ -307,8 +308,13 @@ fn tap(nes: &mut Nes, button: u8) -> Result<(), String> {
 /// expected to stop the CPU to be skipped (Down to the test, B, Up
 /// back to the header) and runs the page (A on its header runs every
 /// test on it); returns each test's result byte.
-fn run_accuracycoin_page(rom: &[u8], page: &AccuracyCoinPage) -> Result<Vec<u8>, String> {
+fn run_accuracycoin_page(
+    rom: &[u8],
+    page: &AccuracyCoinPage,
+    revision: CpuRevision,
+) -> Result<Vec<u8>, String> {
     let mut nes = Nes::from_ines(rom).map_err(|e| e.to_string())?;
+    nes.set_cpu_revision(revision);
     let mut waited = 0;
     while nes.bus.peek(0xEC) < ACCURACYCOIN_MENU_READY {
         if waited == MAX_FRAMES {
@@ -368,6 +374,16 @@ fn run_accuracycoin_page(rom: &[u8], page: &AccuracyCoinPage) -> Result<Vec<u8>,
 /// error `code` (listed in the ROM's README; codes after 9 are the
 /// letters A, B, ...).
 fn check_accuracycoin_page(page: &AccuracyCoinPage) {
+    check_accuracycoin_page_on(page, CpuRevision::EarlyG, &[]);
+}
+
+/// [`check_accuracycoin_page`] on CPU `revision`, with the expected
+/// outcomes in `changed` (by test name) replacing the page's.
+fn check_accuracycoin_page_on(
+    page: &AccuracyCoinPage,
+    revision: CpuRevision,
+    changed: &[(&str, Expect)],
+) {
     let path = data_dir("accuracycoin").join("AccuracyCoin.nes");
     if !path.is_file() {
         skip(&format!(
@@ -377,13 +393,17 @@ fn check_accuracycoin_page(page: &AccuracyCoinPage) {
         return;
     }
     let rom = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let results = run_accuracycoin_page(&rom, page).unwrap();
+    let results = run_accuracycoin_page(&rom, page, revision).unwrap();
     let mut failures = Vec::new();
     for (&(name, _, expect), &result) in page.tests.iter().zip(&results) {
+        let expect = changed
+            .iter()
+            .find(|&&(changed, _)| changed == name)
+            .map_or(expect, |&(_, expect)| expect);
         eprintln!("{name}: {result:02X}");
         let ok = match expect {
             Expect::Pass => result & 3 == 1,
-            Expect::Fail(failure) => result == failure,
+            Expect::Fail(byte) | Expect::Exact(byte) => result == byte,
             Expect::Skip => result == ACCURACYCOIN_SKIPPED,
         };
         if !ok {
@@ -416,6 +436,18 @@ fn accuracycoin_cpu2_tests() {
 #[test]
 fn accuracycoin_dma_tests() {
     check_accuracycoin_page(&ACCURACYCOIN_DMA_PAGE);
+}
+
+/// The DMA page on a late RP2A03G or RP2A03H CPU: only "Implicit DMA
+/// Abort" changes, to `$05`, success code 1, "Implicit Abort Behavior
+/// 1" (the extra reload DMA of a mid-1990 or later CPU).
+#[test]
+fn accuracycoin_dma_tests_late_cpu() {
+    check_accuracycoin_page_on(
+        &ACCURACYCOIN_DMA_PAGE,
+        CpuRevision::LateGOrH,
+        &[("Implicit DMA Abort", Expect::Exact(0x05))],
+    );
 }
 
 /// AccuracyCoin's "APU Tests" page: length counter, frame counter IRQ

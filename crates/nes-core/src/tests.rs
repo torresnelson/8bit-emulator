@@ -1519,8 +1519,8 @@ fn oam_dma_writes_drive_the_data_bus() {
 /// `lead` (at least 2) cycles, NOPs after an `LDA $00` when odd,
 /// writes `value` to `$4015` with `LDA #value; STA $4015`, then runs
 /// NOPs: the same number of NOPs in all, so the instructions take the
-/// same cycles for every `lead` of one parity.
-fn cycles_with_4015_write_after(setup: &[u8], lead: usize, value: u8) -> u64 {
+/// same cycles for every `lead` of one parity. Runs on CPU `revision`.
+fn cycles_with_4015_write_on(revision: CpuRevision, setup: &[u8], lead: usize, value: u8) -> u64 {
     const NOPS: usize = 500;
     let mut program = setup.to_vec();
     if lead & 1 == 1 {
@@ -1532,6 +1532,7 @@ fn cycles_with_4015_write_after(setup: &[u8], lead: usize, value: u8) -> u64 {
     program.extend(core::iter::repeat_n(0xEA, NOPS - nops));
     let end = 0x8000 + program.len() as u16;
     let mut nes = nes_with(ines(1, 1, 0, 0), &program);
+    nes.set_cpu_revision(revision);
     while nes.cpu.pc != end {
         nes.step().unwrap();
     }
@@ -1539,13 +1540,17 @@ fn cycles_with_4015_write_after(setup: &[u8], lead: usize, value: u8) -> u64 {
 }
 
 /// Cycles stolen by DMA for each `lead` from 2 up to 990 of
-/// [`cycles_with_4015_write_after`], relative to `lead` 2 or 3 (later
+/// [`cycles_with_4015_write_on`] on the default CPU, relative to `lead` 2 or 3 (later
 /// writes leave too few NOPs for a DMA after them).
 fn stolen_by_4015_write(setup: &[u8], value: u8) -> Vec<i64> {
-    let base = [2, 3].map(|lead| cycles_with_4015_write_after(setup, lead, value));
-    (2..990)
-        .map(|lead| cycles_with_4015_write_after(setup, lead, value) as i64 - base[lead & 1] as i64)
-        .collect()
+    stolen_by_4015_write_on(CpuRevision::EarlyG, setup, value)
+}
+
+/// [`stolen_by_4015_write`] on CPU `revision`.
+fn stolen_by_4015_write_on(revision: CpuRevision, setup: &[u8], value: u8) -> Vec<i64> {
+    let cycles = |lead| cycles_with_4015_write_on(revision, setup, lead, value) as i64;
+    let base = [2, 3].map(cycles);
+    (2..990).map(|lead| cycles(lead) - base[lead & 1]).collect()
 }
 
 #[test]
@@ -1608,6 +1613,75 @@ fn dmc_one_byte_sample_ending_before_a_reload_aborts_its_dma() {
     ];
     let stolen = stolen_by_4015_write(&looping, 0x10);
     assert!(stolen.iter().all(|&s| s != 1), "{stolen:?}");
+}
+
+/// Leads where [`stolen_by_4015_write_on`] gives a late CPU
+/// ([`CpuRevision::LateGOrH`]) more cycles than an early one for a
+/// 1-byte sample (looping when `looping`), asserting the extra is
+/// always a whole 4-cycle DMA.
+fn late_cpu_extra_dma_leads(looping: bool) -> Vec<usize> {
+    let setup = [
+        0xA9,
+        0x0F | u8::from(looping) << 6,
+        0x8D,
+        0x10,
+        0x40, // rate 54
+        0xA9,
+        0x00,
+        0x8D,
+        0x13,
+        0x40, // 1 byte
+    ];
+    let early = stolen_by_4015_write_on(CpuRevision::EarlyG, &setup, 0x10);
+    let late = stolen_by_4015_write_on(CpuRevision::LateGOrH, &setup, 0x10);
+    let mut leads = Vec::new();
+    for (i, (e, l)) in early.iter().zip(&late).enumerate() {
+        assert!(l - e == 0 || l - e == 4, "{early:?}\n{late:?}");
+        if l != e {
+            leads.push(i);
+        }
+    }
+    // Both write parities of one APU cycle, every time.
+    assert!(!leads.is_empty(), "{late:?}");
+    assert!(
+        leads.chunks(2).all(|p| p.len() == 2 && p[0] + 1 == p[1]),
+        "{leads:?}"
+    );
+    leads
+}
+
+#[test]
+fn late_cpu_dmc_load_on_an_output_reload_takes_an_extra_reload_dma() {
+    // On a late RP2A03G or an RP2A03H, a 1-byte sample whose load DMA
+    // reads its byte on the cycle the output unit reloads (the start
+    // write 6 or 7 cycles before a reload DMA would halt) is followed
+    // by a full 4-cycle reload DMA of the same byte; an early CPU has
+    // none. The 1-cycle abort for writes 8 and 9 cycles before is the
+    // same on both, so late CPUs give 1 1 4 4 0 there (Fiskbit, NESdev
+    // forum t=23543; NESdev wiki, "DMA", Bugs; AccuracyCoin's
+    // "Implicit DMA Abort" post-1990 key).
+    late_cpu_extra_dma_leads(false);
+    let setup = [
+        0xA9, 0x0F, 0x8D, 0x10, 0x40, // rate 54, no loop
+        0xA9, 0x00, 0x8D, 0x13, 0x40, // 1 byte
+    ];
+    let stolen = stolen_by_4015_write_on(CpuRevision::LateGOrH, &setup, 0x10);
+    let abort = stolen.iter().position(|&s| s == 1).expect("no aborted DMA");
+    assert_eq!(stolen[abort..abort + 5], [1, 1, 4, 4, 0], "{stolen:?}");
+
+    // A looping sample takes it too: AccuracyCoin's post-1990 key has
+    // 4 cycles at the same two writes in its looping loop.
+    late_cpu_extra_dma_leads(true);
+}
+
+#[test]
+fn cpu_revision_defaults_to_early_g_and_survives_load_state() {
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[]);
+    assert_eq!(nes.cpu_revision(), CpuRevision::EarlyG);
+    let state = nes.save_state();
+    nes.set_cpu_revision(CpuRevision::LateGOrH);
+    nes.load_state(&state).unwrap();
+    assert_eq!(nes.cpu_revision(), CpuRevision::LateGOrH);
 }
 
 /// Strobes both pads and latches their buttons through `$4016`. A

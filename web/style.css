@@ -1003,8 +1003,7 @@ body {
    its slots would be under 2px (--spk under 2.25px). START keeps its
    76px touch target, so the room beside it shrinks faster than the
    shell: under 247px wide the six slots no longer fit at --u and four
-   remain (spanning about 8.6 --spk instead of 12). The grille hides
-   below about 224px of viewport width. */
+   remain (spanning about 8.6 --spk instead of 12). */
 @media (orientation: portrait) {
   .console { --side-w: calc((var(--inner-w) - var(--pad)) / 2); }
   .speaker-low { display: none; }
@@ -1012,8 +1011,26 @@ body {
     --spk: max(0px, min(var(--u), var(--spk-fit), calc((var(--spk-fit) - 2.25px) * 1000)));
   }
 }
+/* Below 247px SELECT and START narrow with the window instead of
+   keeping 76px: 76px at 247px, 49px at 180px, never under 48px (the
+   Material touch target), and at least 48px tall, so each stays a
+   48x48 or larger hit area while the pill and its label (about 44px
+   across, tilted) still fit inside it. The slots keep at least 2px
+   (--spk 2.25px, above --u here) as long as the room beside START
+   holds them, which it does down to about 160px. */
 @media (orientation: portrait) and (max-width: 246.98px) {
-  .console { --spk-span: 8.6; }
+  .console {
+    --spk-span: 8.6;
+    --start-w: clamp(48px, calc(var(--vw) * 40 - 22.8px), 76px);
+  }
+  .btn.pill {
+    width: var(--start-w);
+    height: max(calc(var(--ctl-h) * 1.4), 48px);
+  }
+  .speaker, .console:not(.has-xy) .speaker {
+    --spk: max(0px, min(max(var(--u), 2.25px), var(--spk-fit),
+      calc((var(--spk-fit) - 2.25px) * 1000)));
+  }
   .speaker i:nth-child(n + 5) { display: none; }
 }
 

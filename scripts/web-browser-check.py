@@ -95,11 +95,13 @@ VIEWPORTS: dict[str, Viewport] = {
     'portrait': Viewport(390, 844, True, 0),
     'portrait-tall': Viewport(412, 915, True, 0),
     'portrait-short': Viewport(360, 640, True, 0),
-    # Narrow phones: iPhone SE (1st gen), Galaxy Fold folded, and just
-    # above the width where the portrait grille hides (web/style.css).
+    # Narrow phones: iPhone SE (1st gen), Galaxy Fold folded, a width
+    # where the portrait grille has four slots, and a tiny window where
+    # SELECT and START have shrunk to keep room for it (web/style.css).
     'portrait-narrow': Viewport(320, 568, True, 0),
     'portrait-fold': Viewport(280, 653, True, 0),
     'portrait-min': Viewport(232, 520, True, 0),
+    'portrait-tiny': Viewport(180, 400, True, 0),
 }
 # Every on-screen control; each must be visible, inside the viewport and
 # clear of the canvas.
@@ -157,7 +159,8 @@ GRILLES: dict[str, str] = {
 # grille: the wide 3:2 GBA picture leaves the corner beside START too
 # narrow at some sizes, and the grille then moves below A/B. Every
 # portrait layout has it in the lower right corner beside START, down
-# to the narrow ones (four smaller slots under 247px wide).
+# to the narrow ones (four smaller slots under 247px wide, beside a
+# narrower START down to portrait-tiny).
 PORTRAITS: tuple[str, ...] = tuple(v for v in VIEWPORTS if v.startswith('portrait'))
 GRILLE_SHOWN: frozenset[str] = frozenset({
     'gba-desktop', 'gba-phone', 'gba-phone-844x390', 'gba-phone-short',

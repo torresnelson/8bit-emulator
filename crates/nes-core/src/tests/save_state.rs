@@ -128,7 +128,9 @@ fn ppu_sprite_state(nes: &Nes) -> core::ops::Range<usize> {
 }
 
 /// `state` (current version) rewritten in the layout of `version` 1
-/// to 6: before version 7 the PPU's sprite state (at `sprites`) was the
+/// to 7: version 7 lacked the PPU's `PPUADDR` and `PPUDATA` delays and
+/// address bus latches (four `u8`s at the end; nothing is pending in
+/// the running machine, as older layouts assume), before version 7 the PPU's sprite state (at `sprites`) was the
 /// sprites selected at dot 257 (here none, which loads as transparent
 /// units), version 5 lacked the internal data bus (a `u8` after the
 /// `$4016` output register; the running machine's equals its open bus,
@@ -149,6 +151,12 @@ fn downgrade(state: &[u8], sprites: core::ops::Range<usize>, version: u16) -> Ve
     assert_eq!(state[dmc + 5], state[dmc - 3], "internal bus = open bus");
     let mut old = state.to_vec();
     old[8..10].copy_from_slice(&version.to_le_bytes());
+    let v8 = old.len() - 4;
+    assert_eq!(old[v8..v8 + 2], [0; 2], "PPU delays");
+    old.truncate(v8);
+    if version == 7 {
+        return old;
+    }
     old.splice(sprites, [0; LEGACY_SPRITE_STATE_LEN]);
     if version == 6 {
         return old;
@@ -173,13 +181,15 @@ fn downgrade(state: &[u8], sprites: core::ops::Range<usize>, version: u16) -> Ve
 }
 
 #[test]
-fn version_1_to_6_states_still_load() {
+fn version_1_to_7_states_still_load() {
     let nes = running_nes();
     let state = nes.save_state();
     let sprites = ppu_sprite_state(&nes);
-    // The old layouts have no sprite evaluation state: compare the rest.
-    let without_sprites = |s: &[u8]| [&s[..sprites.start], &s[sprites.end..]].concat();
-    for version in [1, 2, 3, 4, 5, 6] {
+    // The old layouts have no sprite evaluation state and cannot know
+    // the address bus latches (the last 2 bytes): compare the rest.
+    let latches = state.len() - 2;
+    let without_sprites = |s: &[u8]| [&s[..sprites.start], &s[sprites.end..latches]].concat();
+    for version in [1, 2, 3, 4, 5, 6, 7] {
         let mut loaded = Nes::from_ines(&rom()).unwrap();
         loaded
             .load_state(&downgrade(&state, sprites.clone(), version))

@@ -270,6 +270,10 @@ fn ppu_registers_are_mirrored_to_3fff() {
     // $3FF6 = PPUADDR, $2017 = PPUDATA.
     nes.bus.write(0x3FF6, 0x3F);
     nes.bus.write(0x3FF6, 0x01);
+    // Bus accesses outside `Nes::step` do not clock the PPU.
+    for _ in 0..3 {
+        nes.bus.ppu.tick(&mut nes.bus.cartridge);
+    }
     nes.bus.write(0x2017, 0x2A);
     assert_eq!(nes.bus.ppu.vram_read(0x3F01, &nes.bus.cartridge), 0x2A);
     assert_eq!(nes.bus.ppu.vram_addr(), 0x3F02);
@@ -631,9 +635,14 @@ fn ppu_with(flags6: u8) -> (Ppu, Cartridge) {
     )
 }
 
+/// Writes `PPUADDR` twice and runs the 3 dots until `v` takes the
+/// address (the CPU cannot access the PPU again sooner).
 fn set_addr(ppu: &mut Ppu, cart: &mut Cartridge, addr: u16) {
     ppu.write_register(6, (addr >> 8) as u8, cart);
     ppu.write_register(6, addr as u8, cart);
+    for _ in 0..3 {
+        ppu.tick(cart);
+    }
 }
 
 /// Ticks until the PPU is about to process `dot` of `scanline`. Returns
@@ -694,6 +703,11 @@ fn loopy_register_sequence_from_nesdev_wiki() {
     );
     ppu.write_register(6, 0xF0, &mut cart);
     assert_eq!(ppu.temp_vram_addr(), 0x3DF0);
+    // `v` takes `t` on the second dot after the write.
+    ppu.tick(&mut cart);
+    ppu.tick(&mut cart);
+    assert_eq!(ppu.vram_addr(), 0x0000);
+    ppu.tick(&mut cart);
     assert_eq!(ppu.vram_addr(), 0x3DF0);
     assert_eq!(ppu.fine_x(), 0x05);
 }
@@ -1041,6 +1055,101 @@ fn rendering_disabled_shows_backdrop() {
     let (mut ppu, mut cart) = render_setup(0);
     render(&mut ppu, &mut cart);
     assert!(ppu.frame_buffer().iter().all(|&p| p == BACKDROP));
+}
+
+#[test]
+fn skipped_reloads_show_the_shifters_serial_inputs() {
+    // A blank nametable whose attributes all pick palette 3. Turning
+    // rendering off for dots 104-121 skips the reloads at 105, 113 and
+    // 121, leaving 14 shifts between the reloads at 97 and 129, so after
+    // the one at 129 the high byte holds 6 of the constants shifted in:
+    // pattern 0 => low plane, 1 => high plane, and the attribute
+    // latches' palette 3 (NESdev wiki, "PPU rendering"; AccuracyCoin "BG
+    // Serial In").
+    let (mut ppu, mut cart) = render_setup(0);
+    for addr in 0x23C0..0x2400 {
+        ppu.vram_write(addr, 0xFF, &mut cart);
+    }
+    ppu.vram_write(0x3F0E, GREEN, &mut cart);
+    ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+    render(&mut ppu, &mut cart);
+    // The background pipeline sees each write 2 dots after it lands.
+    tick_until(&mut ppu, &mut cart, 10, 102);
+    ppu.write_register(1, 0, &mut cart);
+    tick_until(&mut ppu, &mut cart, 10, 120);
+    ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+    tick_until(&mut ppu, &mut cart, 11, 0);
+    let line: Vec<u8> = (128..138).map(|x| pixel(&ppu, x, 10)).collect();
+    let mut expected = [BACKDROP; 10];
+    expected[2..8].fill(GREEN);
+    assert_eq!(line, expected);
+}
+
+#[test]
+fn ppuaddr_write_between_fetch_dots_reads_a_hybrid_address() {
+    // Scanline 4 fetches the nametable byte of tile column 25 from
+    // $2019: ALE on dot 185 (the octal latch keeps $19), read on 186.
+    // `v` = $2300 from dot 186 on makes the read use $23 from the new
+    // `v` and $19 from the latch: $2319, tile 1 (AccuracyCoin "Hybrid
+    // Addresses"). A write one dot earlier changes `v` before the ALE
+    // dot and fetches $2300, blank.
+    for (dot, color) in [(184, BLUE), (183, BACKDROP)] {
+        let (mut ppu, mut cart) = render_setup(0);
+        ppu.vram_write(0x2319, 1, &mut cart);
+        ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+        render(&mut ppu, &mut cart);
+        tick_until(&mut ppu, &mut cart, 4, 170);
+        ppu.write_register(6, 0x23, &mut cart);
+        tick_until(&mut ppu, &mut cart, 4, dot);
+        ppu.write_register(6, 0x00, &mut cart);
+        tick_until(&mut ppu, &mut cart, 5, 0);
+        let line: Vec<u8> = (199..209).map(|x| pixel(&ppu, x, 4)).collect();
+        let mut expected = [BACKDROP; 10];
+        expected[1..9].fill(color);
+        assert_eq!(line, expected, "write on dot {dot}");
+    }
+}
+
+#[test]
+fn ppudata_read_strobe_on_an_ale_dot_keeps_the_data_in_the_latch() {
+    // Scanline 3 fetches tile column 30 (pixels 240-247) on dots
+    // 225-232: attribute byte $FF read on dot 228, pattern low ALE on
+    // 229. A `PPUDATA` read landing on dot 224 strobes /RD on 229, so
+    // the latch keeps $FF from the data bus and the low plane comes from
+    // $00FF instead of $0003 (AccuracyCoin "ALE + Read"). Landing on
+    // dot 225 strobes on the read dot 230: no effect.
+    for (dot, color) in [(224, GREEN), (225, BACKDROP)] {
+        let (mut ppu, mut cart) = render_setup(0);
+        cart.chr_write(0x00FF, 0xFF);
+        ppu.vram_write(0x23C7, 0xFF, &mut cart);
+        ppu.vram_write(0x3F0D, GREEN, &mut cart);
+        ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+        render(&mut ppu, &mut cart);
+        tick_until(&mut ppu, &mut cart, 3, dot);
+        ppu.read_register(7, &mut cart);
+        tick_until(&mut ppu, &mut cart, 4, 0);
+        let line: Vec<u8> = (239..249).map(|x| pixel(&ppu, x, 3)).collect();
+        let mut expected = [BACKDROP; 10];
+        expected[1..9].fill(color);
+        assert_eq!(line, expected, "read on dot {dot}");
+    }
+}
+
+#[test]
+fn ppumask_reaches_the_background_pipeline_two_dots_late() {
+    // Coarse X increments at dot 8 (the tiles of dots 328 and 336 left
+    // it at 2). A `PPUMASK` write landing on dot 6 stops it, one on dot
+    // 7 does not.
+    let (mut ppu, mut cart) = render_setup(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    render(&mut ppu, &mut cart);
+    for (line, dot, coarse_x) in [(10, 6, 2), (12, 7, 3)] {
+        tick_until(&mut ppu, &mut cart, line, dot);
+        ppu.write_register(1, 0, &mut cart);
+        tick_until(&mut ppu, &mut cart, line, 20);
+        assert_eq!(ppu.vram_addr() & 0x1F, coarse_x, "write on dot {dot}");
+        ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    }
 }
 
 #[test]

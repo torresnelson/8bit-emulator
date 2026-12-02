@@ -98,6 +98,20 @@ pub const NES_PALETTE: [u32; 64] = [
     0xE4E594, 0xCFEF96, 0xBDF4AB, 0xB3F3CC, 0xB5EBF2, 0xB8B8B8, 0x000000, 0x000000, //
 ];
 
+/// Dots from the second `PPUADDR` write landing until `v` takes `t`:
+/// from the second dot after, as the CPU's write cycle ends.
+/// AccuracyCoin "Hybrid Addresses" pins it to the dot here (the new
+/// `v` must reach the read dot of a nametable fetch, not its ALE dot);
+/// the NESdev wiki ("PPU scrolling") says to wait "1 to 1.5 dots after
+/// the write completes" and Mesen 2 uses 3 dots.
+const V_DELAY: u8 = 3;
+
+/// Dots from a `PPUDATA` read landing until its own read strobe
+/// (/RD): on the fifth dot after. AccuracyCoin (`TEST_ALEAndRead`,
+/// fa5e134) has a CPU read cycle on dots 223-225 strobe on dot 229
+/// ("ALE" on 227); here that read lands on dot 224.
+const PPUDATA_RD_DELAY: u8 = 6;
+
 /// One of the 8 sprite output units: pattern shift registers (already
 /// flipped horizontally if needed), attribute latch and X down-counter.
 ///
@@ -134,6 +148,16 @@ pub struct Ppu {
     w: bool,
     /// `PPUDATA` read buffer.
     read_buffer: u8,
+    /// Dots left until `v` takes `t` after a `PPUADDR` write (0: none
+    /// pending).
+    v_delay: u8,
+    /// Dots left until a `PPUDATA` read's /RD strobe (0: none).
+    ppudata_rd_delay: u8,
+    /// The octal latch holding the low 8 bits of the PPU address while
+    /// AD0-AD7 carry data: set on a fetch's ALE dot, used on its read dot.
+    bus_latch: u8,
+    /// The last byte a background fetch read over AD0-AD7.
+    bus_data: u8,
     /// Last value written to or read from a PPU register (I/O bus latch);
     /// write-only registers read back as this.
     io_latch: u8,
@@ -216,7 +240,11 @@ pub struct Ppu {
     /// AccuracyCoin's "Frozen OAM2 Increment" and "Misaligned OAM2
     /// Address" dot counts).
     pipeline_rendering: bool,
-    /// `pipeline_rendering` of the previous dot.
+    /// `pipeline_rendering` of the previous dot. The background fetches
+    /// and shifters see rendering changes through it, one dot after the
+    /// sprite logic: the NESdev wiki ("PPU signals") lists their clock,
+    /// "Handle background", as disabled in forced blank "with a 1-dot
+    /// delay". AccuracyCoin's "BG Serial In" needs this extra dot.
     last_rendering: bool,
     /// OAM row (8 bytes) that the next rendered dot overwrites with row
     /// 0, after rendering was turned off on a rendered line.
@@ -245,6 +273,10 @@ impl Ppu {
             x: 0,
             w: false,
             read_buffer: 0,
+            v_delay: 0,
+            ppudata_rd_delay: 0,
+            bus_latch: 0,
+            bus_data: 0,
             io_latch: 0,
             vram: [0; 4096],
             palette: [0; 32],
@@ -438,6 +470,7 @@ impl Ppu {
                     buffered
                 };
                 self.increment_v_on_bus(cart);
+                self.ppudata_rd_delay = PPUDATA_RD_DELAY;
                 value
             }
             // Write-only registers return the I/O latch.
@@ -502,10 +535,9 @@ impl Ppu {
                     self.t = (self.t & 0x00FF) | (u16::from(value & 0x3F) << 8);
                 } else {
                     self.t = (self.t & 0xFF00) | u16::from(value);
-                    self.v = self.t;
-                    // Outside rendering `v` drives the PPU address bus;
-                    // games toggle A12 this way to clock the MMC3 counter.
-                    cart.notify_ppu_a12(self.v & 0x3FFF, self.cycle);
+                    // `v` takes `t` in `tick`; the CPU cannot write `t`
+                    // again before that.
+                    self.v_delay = V_DELAY;
                 }
                 self.w = !self.w;
             }
@@ -597,6 +629,17 @@ impl Ppu {
         let pre_render = self.scanline == PRE_RENDER_SCANLINE;
         let dot = self.dot;
 
+        if self.v_delay > 0 {
+            self.v_delay -= 1;
+            if self.v_delay == 0 {
+                self.v = self.t;
+                // Outside rendering `v` drives the PPU address bus;
+                // games toggle A12 this way to clock the MMC3 counter.
+                cart.notify_ppu_a12(self.v & 0x3FFF, self.cycle);
+            }
+        }
+        let ppudata_rd = self.ppudata_rd_delay == 1;
+        self.ppudata_rd_delay = self.ppudata_rd_delay.saturating_sub(1);
         if pre_render && dot == 1 {
             self.status &= !(status::VBLANK | status::SPRITE_ZERO_HIT | status::SPRITE_OVERFLOW);
         }
@@ -614,9 +657,9 @@ impl Ppu {
         if visible || pre_render {
             self.oam_corruption(dot, rendering);
         }
-        self.last_rendering = rendering;
-        if rendering && (visible || pre_render) {
-            self.background_fetch(dot, pre_render, cart);
+        let bg_rendering = core::mem::replace(&mut self.last_rendering, rendering);
+        if bg_rendering && (visible || pre_render) {
+            self.background_fetch(dot, pre_render, ppudata_rd, cart);
         }
         if visible && (1..=256).contains(&dot) {
             self.render_pixel(rendering);
@@ -651,24 +694,56 @@ impl Ppu {
 
     /// Background tile fetches, shifter updates and `v` increments for one
     /// dot of a visible or pre-render scanline (rendering enabled).
-    fn background_fetch(&mut self, dot: u16, pre_render: bool, cart: &mut Cartridge) {
-        if (2..=257).contains(&dot) || (321..=337).contains(&dot) {
+    ///
+    /// Each fetch takes 2 dots (NESdev wiki, "PPU rendering"): on the
+    /// first (ALE) the address goes out and the octal latch keeps its
+    /// low 8 bits; on the second the read uses the latch and the high 6
+    /// bits as they are then. So a `PPUADDR` write that changes `v`
+    /// between the two reads a "hybrid address" (AccuracyCoin "Hybrid
+    /// Addresses"), and a `PPUDATA` read whose /RD strobe (`ppudata_rd`)
+    /// meets an ALE dot leaves the latch with the byte on the data bus
+    /// ("ALE + Read": the low 8 bits and the data share AD0-AD7).
+    fn background_fetch(
+        &mut self,
+        dot: u16,
+        pre_render: bool,
+        ppudata_rd: bool,
+        cart: &mut Cartridge,
+    ) {
+        let shifting = (2..=257).contains(&dot) || (321..=337).contains(&dot);
+        if shifting {
             self.shift_background();
-            match (dot - 1) % 8 {
-                0 => {
+        }
+        // Dots 258 and 338 read the nametable bytes of the ALE dots 257
+        // and 337.
+        if shifting || dot == 258 || dot == 338 {
+            let slot = ((dot - 1) % 8) / 2;
+            let addr = self.bg_fetch_addr(slot);
+            if dot % 2 == 1 {
+                if slot == 0 {
                     self.load_background_shifters();
-                    self.nt_latch = self.fetch(0x2000 | (self.v & 0x0FFF), cart);
                 }
-                2 => {
-                    let v = self.v;
-                    let addr = 0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07);
-                    let shift = ((v >> 4) & 0x04) | (v & 0x02);
-                    self.at_latch = (self.fetch(addr, cart) >> shift) & 0x03;
+                cart.notify_ppu_a12(addr & 0x3FFF, self.cycle);
+                self.bus_latch = if ppudata_rd {
+                    self.bus_data
+                } else {
+                    addr as u8
+                };
+            } else {
+                let value = self.vram_read((addr & 0x3F00) | u16::from(self.bus_latch), cart);
+                self.bus_data = value;
+                match slot {
+                    0 => self.nt_latch = value,
+                    1 => {
+                        let shift = ((self.v >> 4) & 0x04) | (self.v & 0x02);
+                        self.at_latch = (value >> shift) & 0x03;
+                    }
+                    2 => self.pattern_lo_latch = value,
+                    _ => {
+                        self.pattern_hi_latch = value;
+                        self.increment_coarse_x();
+                    }
                 }
-                4 => self.pattern_lo_latch = self.fetch(self.bg_pattern_addr(), cart),
-                6 => self.pattern_hi_latch = self.fetch(self.bg_pattern_addr() + 8, cart),
-                7 => self.increment_coarse_x(),
-                _ => {}
             }
         }
         if dot == 256 {
@@ -685,6 +760,19 @@ impl Ppu {
         }
     }
 
+    /// The address of background fetch `slot` (0 nametable, 1
+    /// attribute, 2 and 3 pattern low and high) for the current `v`,
+    /// `PPUCTRL` and nametable byte.
+    fn bg_fetch_addr(&self, slot: u16) -> u16 {
+        let v = self.v;
+        match slot {
+            0 => 0x2000 | (v & 0x0FFF),
+            1 => 0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07),
+            2 => self.bg_pattern_addr(),
+            _ => self.bg_pattern_addr() + 8,
+        }
+    }
+
     fn bg_pattern_addr(&self) -> u16 {
         let table = if self.ctrl & ctrl::BG_TABLE != 0 {
             0x1000
@@ -695,11 +783,16 @@ impl Ppu {
         table + u16::from(self.nt_latch) * 16 + fine_y
     }
 
+    /// One background shift. The pattern shifters shift in a constant
+    /// 0 (low plane) and 1 (high plane), and the attribute shifters the
+    /// 1-bit attribute latches, which bit 0 of each holds (NESdev wiki,
+    /// "PPU rendering"). A reload replaces the low byte every 8 shifts,
+    /// so the constants only show when toggling rendering skips one.
     fn shift_background(&mut self) {
         self.bg_shift_lo <<= 1;
-        self.bg_shift_hi <<= 1;
-        self.at_shift_lo <<= 1;
-        self.at_shift_hi <<= 1;
+        self.bg_shift_hi = (self.bg_shift_hi << 1) | 1;
+        self.at_shift_lo = (self.at_shift_lo << 1) | (self.at_shift_lo & 1);
+        self.at_shift_hi = (self.at_shift_hi << 1) | (self.at_shift_hi & 1);
     }
 
     fn load_background_shifters(&mut self) {
@@ -1086,6 +1179,42 @@ impl Ppu {
             color &= 0x30;
         }
         self.frame_buffer[usize::from(self.scanline) * SCREEN_WIDTH + x] = color & 0x3F;
+    }
+}
+
+impl Ppu {
+    /// Saves the state added in save state version 8: the pending
+    /// `PPUADDR` and `PPUDATA` effects and the address bus latches.
+    pub(crate) fn save_v8(&self, w: &mut StateWriter) {
+        w.write_u8(self.v_delay);
+        w.write_u8(self.ppudata_rd_delay);
+        w.write_u8(self.bus_latch);
+        w.write_u8(self.bus_data);
+    }
+
+    /// Loads the state [`Ppu::save_v8`] saved; `None` for an older
+    /// state, whose writes and reads took effect at once and whose
+    /// fetches read in one dot.
+    pub(crate) fn load_v8(&mut self, r: Option<&mut StateReader<'_>>) -> Result<(), StateError> {
+        match r {
+            Some(r) => {
+                self.v_delay = r.read_u8()?;
+                ensure(self.v_delay <= V_DELAY, "PPUADDR delay")?;
+                self.ppudata_rd_delay = r.read_u8()?;
+                ensure(self.ppudata_rd_delay <= PPUDATA_RD_DELAY, "PPUDATA delay")?;
+                self.bus_latch = r.read_u8()?;
+                self.bus_data = r.read_u8()?;
+            }
+            None => {
+                self.v_delay = 0;
+                self.ppudata_rd_delay = 0;
+                // A step may end between a fetch's two dots: latch the
+                // address of the fetch this dot belongs to.
+                self.bus_latch = self.bg_fetch_addr((self.dot + 7) % 8 / 2) as u8;
+                self.bus_data = 0;
+            }
+        }
+        Ok(())
     }
 }
 

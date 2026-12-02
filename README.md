@@ -680,8 +680,9 @@ success code G (a revision G or earlier PPU), and "Address $2004
 behavior" with `$41`, success code G (revision G or later
 behaviour). The sprite pages need
 the dot-by-dot sprite pipeline (`ppu.rs`); "Sprites On Scanline 0"
-gives `$09`, the RGB PPU result (no stray pixel at x 0 after the odd
-frame's skipped dot, which composite PPUs draw).
+gives `$05`, the composite 2C02 result (line 0's sprites draw their
+first pixel at x 0 after the odd frame's skipped dot; RGB PPUs, which
+never skip it, give `$09`).
 
 ```sh
 scripts/fetch-nes-testdata.sh accuracycoin

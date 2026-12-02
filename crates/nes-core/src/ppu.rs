@@ -7,7 +7,9 @@
 //! Timing: 341 dots per scanline, 262 scanlines per frame. Scanlines
 //! 0-239 are visible, 240 is idle, vblank starts at scanline 241 dot 1 and
 //! ends on the pre-render scanline 261 dot 1. With rendering enabled, odd
-//! frames skip the last dot of the pre-render scanline.
+//! frames skip the last dot of the pre-render scanline, as on the
+//! composite 2C02 (the RGB 2C03/2C05 never skip it), and the sprites of
+//! line 0 then show their first pixel at x = 0.
 //!
 //! The background is drawn through the usual 16-bit pattern and attribute
 //! shift registers fed by fetches every 8 dots, so mid-frame scroll and
@@ -190,6 +192,9 @@ pub struct Ppu {
     scanline: u16,
     dot: u16,
     odd_frame: bool,
+    /// This frame's pre-render line skipped its last dot, so on dot 1
+    /// of line 0 the sprite units glitch (see [`Ppu::clock_sprite_units`]).
+    skipped_dot: bool,
     /// Frames completed (incremented when vblank starts).
     frame: u64,
     /// Dots since power-on, passed to [`Cartridge::notify_ppu_a12`].
@@ -306,6 +311,7 @@ impl Ppu {
             scanline: 0,
             dot: 0,
             odd_frame: false,
+            skipped_dot: false,
             frame: 0,
             cycle: 0,
             suppress_vblank: false,
@@ -355,6 +361,7 @@ impl Ppu {
         self.read_buffer = 0;
         self.buffer_fill = false;
         self.odd_frame = false;
+        self.skipped_dot = false;
     }
 
     // ---- Inspection ----
@@ -757,7 +764,8 @@ impl Ppu {
             self.background_fetch(dot, pre_render, ppudata_rd, cart);
         }
         if visible && (1..=256).contains(&dot) {
-            self.render_pixel(rendering);
+            let glitch = self.scanline == 0 && dot == 1 && core::mem::take(&mut self.skipped_dot);
+            self.render_pixel(rendering, glitch);
         }
         if rendering && (visible || pre_render) {
             self.sprite_dot(dot, pre_render, cart);
@@ -779,6 +787,7 @@ impl Ppu {
             && self.rendering_enabled()
         {
             self.dot = DOTS_PER_SCANLINE;
+            self.skipped_dot = true;
         }
         if self.dot >= DOTS_PER_SCANLINE {
             self.dot = 0;
@@ -1229,11 +1238,21 @@ impl Ppu {
     /// Clocks the sprite units for one visible dot and returns the first
     /// opaque sprite pixel (color, attributes, from sprite 0). Counters
     /// run even in forced blank; shifters only move while rendering.
-    fn clock_sprite_units(&mut self, rendering: bool) -> (u8, u8, bool) {
+    ///
+    /// `glitch` is dot 1 (x = 0) of line 0 after the composite 2C02
+    /// skipped the pre-render line's last dot: the units, armed on dot
+    /// 339, start the line as if expired, so each outputs its first
+    /// pixel at x = 0 and shifts, while its X counter holds and starts
+    /// one dot late. The other 7 pixels land where they belong, pixel 0's
+    /// own place shows nothing, and a sprite 0 hit can occur at x = 0
+    /// (NESdev forum thread 26291, Fiskbit; AccuracyCoin "Sprites On
+    /// Scanline 0", composite success code 1; TriCNES). The RGB PPUs
+    /// never skip the dot.
+    fn clock_sprite_units(&mut self, rendering: bool, glitch: bool) -> (u8, u8, bool) {
         let zero_line = self.sprite_zero_line;
         let mut out = (0, 0, false);
         for (i, unit) in self.sprite_units.iter_mut().enumerate() {
-            if unit.counting {
+            if unit.counting && !glitch {
                 if unit.x != 0 {
                     unit.x -= 1;
                     continue;
@@ -1268,7 +1287,8 @@ impl Ppu {
     }
 
     /// Composes the pixel at `dot - 1` of the current visible scanline.
-    fn render_pixel(&mut self, rendering: bool) {
+    /// `glitch`: see [`Ppu::clock_sprite_units`].
+    fn render_pixel(&mut self, rendering: bool, glitch: bool) {
         let x = usize::from(self.dot - 1);
         let left = x < 8;
 
@@ -1282,7 +1302,8 @@ impl Ppu {
                 | ((self.at_shift_lo >> bit) & 1) as u8;
         }
 
-        let (mut sprite, mut sprite_attr, mut sprite_zero) = self.clock_sprite_units(rendering);
+        let (mut sprite, mut sprite_attr, mut sprite_zero) =
+            self.clock_sprite_units(rendering, glitch);
         if self.mask & mask::SHOW_SPRITES == 0 || (left && self.mask & mask::SPRITES_LEFT == 0) {
             (sprite, sprite_attr, sprite_zero) = (0, 0, false);
         }
@@ -1369,6 +1390,24 @@ impl Ppu {
         for (refresh, age) in self.io_refresh.iter_mut().zip(ages) {
             *refresh = self.frame.saturating_sub(u64::from(age));
         }
+        Ok(())
+    }
+}
+
+impl Ppu {
+    /// Saves what NES save state version 10 added at the end: whether
+    /// this frame's pre-render line skipped its last dot.
+    pub(crate) fn save_v10(&self, w: &mut StateWriter) {
+        w.write_bool(self.skipped_dot);
+    }
+
+    /// Loads what [`Ppu::save_v10`] saved; `None` (older states) takes
+    /// no dot as skipped.
+    pub(crate) fn load_v10(&mut self, r: Option<&mut StateReader<'_>>) -> Result<(), StateError> {
+        self.skipped_dot = match r {
+            Some(r) => r.read_bool()?,
+            None => false,
+        };
         Ok(())
     }
 }

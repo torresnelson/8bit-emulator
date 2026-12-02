@@ -427,10 +427,11 @@ const SPRITE_EVAL_PAGE: Page = Page {
     name: "Advanced Sprite Evaluation",
     index: 21,
     tests: &[
-        // Success code 2 (`$09`): the RGB PPU behaviour, no stray
-        // pixel at x 0 after the odd frame's skipped dot (composite
-        // PPUs give `$05`).
-        ("Sprites On Scanline 0", 0x484, Expect::Exact(0x09)),
+        // Success code 1 (`$05`): the composite PPU behaviour, a stray
+        // pixel of sprite 0 at x 0 of line 0 after the odd frame's
+        // skipped dot, so the hit alternates between X = `$80` and
+        // X = 0 (RGB PPUs give `$09`).
+        ("Sprites On Scanline 0", 0x484, Expect::Exact(0x05)),
         ("Stale Sprite Shift Regs", 0x48F, Expect::Pass),
         ("Frozen OAM2 Increment", 0x493, Expect::Pass),
         ("Misaligned OAM2 Address", 0x495, Expect::Pass),

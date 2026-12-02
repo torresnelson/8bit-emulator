@@ -538,7 +538,10 @@ impl NesBus {
     /// internal register (`$4015` drives only the internal bus): with
     /// the CPU halted on `$40xx`, a copy from an undriven page reads
     /// the status, then a port read takes bits 5-7 from it
-    /// (AccuracyCoin's "APU Register Activation" answer key).
+    /// (AccuracyCoin's "APU Register Activation" answer key). The PPU
+    /// cannot tell it from a CPU write either, so its I/O latch takes
+    /// the byte (the 2A03 drives `$2004` and R/W low on put cycles:
+    /// Breaks `HDL/APU/dma.v` and `dmabuf.v`).
     fn run_dma_cycle(&mut self, addr: u16) {
         let get = (self.step_start + u64::from(self.cycle)) & 1 == 0;
         let dmc_ready = self.dmc_dma && !self.dma_halt && !self.dma_dummy;
@@ -572,7 +575,8 @@ impl NesBus {
                     self.sync_ppu(WRITE_DOT);
                     self.open_bus = oam.value;
                     self.internal_bus = oam.value;
-                    self.ppu.write_oam(oam.value);
+                    self.ppu
+                        .write_register(0x2004, oam.value, &mut self.cartridge);
                 }
                 oam.count += 1;
                 self.oam_dma = (oam.count < 512).then_some(oam);

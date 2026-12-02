@@ -39,7 +39,9 @@ workspace; there is no Python code or pytest here.
   checked) feed `tests/interrupt_test.rs`;
   `testdata/dmc_dma_during_read4/*.nes` and
   `testdata/sprdma_and_dmc_dma/*.nes` (`fetch-nes-testdata.sh
-  dmc_dma`, SHA-256 checked) feed `tests/dmc_dma_test.rs`.
+  dmc_dma`, SHA-256 checked) and `testdata/accuracycoin/AccuracyCoin.nes`
+  (`fetch-nes-testdata.sh accuracycoin`, SHA-256 checked) feed
+  `tests/dmc_dma_test.rs`.
 - 6502 suites (README "6502 test suites"), fetched by
   `scripts/fetch-6502-testdata.sh`: `testdata/klaus/` (Klaus Dormann
   functional test and the assembled decimal test, `decimal` target needs
@@ -119,7 +121,7 @@ workspace; there is no Python code or pytest here.
 | NES input unit tests | `cargo test -p nes-frontend input::` |
 | NES controls dump | `cargo run -p nes-frontend -- --print-controls [--input-config <file>]` |
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
-| NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`, `cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`; `fetch-apu-testdata.sh` still works) |
+| NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`, `cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`, `accuracycoin`; `fetch-apu-testdata.sh` still works) |
 | 65816 / SPC700 test data | `scripts/fetch-65816-testdata.sh [--cases 1000] [a9 a9.e]`, `scripts/fetch-spc700-testdata.sh` |
 | CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (a few minutes with a warm build, mostly the SNES smoke run) |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
@@ -127,7 +129,7 @@ workspace; there is no Python code or pytest here.
 | NES save states | `cargo test -p nes-core save_state -- --nocapture` (unit tests plus `tests/save_state.rs` with the NES data present) |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | blargg cpu_interrupts_v2 + ppu_vbl_nmi | `cargo test --release -p nes-core --test interrupt_test -- --nocapture` (about 2.5 s release) |
-| blargg dmc_dma_during_read4 + sprdma_and_dmc_dma | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
+| blargg dmc_dma_during_read4 + sprdma_and_dmc_dma, AccuracyCoin DMA page | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |

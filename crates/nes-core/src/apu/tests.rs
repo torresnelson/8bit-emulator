@@ -399,8 +399,35 @@ fn dmc_registers_and_enable() {
     assert_eq!(apu.dmc_fetch_address(), Some(0xFFC0));
     apu.dmc_fill(0x55);
     assert_eq!(apu.dmc_fetch_address(), None, "buffer is full");
-    // Disabling stops the sample (the buffered byte still plays).
+    // Disabling stops the sample (the buffered byte still plays) at
+    // the start of the second APU cycle after the write: 2 CPU cycles
+    // after one on an even APU count.
     apu.write_register(0x4015, 0x00);
+    assert_eq!(apu.peek_status() & 0x10, 0x10);
+    apu.clock();
+    assert_eq!(apu.peek_status() & 0x10, 0x10);
+    assert!(!apu.take_dmc_dma_stop());
+    apu.clock();
+    assert_eq!(apu.peek_status() & 0x10, 0);
+    assert!(apu.take_dmc_dma_stop(), "the bus stops a DMC DMA");
+    assert!(!apu.take_dmc_dma_stop());
+}
+
+#[test]
+fn dmc_disable_waits_3_cycles_after_an_odd_count_and_is_not_restarted() {
+    let mut apu = apu();
+    apu.write_register(0x4015, 0x10);
+    clock(&mut apu, 3);
+    assert_eq!(apu.cycles() & 1, 1);
+    apu.write_register(0x4015, 0x00);
+    clock(&mut apu, 2);
+    assert_eq!(apu.peek_status() & 0x10, 0x10);
+    // A second disable and an enable while the first waits change
+    // nothing: the delay is not restarted, and bytes still remain, so
+    // the sample is not restarted either.
+    apu.write_register(0x4015, 0x00);
+    apu.write_register(0x4015, 0x10);
+    clock(&mut apu, 1);
     assert_eq!(apu.peek_status() & 0x10, 0);
 }
 

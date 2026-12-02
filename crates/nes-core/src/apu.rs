@@ -434,6 +434,12 @@ struct Dmc {
     /// CPU cycles until a `$4015` enable may request its first sample
     /// byte (the "load" DMA), 0 when none is waiting.
     start_delay: u8,
+    /// CPU cycles until a `$4015` disable clears `bytes_remaining`, 0
+    /// when none is waiting.
+    disable_delay: u8,
+    /// Set on the cycle a delayed disable takes effect, until the bus
+    /// takes it to stop a DMC DMA in flight.
+    stop_dma: bool,
 }
 
 impl Dmc {
@@ -459,6 +465,8 @@ impl Dmc {
             silence: true,
             irq: false,
             start_delay: 0,
+            disable_delay: 0,
+            stop_dma: false,
         }
     }
 
@@ -490,10 +498,20 @@ impl Dmc {
     /// cycles, where a reload (the buffer emptied by the output unit)
     /// halts on a put cycle and takes 4 (NESdev wiki, "DMA"; Mesen 2's
     /// `_transferStartDelay`).
+    ///
+    /// Stopping takes effect with the same delay, at the start of the
+    /// second APU cycle after the write (a put cycle); a disable already
+    /// waiting is not restarted, and bytes remain while it waits, so an
+    /// enable then does not restart a playing sample. A DMC DMA it
+    /// catches before its halt cycle is dropped, one it catches on the
+    /// halt cycle stops after it, leaving 1 halted cycle (NESdev wiki,
+    /// "DMA"; Fiskbit's explicit stop test; AccuracyCoin's "Explicit
+    /// DMA Abort"; Mesen 2's `_disableDelay` and `StopDmcTransfer`).
     fn set_enabled(&mut self, enabled: bool, cycles: u64) {
         if !enabled {
-            self.bytes_remaining = 0;
-            self.start_delay = 0;
+            if self.disable_delay == 0 {
+                self.disable_delay = if cycles & 1 == 0 { 2 } else { 3 };
+            }
         } else if self.bytes_remaining == 0 {
             self.restart();
             self.start_delay = if cycles & 1 == 0 { 2 } else { 3 };
@@ -527,6 +545,13 @@ impl Dmc {
 
     /// CPU-cycle clock.
     fn clock_timer(&mut self) {
+        if self.disable_delay > 0 {
+            self.disable_delay -= 1;
+            if self.disable_delay == 0 {
+                self.bytes_remaining = 0;
+                self.stop_dma = true;
+            }
+        }
         self.start_delay = self.start_delay.saturating_sub(1);
         if self.timer > 0 {
             self.timer -= 1;
@@ -713,6 +738,10 @@ impl Apu {
     /// value.
     pub fn reset(&mut self) {
         self.write_register(0x4015, 0);
+        // The reset stops the sample at once.
+        self.dmc.bytes_remaining = 0;
+        self.dmc.start_delay = 0;
+        self.dmc.disable_delay = 0;
         self.frame_irq = false;
         self.write_register(0x4017, self.frame_last_write);
         self.triangle.step = 0;
@@ -819,6 +848,22 @@ impl Apu {
 
     pub(crate) fn set_dmc_start_delay(&mut self, delay: u8) {
         self.dmc.start_delay = delay;
+    }
+
+    /// Cycles left before a `$4015` disable stops the sample (saved by
+    /// the bus like the start delay).
+    pub(crate) fn dmc_disable_delay(&self) -> u8 {
+        self.dmc.disable_delay
+    }
+
+    pub(crate) fn set_dmc_disable_delay(&mut self, delay: u8) {
+        self.dmc.disable_delay = delay;
+    }
+
+    /// Whether a delayed `$4015` disable took effect on this cycle; the
+    /// bus then stops any DMC DMA in flight. Clears the flag.
+    pub(crate) fn take_dmc_dma_stop(&mut self) -> bool {
+        core::mem::take(&mut self.dmc.stop_dma)
     }
 
     /// Address of the DMC's next sample byte, read by the DMA's fetch

@@ -28,13 +28,18 @@
 //! The `dmc_tests` ROMs in the same repository are not run: they play
 //! sounds (DAC steps and a beep) for a listener to judge and show
 //! nothing on screen or in RAM.
+//!
+//! 100thCoin's AccuracyCoin (MIT, `testdata/accuracycoin/`,
+//! `scripts/fetch-nes-testdata.sh accuracycoin`) has a page of DMA
+//! tests, among them the explicit and implicit DMC DMA aborts; see
+//! [`accuracycoin_dma_tests`].
 
 mod blargg;
 
 use std::fs;
 
 use blargg::{data_dir, run_suite, screen_text, skip};
-use nes_core::Nes;
+use nes_core::{Nes, buttons};
 
 /// Frames to wait for a screen-only ROM to finish.
 const MAX_FRAMES: u32 = 1200;
@@ -152,5 +157,126 @@ fn sprdma_and_dmc_dma() {
             ("sprdma_and_dmc_dma", None),
             ("sprdma_and_dmc_dma_512", None),
         ],
+    );
+}
+
+/// `Debug_EC` once AccuracyCoin's menu is drawn and NMIs are on.
+const ACCURACYCOIN_MENU_READY: u8 = 0x0A;
+/// `menuTabXPos`, the selected menu page.
+const ACCURACYCOIN_MENU_TAB: u16 = 0x14;
+/// Index of "APU Registers and DMA tests" in `TableTable`.
+const ACCURACYCOIN_DMA_PAGE: u8 = 12;
+
+/// AccuracyCoin's DMA page in menu order: name, result address, and
+/// `None` to pass or `Some` result byte of a known failure (the
+/// reasons quote the ROM's README).
+const ACCURACYCOIN_DMA_TESTS: [(&str, u16, Option<u8>); 10] = [
+    ("DMA + Open Bus", 0x46C, None),
+    // Error 2: "The DMC DMA was either on the wrong cycle, or the
+    // halt/alignment cycles did not read from $2002."
+    ("DMA + $2002 Read", 0x488, Some(0x0A)),
+    ("DMA + $2007 Read", 0x44C, None),
+    ("DMA + $2007 Write", 0x44F, None),
+    ("DMA + $4015 Read", 0x45D, None),
+    ("DMA + $4016 Read", 0x45E, None),
+    // Error 2: "The DMC DMA did not correctly emulate the bus
+    // conflict with the APU registers."
+    ("DMC DMA Bus Conflicts", 0x46B, Some(0x0A)),
+    ("DMC DMA + OAM DMA", 0x477, None),
+    ("Explicit DMA Abort", 0x479, None),
+    // Error 2: "The aborted DMAs did not spend the correct number of
+    // CPU cycles." The 1-cycle DMA when a 1-byte sample ends just
+    // before the output unit needs the next byte is not modelled.
+    ("Implicit DMA Abort", 0x478, Some(0x0A)),
+];
+
+fn run_frames(nes: &mut Nes, frames: u32) -> Result<(), String> {
+    for _ in 0..frames {
+        nes.run_frame().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Presses `button` for a few frames, then releases it: the menu acts
+/// on newly pressed buttons, read once per NMI.
+fn tap(nes: &mut Nes, button: u8) -> Result<(), String> {
+    nes.set_buttons(0, button);
+    run_frames(nes, 3)?;
+    nes.set_buttons(0, 0);
+    run_frames(nes, 3)
+}
+
+/// Selects AccuracyCoin's DMA page and runs it (A on the page header
+/// runs every test on it); returns each test's result byte.
+fn run_accuracycoin_dma_page(rom: &[u8]) -> Result<Vec<u8>, String> {
+    let mut nes = Nes::from_ines(rom).map_err(|e| e.to_string())?;
+    let mut waited = 0;
+    while nes.bus.peek(0xEC) < ACCURACYCOIN_MENU_READY {
+        if waited == MAX_FRAMES {
+            return Err(format!("no menu, $EC = {:02X}", nes.bus.peek(0xEC)));
+        }
+        run_frames(&mut nes, 1)?;
+        waited += 1;
+    }
+    run_frames(&mut nes, 10)?;
+    for _ in 0..ACCURACYCOIN_DMA_PAGE {
+        tap(&mut nes, buttons::RIGHT)?;
+    }
+    let page = nes.bus.peek(ACCURACYCOIN_MENU_TAB);
+    if page != ACCURACYCOIN_DMA_PAGE {
+        return Err(format!("menu on page {page}"));
+    }
+    tap(&mut nes, buttons::A)?;
+    let results = |nes: &Nes| -> Vec<u8> {
+        ACCURACYCOIN_DMA_TESTS
+            .iter()
+            .map(|&(_, addr, _)| nes.bus.peek(addr))
+            .collect()
+    };
+    for _ in 0..MAX_FRAMES {
+        // 0: not run yet, 3: running.
+        if results(&nes).iter().all(|r| !matches!(r, 0 | 3)) {
+            return Ok(results(&nes));
+        }
+        run_frames(&mut nes, 1)?;
+    }
+    Err(format!("unfinished: {:02X?}", results(&nes)))
+}
+
+/// AccuracyCoin's "APU Registers and DMA tests" page. The ROM targets
+/// an NTSC RP2A03G CPU and RP2C02G PPU, and its answer keys were
+/// measured on consoles. The runner drives the menu like a player:
+/// once it is up (`$EC` reaches `$0A`), Right 12 times selects the
+/// page and A on its header runs every test on it. Each test stores a
+/// result byte in RAM: `$01` passed, `n << 2 | 1` passed with
+/// alternate behaviour `n`, `code << 2 | 2` failed with error `code`
+/// (listed in the ROM's README).
+#[test]
+fn accuracycoin_dma_tests() {
+    let path = data_dir("accuracycoin").join("AccuracyCoin.nes");
+    if !path.is_file() {
+        skip(&format!(
+            "skipping AccuracyCoin: {} not found (run scripts/fetch-nes-testdata.sh accuracycoin)",
+            path.display()
+        ));
+        return;
+    }
+    let rom = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let results = run_accuracycoin_dma_page(&rom).unwrap();
+    let mut failures = Vec::new();
+    for (&(name, _, expect), &result) in ACCURACYCOIN_DMA_TESTS.iter().zip(&results) {
+        eprintln!("{name}: {result:02X}");
+        let ok = match expect {
+            None => result & 3 == 1,
+            Some(failure) => result == failure,
+        };
+        if !ok {
+            failures.push(format!("{name}: {result:02X} (expected {expect:02X?})"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "AccuracyCoin:\n{}",
+        failures.join("\n")
     );
 }

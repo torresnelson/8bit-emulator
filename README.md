@@ -448,6 +448,12 @@ not). Color-aware games always run in colour. A save state from the
 other setting is refused with `LOAD FAILED: THIS STATE WAS SAVED IN DMG
 MODE; ...` and the game keeps running.
 
+`2A03 CPU` below it is the page's version of `--nes-cpu` for NES
+games: `EARLY (TO 1989)` (the default) or `LATE (1990+)`.
+The browser keeps the choice (localStorage); every NES load uses it,
+and a running NES game switches at once without a restart (toast
+`CPU: LATE (1990+ G, H)`). Resets and save state loads keep it.
+
 ```sh
 scripts/dev bash scripts/build-web.sh          # -> target/web
 python3 -m http.server -d target/web 8000      # open http://localhost:8000

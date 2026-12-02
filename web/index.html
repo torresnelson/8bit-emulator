@@ -76,6 +76,7 @@
             <!-- Settings, kept in localStorage. GB (DMG) GAMES: how
                  DMG-only cartridges run (main.js DMG_MODE_KEY); a
                  running one restarts at once, keeping its save. -->
+            <div class="state-settings">
             <label class="state-setting" title="How original (non-color) GB cartridges run. Color games always run in color. A running one restarts, keeping its save.">
               <span>GB (DMG) GAMES</span>
               <select id="dmg-mode">
@@ -95,6 +96,17 @@
                 <option value="cgb-right-b">COLOR: RIGHT+B</option>
               </select>
             </label>
+            <!-- 2A03 CPU: the CPU revision of .nes games (main.js
+                 CPU_REVISION_KEY), the desktop's --nes-cpu; a running
+                 game switches at once, no restart. -->
+            <label class="state-setting" title="CPU revision for .nes games. Late chips (G from 1990, H) can play a 1-byte DMC sample twice. Applies at once, no restart.">
+              <span>2A03 CPU</span>
+              <select id="cpu-revision">
+                <option value="early">EARLY (TO 1989)</option>
+                <option value="late">LATE (1990+)</option>
+              </select>
+            </label>
+            </div>
           </div>
           <div class="toast" id="toast" role="status" aria-live="polite"></div>
         </div>

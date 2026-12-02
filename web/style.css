@@ -440,7 +440,10 @@ body {
   gap: calc(var(--canvas-h) * 0.03);
 }
 
+/* Both columns shrink with the menu (min-height 0), so the info line
+   and the setting rows always keep their room. */
 .state-slots {
+  min-height: 0;
   display: grid;
   grid-template-rows: repeat(9, minmax(0, 1fr));
   gap: calc(var(--canvas-h) * 0.012);
@@ -448,6 +451,7 @@ body {
 
 /* Six actions, seven with EXPORT .SAV, in rows of equal height. */
 .state-grid {
+  min-height: 0;
   display: grid;
   grid-auto-rows: minmax(0, 1fr);
   gap: calc(var(--canvas-h) * 0.02);
@@ -516,11 +520,19 @@ body {
   color: #b5b9c8;
 }
 
-/* A setting row under the slots: its name, then a select in the
-   actions' pill style. Usable without a game, unlike the actions. */
-.state-setting {
+/* The setting rows under the slots, closer together than the menu's
+   parts. */
+.state-settings {
   flex: 0 0 auto;
   width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: calc(var(--canvas-h) * 0.012);
+}
+
+/* A setting row: its name, then a select in the actions' pill style.
+   Usable without a game, unlike the actions. */
+.state-setting {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -530,11 +542,13 @@ body {
   white-space: nowrap;
 }
 
+.state-setting span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* The selects of every row line up: 60% of the row each. */
 .state-setting select {
   min-width: 0;
-  flex: 1 1 auto;
-  max-width: 60%;
-  padding: 0.2em 0.4em;
+  flex: 0 0 60%;
+  padding: 0.1em 0.4em;
   border: 2px solid var(--pill-dark);
   border-radius: calc(var(--canvas-h) * 0.015);
   background: var(--pill);

@@ -10,8 +10,13 @@
 // The machine comes from the extension as in web/main.js (.gb/.gbc Game
 // Boy, .sfc/.smc SNES, .gba Game Boy Advance, anything else NES).
 //
+// Before the load it sets the CPU revision to late (nes_set_cpu_revision,
+// as the page's 2A03 CPU setting); an NES load must run on it and take
+// early back at once, the run itself is on early.
+//
 // Presses Start for frames 120-129. Fails (exit 1) when the module imports
-// anything, the ROM does not load, a frame reports an error, a save
+// anything, the CPU revision round trip fails, the ROM does not load, a
+// frame reports an error, a save
 // state does not load back to itself, or a battery save (when the
 // cartridge has one) does not load back.
 import { readFileSync } from 'node:fs';
@@ -41,6 +46,15 @@ if (dmgMode) {
   }
   console.log(`DMG-only Game Boy games: ${dmgMode}`);
 }
+// CPU revision setting (nes_web::CPU_REVISION_EARLY 0, _LATE 1) as the
+// page's 2A03 CPU select sends it: stored before a load, an unknown id
+// refused.
+const cpuFail = (what) => {
+  console.error(`CPU revision: ${what}`);
+  process.exit(1);
+};
+if (w.nes_set_cpu_revision(1) !== 0 || w.nes_cpu_revision() !== 1) cpuFail('late not stored');
+if (w.nes_set_cpu_revision(7) !== 1 || w.nes_cpu_revision() !== 1) cpuFail('id 7 not refused');
 const rom = readFileSync(romPath);
 // Get the pointer first: allocating may grow (and detach) memory.buffer.
 const romPtr = w.nes_rom_buffer(rom.length);
@@ -58,6 +72,15 @@ const rate = w.nes_frame_rate();
 if (width * height === 0 || !(rate > 0)) {
   console.error(`bad machine shape: ${width}x${height} at ${rate} Hz`);
   process.exit(1);
+}
+// An NES load runs on the stored revision and takes a change at once
+// (3); other machines only store it (0). The run below uses early.
+if (system === 0) {
+  if (w.nes_cpu_revision() !== 1) cpuFail('the NES load did not use late');
+  if (w.nes_set_cpu_revision(0) !== 3 || w.nes_cpu_revision() !== 0) cpuFail('early not applied');
+  console.log('CPU revision: late on load, early applied to the running game');
+} else if (w.nes_set_cpu_revision(0) !== 0 || w.nes_cpu_revision() !== 0) {
+  cpuFail('early not stored');
 }
 console.log(`machine: ${width}x${height} at ${rate.toFixed(3)} Hz, buttons 0x${w.nes_button_mask().toString(16)}`);
 w.nes_set_sample_rate(48000);

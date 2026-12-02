@@ -126,6 +126,7 @@ async function loadRom(file) {
     if (!wasm) {
       wasm = await loadWasm();
       sendDmgMode();
+      sendCpuRevision();
     }
   } catch (e) {
     showMessage(`CANNOT LOAD EMULATOR: ${e.message}`);
@@ -221,8 +222,8 @@ function tick(now) {
 // Keyboard.
 function onKey(e, down) {
   if (down && onHotkey(e)) return;
-  // The settings select takes its own arrow keys (releases still count).
-  if (down && e.target === dmgSelect) return;
+  // The settings selects take their own arrow keys (releases still count).
+  if (down && e.target instanceof HTMLSelectElement) return;
   const name = KEYS[e.code];
   if (!name) return;
   e.preventDefault();
@@ -856,7 +857,7 @@ function onHotkey(e) {
   } else if (e.code === 'F2') saveState();
   else if (e.code === 'F3') toggleStateMenu();
   else if (e.code === 'F4') loadState();
-  else if (stateMenu.hidden || e.target === dmgSelect || !onMenuKey(e)) return false;
+  else if (stateMenu.hidden || e.target instanceof HTMLSelectElement || !onMenuKey(e)) return false;
   e.preventDefault();
   return true;
 }
@@ -920,6 +921,33 @@ dmgSelect.addEventListener('change', () => {
   budget = 0;
   audio?.node.port.postMessage('flush');
   toast(dmgSelect.value === 'dmg' ? 'RESTARTED AS DMG' : 'RESTARTED IN COLOR');
+});
+
+// 2A03 CPU setting: the CPU revision of NES games, `early` (letterless,
+// E, G before 1990; the default) or `late` (G from 1990, H: a 1-byte DMC
+// sample can play twice), as the desktop's `--nes-cpu`. Kept in
+// localStorage; the core keeps it for every later NES load, and a
+// running NES game switches at once (a hardware setting: resets and
+// save state loads keep it, nothing restarts).
+const CPU_REVISION_KEY = 'retrobox.cpuRevision';
+// nes_web::CPU_REVISION_EARLY and CPU_REVISION_LATE.
+const CPU_REVISIONS = { early: 0, late: 1 };
+const cpuSelect = $('cpu-revision');
+
+// Sends the selected revision to the core; returns
+// nes_set_cpu_revision's result (3 = the running NES game took it).
+function sendCpuRevision() {
+  const result = wasm.nes_set_cpu_revision(CPU_REVISIONS[cpuSelect.value]);
+  if (result === 1) console.warn('CPU revision refused:', wasmMessage());
+  return result;
+}
+
+const savedCpu = readSetting(CPU_REVISION_KEY);
+if (Object.hasOwn(CPU_REVISIONS, savedCpu)) cpuSelect.value = savedCpu;
+cpuSelect.addEventListener('change', () => {
+  writeSetting(CPU_REVISION_KEY, cpuSelect.value);
+  if (!wasm || sendCpuRevision() !== 3) return;
+  toast(cpuSelect.value === 'late' ? 'CPU: LATE (1990+ G, H)' : 'CPU: EARLY (TO 1989 G)');
 });
 
 requestAnimationFrame(tick);

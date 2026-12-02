@@ -136,6 +136,77 @@ fn pre_render_fetch_draws_stale_secondary_oam_on_line_0() {
     assert_eq!(pixel(&ppu, 64, 0), BACKDROP);
 }
 
+/// One frame of the stale secondary OAM setup above, which puts a
+/// sprite on line 0: rendering off after line 2's evaluation, on again
+/// on the pre-render line. Stops on line 1 and returns whether the
+/// pre-render line skipped its last dot (odd frames).
+fn line_0_sprite_frame(ppu: &mut Ppu, cart: &mut Cartridge) -> bool {
+    tick_until(ppu, cart, 2, 300);
+    ppu.write_register(1, 0, cart);
+    tick_until(ppu, cart, 261, 100);
+    ppu.write_register(1, SHOW_ALL, cart);
+    tick_until(ppu, cart, 261, 339);
+    ppu.tick(cart);
+    let skipped = ppu.scanline() == 0;
+    tick_until(ppu, cart, 1, 0);
+    skipped
+}
+
+#[test]
+fn skipped_dot_draws_line_0_sprites_first_pixel_at_x_0() {
+    let (mut ppu, mut cart) = sprite_setup();
+    // Sprite 0 at X 64 with pixels 0 and 1 opaque in row 5 (line 0),
+    // and a solid background tile at x 0-7.
+    cart.chr_write(16 + 5, 0xC0);
+    for row in [0, 1, 2, 3, 4, 6, 7] {
+        cart.chr_write(16 + row, 0);
+    }
+    for row in 0..8 {
+        cart.chr_write(32 + row, 0xFF);
+        cart.chr_write(40 + row, 0);
+    }
+    ppu.vram_write(0x2000, 2, &mut cart);
+    set_sprite(&mut ppu, &mut cart, 0, [0, 1, 0, 64]);
+    let mut seen = [false; 2];
+    for _ in 0..2 {
+        let skipped = line_0_sprite_frame(&mut ppu, &mut cart);
+        seen[usize::from(skipped)] = true;
+        let hit = ppu.status() & status::SPRITE_ZERO_HIT != 0;
+        if skipped {
+            // Composite 2C02 (NESdev forum thread 26291): pixel 0 at
+            // x 0, where it hits the background, nothing at x 64,
+            // pixel 1 in place.
+            assert_eq!(pixel(&ppu, 0, 0), RED);
+            assert_eq!(pixel(&ppu, 64, 0), BACKDROP);
+            assert!(hit);
+        } else {
+            assert_eq!(pixel(&ppu, 0, 0), BLUE);
+            assert_eq!(pixel(&ppu, 64, 0), RED);
+            assert!(!hit);
+        }
+        assert_eq!(pixel(&ppu, 1, 0), BLUE);
+        assert_eq!(pixel(&ppu, 65, 0), RED);
+        assert_eq!(pixel(&ppu, 66, 0), BACKDROP);
+    }
+    assert_eq!(seen, [true, true], "one frame of each parity");
+}
+
+#[test]
+fn skipped_dot_leaves_x_0_sprites_alone() {
+    let (mut ppu, mut cart) = sprite_setup();
+    cart.chr_write(16 + 5, 0xC0);
+    for row in [0, 1, 2, 3, 4, 6, 7] {
+        cart.chr_write(16 + row, 0);
+    }
+    set_sprite(&mut ppu, &mut cart, 0, [0, 1, 0, 0]);
+    for _ in 0..2 {
+        line_0_sprite_frame(&mut ppu, &mut cart);
+        assert_eq!(pixel(&ppu, 0, 0), RED);
+        assert_eq!(pixel(&ppu, 1, 0), RED);
+        assert_eq!(pixel(&ppu, 2, 0), BACKDROP);
+    }
+}
+
 #[test]
 fn sprite_shifters_keep_stale_data_through_forced_blank() {
     let (mut ppu, mut cart) = sprite_setup();

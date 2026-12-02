@@ -275,12 +275,65 @@ fn cgb_mode_post_boot_div_and_ppu() {
     assert_eq!(after(1162, 0xFF41), 0x87);
     assert_eq!(after(1163, 0xFF41), 0x84);
     assert_eq!(after(0, 0xFF0F), 0xE1);
-    // The CGB0 hands over later but keeps the CGB's PPU position (no
-    // test says otherwise); compatibility mode stays at power-on.
+    // The CGB0 hands over later but keeps the CGB's PPU position: its
+    // extra code all runs before the LCD is turned on.
     let cgb0 = model_bus(Model::Cgb0, &rom);
     assert_eq!((cgb0.ppu.line(), cgb0.ppu.dot()), (144, 167));
-    let compat = model_bus(Model::Cgb, &rom_image(0, 0, 0));
-    assert_eq!((compat.ppu.line(), compat.ppu.dot()), (0, 3));
+}
+
+#[test]
+fn cgb_compat_mode_post_boot_ppu() {
+    use crate::buttons::{A, RIGHT, UP};
+    // A DMG cartridge: the boot ROM's DMG tail runs 279 + 8 * N
+    // M-cycles past the CGB one (N the palette triplet, 28 by
+    // default), counted on ISSOtm's `src/cgb.asm` and phased by the
+    // DIV values Mooneye and Gambatte verify on hardware. 503 M-cycles
+    // = 2012 dots after line 144 dot 167: line 148 dot 355 (dot 352
+    // from Gambatte's line start), in VBlank.
+    let rom = rom_image(0, 0, 0);
+    assert_eq!(crate::compat::boot_entry(&rom, 0) & 0x1F, 28);
+    for model in [Model::Cgb, Model::Cgb0] {
+        let mut bus = model_bus(model, &rom);
+        assert!(!bus.cgb_mode());
+        assert_eq!((bus.ppu.line(), bus.ppu.dot()), (148, 355), "{model:?}");
+        assert_eq!(bus.read(0xFF44), 148, "{model:?}");
+        // VBlank, LY != LYC (0), no STAT source enabled.
+        assert_eq!(bus.read(0xFF41), 0x81, "{model:?}");
+        assert_eq!(bus.read(0xFF0F), 0xE1, "{model:?}");
+    }
+    // The default path keeps the Mooneye-fitted DIV.
+    assert_eq!(
+        model_bus(Model::Cgb, &rom).timer.counter(),
+        POST_BOOT_CGB_COMPAT_COUNTER
+    );
+    let at = |rom: &[u8], buttons| {
+        let cart = Cartridge::from_rom(rom).unwrap();
+        let bus = GbBus::with_model_and_boot_buttons(cart, Model::Cgb, buttons);
+        (bus.ppu.line(), bus.ppu.dot(), bus.timer.counter())
+    };
+    let (line, dot, counter) = at(&rom, 0);
+    let dots = |line: u8, dot: u32| u32::from(line) * DOTS_PER_LINE + dot;
+    // Up selects triplet 18 (`$12`): 80 M-cycles = 320 dots sooner,
+    // and DIV moves with the PPU. Right + A selects triplet 28 again.
+    let (l, d, c) = at(&rom, UP);
+    assert_eq!(dots(line, dot) - dots(l, d), 320);
+    assert_eq!(counter - c, 320);
+    assert_eq!(at(&rom, RIGHT | A), (line, dot, counter));
+    // A Nintendo title summing to `$58` (ID 12, triplet 22) rewrites
+    // the logo tilemap: 279 + 8 * 22 + 350 = 805 M-cycles = 3220 dots
+    // after line 144 dot 167: line 151 dot 195. `$43` (ID 42, triplet
+    // 15) gives 279 + 120 + 360 = 759 = 3036 dots: line 151 dot 11.
+    let rom_58 = titled_rom(b"X", 0x01);
+    assert_eq!(crate::system::compat_b(&rom_58), 0x58);
+    assert_eq!(crate::compat::boot_entry(&rom_58, 0) & 0x1F, 22);
+    let (l, d, c) = at(&rom_58, 0);
+    assert_eq!((l, d), (151, 195));
+    assert_eq!(c - counter, 4 * (805 - 503));
+    let rom_43 = titled_rom(b"C", 0x01);
+    assert_eq!(crate::system::compat_b(&rom_43), 0x43);
+    assert_eq!(crate::compat::boot_entry(&rom_43, 0) & 0x1F, 15);
+    let (l, d, _) = at(&rom_43, 0);
+    assert_eq!((l, d), (151, 11));
 }
 
 #[test]

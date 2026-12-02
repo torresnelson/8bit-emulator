@@ -150,6 +150,13 @@ pub(crate) fn boot_colors(rom: &[u8], buttons: u8) -> [u16; 12] {
     }
 }
 
+/// The [`PALETTE_IDS`]-format byte the boot ROM ends up with for `rom`
+/// with `buttons` held from power-on: a combination's, else the
+/// checksum's. Bits 0-4 are the triplet index `wWhichPalTriplet`.
+pub(crate) fn boot_entry(rom: &[u8], buttons: u8) -> u8 {
+    combo_entry(buttons).unwrap_or_else(|| id_entry(palette_id(rom)))
+}
+
 /// The palettes ID the boot ROM picks for `rom`: 0 for a cartridge
 /// from another licensee, an unknown title checksum or an ambiguous
 /// checksum whose 4th letter is not listed.
@@ -176,7 +183,12 @@ pub(crate) fn palette_id(rom: &[u8]) -> u8 {
 /// has bits 0 and 1 the other way round, which SameBoy's ID 0 default
 /// of OBJ 4, OBJ 4, BG 29 rules out).
 pub(crate) fn colors(id: u8) -> [u16; 12] {
-    entry_colors(PALETTE_IDS.get(usize::from(id)).copied().unwrap_or(0x7C))
+    entry_colors(id_entry(id))
+}
+
+/// The [`PALETTE_IDS`] byte of palettes ID `id`.
+fn id_entry(id: u8) -> u8 {
+    PALETTE_IDS.get(usize::from(id)).copied().unwrap_or(0x7C)
 }
 
 /// [`colors`] for a [`PALETTE_IDS`] byte.

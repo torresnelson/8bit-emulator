@@ -353,17 +353,29 @@ fn button_combinations_change_only_the_palettes() {
     for model in [Model::Cgb, Model::Agb, Model::Dmg, Model::Sgb] {
         let mut plain = GameBoy::with_model(&rom, model).unwrap();
         let mut combo = GameBoy::with_model_and_boot_buttons(&rom, model, DOWN).unwrap();
-        // Registers (B is the title checksum), timing, joypad and VRAM
-        // are as without input: `PickDMGPalette` saves BC and HL, the
-        // logo map follows `wTitleChecksum`, and a combination held
-        // from power-on is seen in the first animation frame, so the
+        // Registers (B is the title checksum), joypad and VRAM are as
+        // without input: `PickDMGPalette` saves BC and HL, the logo
+        // map follows `wTitleChecksum`, and a combination held from
+        // power-on is seen in the first animation frame, so the
         // 30-frame extension it arms runs out before the animation ends.
         assert_eq!(plain.cpu, combo.cpu);
-        assert_eq!(plain.bus.read(0xFF04), combo.bus.read(0xFF04));
         assert_eq!(plain.bus.read(0xFF00), combo.bus.read(0xFF00));
         assert_eq!(plain.bus.ppu.vram(), combo.bus.ppu.vram());
         if model.is_cgb() {
             assert_ne!(palette_ram(&plain.bus), palette_ram(&combo.bus));
+            // Down picks triplet 23 instead of the title's 15: the
+            // boot ROM's `AddPalTripletOffset` loops 8 more times, 64
+            // M-cycles, which DIV and the PPU both see.
+            let at = |gb: &GameBoy| {
+                let line = u32::from(gb.bus.ppu.line());
+                (
+                    line * DOTS_PER_LINE + gb.bus.ppu.dot(),
+                    gb.bus.timer.counter(),
+                )
+            };
+            let ((plain_dots, plain_div), (combo_dots, combo_div)) = (at(&plain), at(&combo));
+            assert_eq!(combo_dots - plain_dots, 4 * 64, "{model:?}");
+            assert_eq!(combo_div - plain_div, 4 * 64, "{model:?}");
         } else {
             assert_eq!(plain.save_state(), combo.save_state());
         }

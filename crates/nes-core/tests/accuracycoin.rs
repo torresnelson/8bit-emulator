@@ -429,14 +429,8 @@ const BG_EVAL_PAGE: Page = Page {
         ("Attributes As Tiles", 0x481, Expect::Pass),
         ("Stale BG Shift Registers", 0x483, Expect::Pass),
         ("BG Serial In", 0x487, Expect::Pass),
-        // Error 2: "A well timed read from $2007 should be able to
-        // affect the PPU Address Bus during the background read
-        // cadence, reading a bit plane from an unintended address."
-        ("ALE + Read", 0x491, Expect::Fail(0x0A)),
-        // Error 2: "A well timed to $2006 should be able to affect the
-        // PPU Address Bus during the background read cadence,
-        // performing a nametable fetch from an unintended address."
-        ("Hybrid Addresses", 0x492, Expect::Fail(0x0A)),
+        ("ALE + Read", 0x491, Expect::Pass),
+        ("Hybrid Addresses", 0x492, Expect::Pass),
     ],
 };
 

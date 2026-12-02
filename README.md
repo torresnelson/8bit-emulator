@@ -607,7 +607,7 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 144 pass and 8 are known
+tests that only print the power-on state): 146 pass and 6 are known
 failures; none needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
@@ -628,7 +628,7 @@ frames, 3.7 s).
 | PPU VBlank Timing (17) | 7 | 7 | |
 | Sprite Evaluation (18) | 8 | 8 | |
 | PPU Misc. (19) | 7 | 3 | Address `$2004` behavior (4), `$2007` read w/ rendering (2), `$2004` and `$2007` Stress Tests (2) |
-| Advanced Background Evaluation (20) | 5 | 3 | ALE + Read, Hybrid Addresses (2) |
+| Advanced Background Evaluation (20) | 5 | 5 | |
 | Advanced Sprite Evaluation (21) | 4 | 4 | |
 
 Notes on the passing DMA and APU pages: `Explicit DMA Abort` needs a

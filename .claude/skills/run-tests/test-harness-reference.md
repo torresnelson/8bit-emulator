@@ -239,10 +239,10 @@ into a failure).
   `mmc3_test_2/4-scanline_timing` and `apu_test/4-jitter`, about 1 s).
   With the data present, `blargg_apu_test` passes all 8 `apu_test`
   ROMs (about 0.5 s in debug); without it, it prints
-  `skipping apu_test: ...`. `mmc3_test_2` passes 5 of 6 ROMs:
-  `4-scanline_timing` is the one expected failure (`Failed #2`, it
-  needs the IRQ on the exact PPU dot) and the runner fails if it
-  starts passing. With the data present,
+  `skipping apu_test: ...`. `mmc3_test_2` passes all 6 ROMs
+  (`6-MMC3_alt` as NES 2.0 submapper 4, `4-scanline_timing` since
+  the IRQ is polled on the penultimate CPU cycle); the runner keeps an
+  expected result per ROM and fails if one flips either way. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles
   and the PPU scanline/dot column) and ends with `$02 = $03 = $00` (about
   0.02 s); without it, it prints `skipping nestest: ...` and passes.

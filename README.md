@@ -620,7 +620,7 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 148 pass and 4 are known
+tests that only print the power-on state): 150 pass and 2 are known
 failures; none needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
@@ -640,7 +640,7 @@ frames, 3.7 s).
 | PPU Behavior (16) | 5 | 5 | |
 | PPU VBlank Timing (17) | 7 | 7 | |
 | Sprite Evaluation (18) | 8 | 8 | |
-| PPU Misc. (19) | 7 | 3 | Address `$2004` behavior (4), `$2007` read w/ rendering (2), `$2004` and `$2007` Stress Tests (2) |
+| PPU Misc. (19) | 7 | 5 | `$2007` read w/ rendering (2), `$2007` Stress Test (2) |
 | Advanced Background Evaluation (20) | 5 | 5 | |
 | Advanced Sprite Evaluation (21) | 4 | 4 | |
 
@@ -658,7 +658,9 @@ pads at the start of the next put cycle and `Controller Clocking`
 (`$05`) the NES double-read, back-to-back reads of a port clocking the
 pad once. `APU Register Activation` (`$09`) runs an OAM DMA from page
 `$40` while executing at `$3FFE`. "PPU Read Buffer" passes with `$41`,
-success code G (a revision G or earlier PPU). The sprite pages need
+success code G (a revision G or earlier PPU), and "Address $2004
+behavior" with `$41`, success code G (revision G or later
+behaviour). The sprite pages need
 the dot-by-dot sprite pipeline (`ppu.rs`); "Sprites On Scanline 0"
 gives `$09`, the RGB PPU result (no stray pixel at x 0 after the odd
 frame's skipped dot, which composite PPUs draw).
@@ -768,8 +770,9 @@ Limitations:
 - Sprites are evaluated and fetched dot by dot (including the buggy
   diagonal overflow scan). A `PPUMASK` write reaches the fetches one
   dot after it lands, a fixed stand-in for the hardware's 2-3 dot,
-  alignment-dependent delay, and `OAMDATA` reads during rendering only
-  return the OAM bus on dots 321-340.
+  alignment-dependent delay. `OAMDATA` reads during rendering return
+  the OAM bus of evaluation and loading, and writes then only bump
+  `OAMADDR`.
 - Not modeled: the power-up
   register warm-up period, color emphasis bits, writes to
   `OAMDATA`/`PPUDATA` during rendering and PAL timing.

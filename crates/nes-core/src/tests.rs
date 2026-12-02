@@ -816,6 +816,63 @@ fn greyscale_masks_palette_reads_but_not_writes() {
     assert_eq!(ppu.read_register(7, &mut cart), 0x16);
 }
 
+/// A PPU with sprites on, OAM all `$F0` (off screen) but sprite 0 at
+/// Y 4, tile `$12`, attributes `$01`, X `$34`.
+fn ppu_with_one_sprite() -> (Ppu, Cartridge) {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(3, 0, &mut cart);
+    for i in 0..256 {
+        let value = [0x04, 0x12, 0x01, 0x34].get(i).copied().unwrap_or(0xF0);
+        ppu.write_register(4, value, &mut cart);
+    }
+    ppu.write_register(1, mask::SHOW_SPRITES, &mut cart);
+    (ppu, cart)
+}
+
+#[test]
+fn oamdata_reads_while_rendering_follow_sprite_evaluation() {
+    // NESdev wiki "PPU sprite evaluation" and AccuracyCoin "$2004
+    // Stress Test". `dot()` is the next dot to run: a read sees the
+    // state the previous dot left.
+    let (mut ppu, mut cart) = ppu_with_one_sprite();
+    tick_until(&mut ppu, &mut cart, 5, 2);
+    assert_eq!(ppu.read_register(4, &mut cart), 0xFF, "secondary OAM clear");
+    tick_until(&mut ppu, &mut cart, 5, 66);
+    assert_eq!(ppu.read_register(4, &mut cart), 0x04, "dot 65 read Y");
+    tick_until(&mut ppu, &mut cart, 5, 70);
+    assert_eq!(ppu.read_register(4, &mut cart), 0x01, "attributes");
+    tick_until(&mut ppu, &mut cart, 5, 74);
+    assert_eq!(ppu.read_register(4, &mut cart), 0xF0, "sprite 1's Y");
+    // Sprite loading reads Y, tile, attributes, then X 5 times.
+    tick_until(&mut ppu, &mut cart, 5, 258);
+    let mut loaded = Vec::new();
+    for _ in 0..9 {
+        loaded.push(ppu.read_register(4, &mut cart));
+        ppu.tick(&mut cart);
+    }
+    assert_eq!(
+        loaded,
+        [0x04, 0x12, 0x01, 0x34, 0x34, 0x34, 0x34, 0x34, 0xF0]
+    );
+    assert_eq!(ppu.oam_addr(), 0, "OAMADDR is 0 on dots 257-320");
+    // Outside rendering, the byte at OAMADDR.
+    tick_until(&mut ppu, &mut cart, 245, 0);
+    assert_eq!(ppu.read_register(4, &mut cart), 0x04);
+}
+
+#[test]
+fn oamdata_writes_while_rendering_only_bump_oamaddr() {
+    // NESdev wiki "PPU registers": the write is dropped and OAMADDR
+    // bumped by 4; AccuracyCoin "Address $2004 behavior" test A: its
+    // low 2 bits are cleared.
+    let (mut ppu, mut cart) = ppu_with_one_sprite();
+    tick_until(&mut ppu, &mut cart, PRE_RENDER_SCANLINE, 330);
+    ppu.write_register(3, 1, &mut cart);
+    ppu.write_register(4, 0x99, &mut cart);
+    assert_eq!(ppu.oam_addr(), 4);
+    assert!(!ppu.oam().contains(&0x99));
+}
+
 #[test]
 fn ppudata_increment_32() {
     let (mut ppu, mut cart) = ppu_with(0);
@@ -1309,10 +1366,12 @@ fn sprite_flips() {
     // Tile 3: only the top-left pixel set.
     cart.chr_write(48, 0x80);
     hide_sprites(&mut ppu, &mut cart);
-    ppu.write_register(1, SHOW_ALL, &mut cart);
     let cases = [(0x00, 0, 0), (0x40, 7, 0), (0x80, 0, 7), (0xC0, 7, 7)];
     for (attr, dx, dy) in cases {
+        // OAM writes on a rendered line are dropped: write first (the
+        // later frames stop in vblank).
         set_sprite(&mut ppu, &mut cart, 0, [39, 3, attr, 40]);
+        ppu.write_register(1, SHOW_ALL, &mut cart);
         render(&mut ppu, &mut cart);
         for y in 40..48 {
             for x in 40..48 {

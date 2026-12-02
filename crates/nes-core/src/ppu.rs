@@ -489,16 +489,17 @@ impl Ppu {
                 self.w = false;
                 (flags, 0xE0)
             }
-            // OAMDATA: does not increment OAMADDR. On dots 321-340 of a
-            // rendered line the OAM bus holds secondary OAM (AccuracyCoin
-            // "Misaligned OAM2 Address"); other rendering dots are not
-            // modeled yet and read OAM.
-            4 if self.rendering_enabled()
-                && (self.scanline < 240 || self.scanline == PRE_RENDER_SCANLINE)
-                && (321..=340).contains(&self.dot) =>
-            {
-                (self.oam_latch, 0xFF)
-            }
+            // OAMDATA: does not increment OAMADDR. While rendering it
+            // reads the OAM bus of sprite evaluation and loading:
+            // "Reading OAMDATA while the PPU is rendering will expose
+            // internal OAM accesses during sprite evaluation and
+            // loading" (NESdev wiki, "PPU registers"), that is `$FF` on
+            // dots 1-64 ("PPU sprite evaluation"), the OAM and secondary
+            // OAM bytes evaluation moves on 65-256 and secondary OAM on
+            // 257-340. The PPU has run up to dot `self.dot - 1`, so the
+            // read sees what that dot left on the bus (AccuracyCoin's
+            // "$2004 Stress Test" key, read on each of 341 dots).
+            4 if self.rendering_active() => (self.oam_latch, 0xFF),
             4 => (self.oam_data(), 0xFF),
             // PPUDATA: buffered below the palette; palette reads are
             // immediate and refill the buffer from the nametable below.
@@ -530,12 +531,19 @@ impl Ppu {
     /// Byte at `OAMADDR` as read through `OAMDATA`. Attribute bits 2-4 do
     /// not exist and read back as 0.
     fn oam_data(&self) -> u8 {
-        let value = self.oam[usize::from(self.oam_addr)];
-        if self.oam_addr & 3 == 2 {
-            value & 0xE3
-        } else {
-            value
-        }
+        self.oam_byte(self.oam_addr)
+    }
+
+    /// OAM byte `addr`, without the attribute bits that do not exist.
+    fn oam_byte(&self, addr: u8) -> u8 {
+        let value = self.oam[usize::from(addr)];
+        if addr & 3 == 2 { value & 0xE3 } else { value }
+    }
+
+    /// Rendering is on and the line is a visible or the pre-render one:
+    /// the PPU's fetches own VRAM and OAM.
+    fn rendering_active(&self) -> bool {
+        self.rendering_enabled() && (self.scanline < 240 || self.scanline == PRE_RENDER_SCANLINE)
     }
 
     /// What a read of register `$2000 + (reg & 7)` would return, without
@@ -596,8 +604,19 @@ impl Ppu {
     }
 
     /// Writes one byte at `OAMADDR` and increments it (`OAMDATA` and OAM
-    /// DMA).
+    /// DMA). While rendering the write is dropped and `OAMADDR` bumped:
+    /// "Writes to OAMDATA during rendering (on the pre-render line and
+    /// the visible lines 0-239, provided either sprite or background
+    /// rendering is enabled) do not modify values in OAM, but do perform
+    /// a glitchy increment of OAMADDR, bumping only the high 6 bits"
+    /// (NESdev wiki, "PPU registers"). The low 2 bits are cleared too:
+    /// AccuracyCoin's "Address $2004 behavior" test A ("increments the
+    /// OAM address by 4, and bitwise AND the OAM Address with $FC").
     pub fn write_oam(&mut self, value: u8) {
+        if self.rendering_active() {
+            self.oam_addr = self.oam_addr.wrapping_add(4) & 0xFC;
+            return;
+        }
         self.oam[usize::from(self.oam_addr)] = value;
         self.oam_addr = self.oam_addr.wrapping_add(1);
     }
@@ -994,15 +1013,18 @@ impl Ppu {
                 self.eval_n = self.oam_addr >> 2;
                 self.eval_m = self.oam_addr & 3;
             }
-            self.oam_latch = self.oam[usize::from(self.oam_addr)];
+            // Attribute bits 2-4 do not exist in OAM.
+            self.oam_latch = self.oam_byte(self.oam_addr);
             return;
         }
         let line = self.scanline;
         if self.eval_done {
             self.eval_n = (self.eval_n + 1) & 0x3F;
-            if self.oam2_overflow {
-                self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
-            }
+            // OAM writes are disabled, which turns secondary OAM writes
+            // into reads before secondary OAM is full too: AccuracyCoin's
+            // "$2004 Stress Test" key has the byte last copied on every
+            // even dot (Mesen 2 only reads once it is full).
+            self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
         } else {
             if !self.eval_in_range && self.sprite_in_range(line, self.oam_latch) {
                 self.eval_in_range = true;

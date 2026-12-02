@@ -19,8 +19,8 @@ screenshot each. Every layout check also fails when two controls (or
 their labels) overlap or a decoration (DECORATIONS, the speaker slots)
 covers a control or its label (OVERLAPS_JS); each prints where the
 speaker grille is drawn (in the corner or below A/B), at most one is,
-and GRILLE_SHOWN (the landscape GBA layouts) must show one; a broken
-.sfc file must show the core's load error. Real Game Boy, SNES and GBA
+and GRILLE_SHOWN (the landscape GBA and every portrait layout) must
+show one; a broken .sfc file must show the core's load error. Real Game Boy, SNES and GBA
 runs use ROM_RUNS from the shared testdata when present (skipped
 otherwise): the machine's canvas size, its buttons only, a screenshot
 each. With BATTERY_ROM fetched, the GBA battery save is checked
@@ -93,6 +93,8 @@ VIEWPORTS: dict[str, Viewport] = {
     'phone-844x390': Viewport(844, 390, True, MIN_LANDSCAPE_RATIO),
     'phone-short': Viewport(740, 360, True, MIN_LANDSCAPE_RATIO),
     'portrait': Viewport(390, 844, True, 0),
+    'portrait-tall': Viewport(412, 915, True, 0),
+    'portrait-short': Viewport(360, 640, True, 0),
 }
 # Every on-screen control; each must be visible, inside the viewport and
 # clear of the canvas.
@@ -148,11 +150,15 @@ GRILLES: dict[str, str] = {
 }
 # Previews and ROM runs (screenshot names) that must show a speaker
 # grille: the wide 3:2 GBA picture leaves the corner beside START too
-# narrow at some sizes, and the grille then moves below A/B. Portrait
-# hides it everywhere.
+# narrow at some sizes, and the grille then moves below A/B. Every
+# portrait layout has it in the lower right corner beside START.
+PORTRAITS: tuple[str, ...] = tuple(v for v in VIEWPORTS if v.startswith('portrait'))
 GRILLE_SHOWN: frozenset[str] = frozenset({
     'gba-desktop', 'gba-phone', 'gba-phone-844x390', 'gba-phone-short',
     'gba-hello', 'gba-hello-desktop',
+    *PORTRAITS,
+    *(f'{machine}-{view}' for machine in MACHINES for view in PORTRAITS),
+    'gb-dmg-acid2-portrait', 'snes-mode7-portrait', 'gba-hello-portrait',
 })
 # Placement and slot width in pixels of each grille that is drawn.
 GRILLE_JS = '''(grilles) => Object.entries(grilles).flatMap(([name, sel]) => {

@@ -31,8 +31,9 @@
 //!
 //! 100thCoin's AccuracyCoin (MIT, `testdata/accuracycoin/`,
 //! `scripts/fetch-nes-testdata.sh accuracycoin`) has a page of DMA
-//! tests, among them the explicit and implicit DMC DMA aborts; see
-//! [`accuracycoin_dma_tests`].
+//! tests, among them the explicit and implicit DMC DMA aborts, and a
+//! page of APU tests with the frame counter IRQ and step timing; see
+//! [`accuracycoin_dma_tests`] and [`accuracycoin_apu_tests`].
 
 mod blargg;
 
@@ -164,27 +165,83 @@ fn sprdma_and_dmc_dma() {
 const ACCURACYCOIN_MENU_READY: u8 = 0x0A;
 /// `menuTabXPos`, the selected menu page.
 const ACCURACYCOIN_MENU_TAB: u16 = 0x14;
-/// Index of "APU Registers and DMA tests" in `TableTable`.
-const ACCURACYCOIN_DMA_PAGE: u8 = 12;
+/// `menuCursorYPos`: the highlighted test, `$FF` for the page header.
+const ACCURACYCOIN_MENU_CURSOR: u16 = 0x16;
+/// Result byte of a test marked to be skipped (B on the test).
+const ACCURACYCOIN_SKIPPED: u8 = 0xFF;
 
-/// AccuracyCoin's DMA page in menu order: name, result address, and
-/// `None` to pass or `Some` result byte of a known failure (the
-/// reasons quote the ROM's README).
-const ACCURACYCOIN_DMA_TESTS: [(&str, u16, Option<u8>); 10] = [
-    ("DMA + Open Bus", 0x46C, None),
-    ("DMA + $2002 Read", 0x488, None),
-    ("DMA + $2007 Read", 0x44C, None),
-    ("DMA + $2007 Write", 0x44F, None),
-    ("DMA + $4015 Read", 0x45D, None),
-    ("DMA + $4016 Read", 0x45E, None),
-    ("DMC DMA Bus Conflicts", 0x46B, None),
-    ("DMC DMA + OAM DMA", 0x477, None),
-    ("Explicit DMA Abort", 0x479, None),
-    // Passes with `$09`, "Implicit Abort Behavior 2" (a CPU from
-    // before mid-1990): the extra reload DMA of later CPUs is not
-    // modelled.
-    ("Implicit DMA Abort", 0x478, None),
-];
+/// Expected outcome of one AccuracyCoin test.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Expect {
+    /// `$01`, or a pass with an alternate behaviour (`n << 2 | 1`).
+    Pass,
+    /// This exact result byte, a known failure.
+    Fail(u8),
+    /// Marked to be skipped before the page runs (its result stays
+    /// `$FF`): the test stops the emulated CPU, which would end the
+    /// whole page.
+    Skip,
+}
+
+/// One AccuracyCoin test: name, result address, expected outcome.
+type AccuracyCoinTest = (&'static str, u16, Expect);
+
+/// One AccuracyCoin menu page: its index in `TableTable` (the number
+/// of Right taps from the first page) and its tests in menu order.
+struct AccuracyCoinPage {
+    name: &'static str,
+    index: u8,
+    tests: &'static [AccuracyCoinTest],
+}
+
+/// "APU Registers and DMA tests" (the reasons quote the ROM's README).
+const ACCURACYCOIN_DMA_PAGE: AccuracyCoinPage = AccuracyCoinPage {
+    name: "APU Registers and DMA tests",
+    index: 12,
+    tests: &[
+        ("DMA + Open Bus", 0x46C, Expect::Pass),
+        ("DMA + $2002 Read", 0x488, Expect::Pass),
+        ("DMA + $2007 Read", 0x44C, Expect::Pass),
+        ("DMA + $2007 Write", 0x44F, Expect::Pass),
+        ("DMA + $4015 Read", 0x45D, Expect::Pass),
+        ("DMA + $4016 Read", 0x45E, Expect::Pass),
+        ("DMC DMA Bus Conflicts", 0x46B, Expect::Pass),
+        ("DMC DMA + OAM DMA", 0x477, Expect::Pass),
+        ("Explicit DMA Abort", 0x479, Expect::Pass),
+        // Passes with `$09`, "Implicit Abort Behavior 2" (a CPU from
+        // before mid-1990): the extra reload DMA of later CPUs is not
+        // modelled.
+        ("Implicit DMA Abort", 0x478, Expect::Pass),
+    ],
+};
+
+/// "APU Tests" (`Suite_APUTiming`), with the frame counter tests.
+const ACCURACYCOIN_APU_PAGE: AccuracyCoinPage = AccuracyCoinPage {
+    name: "APU Tests",
+    index: 13,
+    tests: &[
+        ("Length Counter", 0x465, Expect::Pass),
+        ("Length Table", 0x466, Expect::Pass),
+        ("Frame Counter IRQ", 0x467, Expect::Pass),
+        ("Frame Counter 4-step", 0x468, Expect::Pass),
+        ("Frame Counter 5-step", 0x469, Expect::Pass),
+        ("Delta Modulation Channel", 0x46A, Expect::Pass),
+        // Its test 5 runs `STA $4014` from `$3FFE`, so that a DMC DMA
+        // puts `$40` on the data bus and the OAM DMA sees the 6502
+        // address bus on `$4001` and reads the APU registers, then
+        // executes a `BRK` from open bus. That bus model is missing
+        // here: the CPU runs into a `JAM` ($02 at `$E8FA`).
+        ("APU Register Activation", 0x45C, Expect::Skip),
+        // `$12`, error 4: "Controllers should not be strobed when the
+        // CPU transitions from a "put" cycle to a "get" cycle". A
+        // `$4016` write strobes on every cycle parity here.
+        ("Controller Strobing", 0x45F, Expect::Fail(0x12)),
+        // `$09`, success code 2, "$4016 Double-Read like Famicom": two
+        // back-to-back `$4016` reads clock the controller twice, which
+        // the ROM asks to count as a failure for an NES.
+        ("Controller Clocking", 0x47A, Expect::Fail(0x09)),
+    ],
+};
 
 fn run_frames(nes: &mut Nes, frames: u32) -> Result<(), String> {
     for _ in 0..frames {
@@ -202,9 +259,11 @@ fn tap(nes: &mut Nes, button: u8) -> Result<(), String> {
     run_frames(nes, 3)
 }
 
-/// Selects AccuracyCoin's DMA page and runs it (A on the page header
-/// runs every test on it); returns each test's result byte.
-fn run_accuracycoin_dma_page(rom: &[u8]) -> Result<Vec<u8>, String> {
+/// Selects an AccuracyCoin page after power-on, marks the tests
+/// expected to stop the CPU to be skipped (Down to the test, B, Up
+/// back to the header) and runs the page (A on its header runs every
+/// test on it); returns each test's result byte.
+fn run_accuracycoin_page(rom: &[u8], page: &AccuracyCoinPage) -> Result<Vec<u8>, String> {
     let mut nes = Nes::from_ines(rom).map_err(|e| e.to_string())?;
     let mut waited = 0;
     while nes.bus.peek(0xEC) < ACCURACYCOIN_MENU_READY {
@@ -215,16 +274,32 @@ fn run_accuracycoin_dma_page(rom: &[u8]) -> Result<Vec<u8>, String> {
         waited += 1;
     }
     run_frames(&mut nes, 10)?;
-    for _ in 0..ACCURACYCOIN_DMA_PAGE {
+    for _ in 0..page.index {
         tap(&mut nes, buttons::RIGHT)?;
     }
-    let page = nes.bus.peek(ACCURACYCOIN_MENU_TAB);
-    if page != ACCURACYCOIN_DMA_PAGE {
-        return Err(format!("menu on page {page}"));
+    let tab = nes.bus.peek(ACCURACYCOIN_MENU_TAB);
+    if tab != page.index {
+        return Err(format!("menu on page {tab}"));
+    }
+    for (i, &(name, addr, expect)) in page.tests.iter().enumerate() {
+        if expect != Expect::Skip {
+            continue;
+        }
+        for _ in 0..=i {
+            tap(&mut nes, buttons::DOWN)?;
+        }
+        tap(&mut nes, buttons::B)?;
+        for _ in 0..=i {
+            tap(&mut nes, buttons::UP)?;
+        }
+        let cursor = nes.bus.peek(ACCURACYCOIN_MENU_CURSOR);
+        if nes.bus.peek(addr) != ACCURACYCOIN_SKIPPED || cursor != 0xFF {
+            return Err(format!("could not skip {name} (cursor {cursor:02X})"));
+        }
     }
     tap(&mut nes, buttons::A)?;
     let results = |nes: &Nes| -> Vec<u8> {
-        ACCURACYCOIN_DMA_TESTS
+        page.tests
             .iter()
             .map(|&(_, addr, _)| nes.bus.peek(addr))
             .collect()
@@ -234,21 +309,21 @@ fn run_accuracycoin_dma_page(rom: &[u8]) -> Result<Vec<u8>, String> {
         if results(&nes).iter().all(|r| !matches!(r, 0 | 3)) {
             return Ok(results(&nes));
         }
-        run_frames(&mut nes, 1)?;
+        run_frames(&mut nes, 1).map_err(|e| format!("{e}, results {:02X?}", results(&nes)))?;
     }
     Err(format!("unfinished: {:02X?}", results(&nes)))
 }
 
-/// AccuracyCoin's "APU Registers and DMA tests" page. The ROM targets
-/// an NTSC RP2A03G CPU and RP2C02G PPU, and its answer keys were
-/// measured on consoles. The runner drives the menu like a player:
-/// once it is up (`$EC` reaches `$0A`), Right 12 times selects the
-/// page and A on its header runs every test on it. Each test stores a
-/// result byte in RAM: `$01` passed, `n << 2 | 1` passed with
-/// alternate behaviour `n`, `code << 2 | 2` failed with error `code`
-/// (listed in the ROM's README).
-#[test]
-fn accuracycoin_dma_tests() {
+/// Runs one AccuracyCoin page and checks every result. The ROM
+/// targets an NTSC RP2A03G CPU and RP2C02G PPU, and its answer keys
+/// were measured on consoles. The runner drives the menu like a
+/// player: once it is up (`$EC` reaches `$0A`), Right `page.index`
+/// times selects the page and A on its header runs every test on it.
+/// Each test stores a result byte in RAM: `$01` passed, `n << 2 | 1`
+/// passed with alternate behaviour `n`, `code << 2 | 2` failed with
+/// error `code` (listed in the ROM's README; codes after 9 are the
+/// letters A, B, ...).
+fn check_accuracycoin_page(page: &AccuracyCoinPage) {
     let path = data_dir("accuracycoin").join("AccuracyCoin.nes");
     if !path.is_file() {
         skip(&format!(
@@ -258,13 +333,14 @@ fn accuracycoin_dma_tests() {
         return;
     }
     let rom = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let results = run_accuracycoin_dma_page(&rom).unwrap();
+    let results = run_accuracycoin_page(&rom, page).unwrap();
     let mut failures = Vec::new();
-    for (&(name, _, expect), &result) in ACCURACYCOIN_DMA_TESTS.iter().zip(&results) {
+    for (&(name, _, expect), &result) in page.tests.iter().zip(&results) {
         eprintln!("{name}: {result:02X}");
         let ok = match expect {
-            None => result & 3 == 1,
-            Some(failure) => result == failure,
+            Expect::Pass => result & 3 == 1,
+            Expect::Fail(failure) => result == failure,
+            Expect::Skip => result == ACCURACYCOIN_SKIPPED,
         };
         if !ok {
             failures.push(format!("{name}: {result:02X} (expected {expect:02X?})"));
@@ -272,7 +348,21 @@ fn accuracycoin_dma_tests() {
     }
     assert!(
         failures.is_empty(),
-        "AccuracyCoin:\n{}",
+        "AccuracyCoin {}:\n{}",
+        page.name,
         failures.join("\n")
     );
+}
+
+/// AccuracyCoin's "APU Registers and DMA tests" page.
+#[test]
+fn accuracycoin_dma_tests() {
+    check_accuracycoin_page(&ACCURACYCOIN_DMA_PAGE);
+}
+
+/// AccuracyCoin's "APU Tests" page: length counter, frame counter IRQ
+/// and step timing, DMC, register activation and controllers.
+#[test]
+fn accuracycoin_apu_tests() {
+    check_accuracycoin_page(&ACCURACYCOIN_APU_PAGE);
 }

@@ -129,7 +129,7 @@ workspace; there is no Python code or pytest here.
 | NES save states | `cargo test -p nes-core save_state -- --nocapture` (unit tests plus `tests/save_state.rs` with the NES data present) |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | blargg cpu_interrupts_v2 + ppu_vbl_nmi | `cargo test --release -p nes-core --test interrupt_test -- --nocapture` (about 2.5 s release) |
-| blargg dmc_dma_during_read4 + sprdma_and_dmc_dma, AccuracyCoin DMA page | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
+| blargg dmc_dma_during_read4 + sprdma_and_dmc_dma, AccuracyCoin DMA and APU pages | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |

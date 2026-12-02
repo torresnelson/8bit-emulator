@@ -776,9 +776,10 @@ impl Apu {
         self.cycles
     }
 
-    /// Level of the APU's IRQ output (frame counter or DMC).
+    /// Level of the APU's IRQ output (frame counter or DMC). A frame
+    /// IRQ flag set while IRQs are inhibited does not drive it.
     pub fn irq(&self) -> bool {
-        (self.frame_irq && !self.frame_irq_read) || self.dmc.irq
+        (self.frame_irq && !self.frame_irq_read && !self.irq_inhibit) || self.dmc.irq
     }
 
     /// Output sample rate in Hz. The frontend may nudge it slightly to
@@ -923,11 +924,15 @@ impl Apu {
         self.noise.length.clock();
     }
 
-    fn set_frame_irq(&mut self) {
-        if !self.irq_inhibit {
-            self.frame_irq = true;
-            self.frame_irq_read = false;
-        }
+    /// Sets the frame IRQ flag on one of the last three cycles of the
+    /// 4-step sequence (`last` for the final one). The flag is set on
+    /// the first two even with IRQs inhibited (readable in `$4015`,
+    /// while [`Apu::irq`] stays low), and the last one sets it to
+    /// "not inhibited": AccuracyCoin's "Frame Counter IRQ" tests I to
+    /// L, Mesen 2's `ApuFrameCounter::Run`.
+    fn set_frame_irq(&mut self, last: bool) {
+        self.frame_irq = !(last && self.irq_inhibit);
+        self.frame_irq_read = false;
     }
 
     fn clock_frame_counter(&mut self) {
@@ -950,14 +955,14 @@ impl Apu {
                 self.quarter_frame();
                 self.half_frame();
             }
-            FRAME_STEP_4 if !self.five_step => self.set_frame_irq(),
+            FRAME_STEP_4 if !self.five_step => self.set_frame_irq(false),
             c if c == FRAME_STEP_4 + 1 && !self.five_step => {
                 self.quarter_frame();
                 self.half_frame();
-                self.set_frame_irq();
+                self.set_frame_irq(false);
             }
             FRAME_4_STEP_END if !self.five_step => {
-                self.set_frame_irq();
+                self.set_frame_irq(true);
                 self.frame_cycle = 0;
             }
             FRAME_STEP_5 => {

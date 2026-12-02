@@ -434,7 +434,8 @@ struct Dmc {
     /// CPU cycles until a `$4015` enable may request its first sample
     /// byte (the "load" DMA), 0 when none is waiting.
     start_delay: u8,
-    /// CPU cycles until a `$4015` disable clears `bytes_remaining`, 0
+    /// CPU cycles until a `$4015` disable (or the implicit stop of a
+    /// 1-byte sample, see [`Dmc::fill`]) clears `bytes_remaining`, 0
     /// when none is waiting.
     disable_delay: u8,
     /// Set on the cycle a delayed disable takes effect, until the bus
@@ -540,6 +541,23 @@ impl Dmc {
             } else if self.irq_enabled {
                 self.irq = true;
             }
+        }
+        // The implicit stop: a 1-byte sample that does not loop ends
+        // on the APU cycle before the output unit empties the buffer
+        // (its last bit plays and the timer fires in 1 or 2 CPU
+        // cycles). The reload DMA still starts and is aborted after its
+        // halt cycle, or dropped when that cycle is a CPU write. Mesen 2
+        // models it by restarting the sample, so the output unit
+        // requests the DMA, and stopping it with the `$4015` disable
+        // delay; the buffered byte is played again. The NESdev wiki
+        // ("DMA") and Fiskbit's implicit stop test give the cycles;
+        // the extra full DMA of late RP2A03G and RP2A03H CPUs (stop on
+        // the reload's own APU cycle) is not modelled, like Mesen 2's
+        // default.
+        if self.sample_len == 1 && !self.looping && self.bits_remaining == 1 && self.timer < 2 {
+            self.shift = value;
+            self.restart();
+            self.disable_delay = 3;
         }
     }
 

@@ -309,7 +309,8 @@ impl NesBus {
         }
     }
 
-    /// A `$4015` disable taking effect (Mesen 2's `StopDmcTransfer`): a
+    /// A `$4015` disable, or the implicit stop of a 1-byte sample,
+    /// taking effect (Mesen 2's `StopDmcTransfer`): a
     /// DMC DMA that has not halted the CPU yet, because the CPU is
     /// writing or has not reached a read, is dropped; one that has (the
     /// disable landed on its halt cycle, or later) is aborted before its

@@ -31,8 +31,10 @@ use std::time::Instant;
 use blargg::{data_dir, skip};
 use nes_core::{CpuRevision, Nes, buttons};
 
-/// Frames to wait for the menu and for a page to finish.
-const MAX_FRAMES: u32 = 1200;
+/// Frames to wait for the menu and for a page to finish. The slowest
+/// page, "PPU VBlank Timing", takes about 1430 frames: its tests sync
+/// the CPU to vblank anew for each of their 7 or 14 runs.
+const MAX_FRAMES: u32 = 3000;
 /// `Debug_EC` once AccuracyCoin's menu is drawn and NMIs are on.
 const MENU_READY: u8 = 0x0A;
 /// `menuTabXPos`, the selected menu page.
@@ -326,6 +328,57 @@ const CPU2_PAGE: Page = Page {
     ],
 };
 
+/// "Power On State": five "DRAW" tests that only print what the ROM
+/// recorded at power-on and test nothing. They share the result
+/// address `$3FF`, which the ROM leaves out of its result table, so
+/// each entry reads the last one's `$01`.
+const POWER_ON_PAGE: Page = Page {
+    name: "Power On State",
+    index: 15,
+    tests: &[
+        ("PPU Reset Flag", 0x3FF, Expect::Exact(0x01)),
+        ("CPU RAM", 0x3FF, Expect::Exact(0x01)),
+        ("CPU Registers", 0x3FF, Expect::Exact(0x01)),
+        ("PPU RAM", 0x3FF, Expect::Exact(0x01)),
+        ("Palette RAM", 0x3FF, Expect::Exact(0x01)),
+    ],
+};
+
+/// "PPU Behavior" (the reasons quote the ROM's README).
+const PPU_PAGE: Page = Page {
+    name: "PPU Behavior",
+    index: 16,
+    tests: &[
+        ("CHR ROM is not writable", 0x485, Expect::Pass),
+        ("PPU Register Mirroring", 0x404, Expect::Pass),
+        // Error 5: "The PPU IO bus value should decay before 1 second
+        // passes."
+        ("PPU Register Open Bus", 0x44E, Expect::Fail(0x16)),
+        // `$41`, success code G: "The Picture Processing Unit behaved
+        // like revision G or earlier."
+        ("PPU Read Buffer", 0x476, Expect::Exact(0x41)),
+        // Error 6: "With "Greyscale Mode" enabled, the lower four bits
+        // of the value read should all be zero."
+        ("Palette RAM Quirks", 0x47E, Expect::Fail(0x1A)),
+    ],
+};
+
+/// "PPU VBlank Timing" (`Suite_PPUTiming`), the slowest page (about
+/// 1430 frames).
+const PPU_VBLANK_PAGE: Page = Page {
+    name: "PPU VBlank Timing",
+    index: 17,
+    tests: &[
+        ("VBlank beginning", 0x450, Expect::Pass),
+        ("VBlank end", 0x451, Expect::Pass),
+        ("NMI Control", 0x452, Expect::Pass),
+        ("NMI Timing", 0x453, Expect::Pass),
+        ("NMI Suppression", 0x454, Expect::Pass),
+        ("NMI at VBlank end", 0x455, Expect::Pass),
+        ("NMI disabled at VBlank", 0x456, Expect::Pass),
+    ],
+};
+
 fn run_frames(nes: &mut Nes, frames: u32) -> Result<(), String> {
     for _ in 0..frames {
         nes.run_frame().map_err(|e| e.to_string())?;
@@ -558,4 +611,23 @@ fn accuracycoin_apu_tests() {
 #[test]
 fn accuracycoin_cpu2_tests() {
     check_page(&CPU2_PAGE);
+}
+
+/// "Power On State": the "DRAW" tests.
+#[test]
+fn accuracycoin_power_on_tests() {
+    check_page(&POWER_ON_PAGE);
+}
+
+/// "PPU Behavior": CHR ROM writes, register mirroring and open bus, the
+/// read buffer and palette RAM.
+#[test]
+fn accuracycoin_ppu_tests() {
+    check_page(&PPU_PAGE);
+}
+
+/// "PPU VBlank Timing": the vblank flag and NMI timing.
+#[test]
+fn accuracycoin_ppu_vblank_tests() {
+    check_page(&PPU_VBLANK_PAGE);
 }

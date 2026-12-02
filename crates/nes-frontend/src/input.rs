@@ -12,10 +12,15 @@ use gilrs::{Axis, Button, GamepadId, Gilrs, MappingSource};
 use minifb::Key;
 
 use crate::slot_menu::MenuKey;
-use crate::system::{GbPalette, pad};
+use nes_core::CpuRevision;
+
+use crate::system::{GbPalette, pad, parse_nes_cpu};
 
 /// Config file setting for [`Controls::gb_palette`].
 pub const GB_PALETTE_KEY: &str = "gb.palette";
+
+/// Config file setting for [`Controls::nes_cpu`].
+pub const NES_CPU_KEY: &str = "nes.cpu";
 
 /// Stick travel (0.0 to 1.0) above which a direction counts as pressed.
 pub const DEADZONE: f32 = 0.5;
@@ -226,12 +231,15 @@ fn key_name(key: Key) -> &'static str {
 /// Keyboard bindings for both players: `keys[player][bit]` lists the keys
 /// that press the [`pad`] button with mask `1 << bit`. The config file
 /// also holds the Game Boy palette setting (`gb.palette = cgb`), kept
-/// here as [`Controls::gb_palette`].
+/// here as [`Controls::gb_palette`], and the NES CPU revision
+/// (`nes.cpu = late`), kept as [`Controls::nes_cpu`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Controls {
     keys: [[Vec<Key>; BUTTON_COUNT]; 2],
     /// How DMG-only Game Boy cartridges run, when the file sets it.
     pub gb_palette: Option<GbPalette>,
+    /// The NES CPU revision, when the file sets it.
+    pub nes_cpu: Option<CpuRevision>,
 }
 
 impl Default for Controls {
@@ -271,6 +279,7 @@ impl Default for Controls {
                 ]),
             ],
             gb_palette: None,
+            nes_cpu: None,
         }
     }
 }
@@ -288,8 +297,9 @@ impl Controls {
     /// Applies config file text on top of the defaults. A line
     /// `p1.a = X` (or `p2.select = LeftShift, Tab`) replaces all keys of
     /// that button; `#` starts a comment. `gb.palette = cgb` sets
-    /// [`Controls::gb_palette`] (a [`GbPalette`] name). Errors name the
-    /// line.
+    /// [`Controls::gb_palette`] (a [`GbPalette`] name) and
+    /// `nes.cpu = late` [`Controls::nes_cpu`] (`early` or `late`, see
+    /// [`crate::system::NES_CPUS`]). Errors name the line.
     pub fn from_config(text: &str) -> Result<Self, String> {
         let mut controls = Self::default();
         let mut seen = Vec::new();
@@ -308,6 +318,13 @@ impl Controls {
                     return Err(at(format!("{GB_PALETTE_KEY} is set twice")));
                 }
                 controls.gb_palette = Some(GbPalette::parse(value).map_err(at)?);
+                continue;
+            }
+            if target == NES_CPU_KEY {
+                if controls.nes_cpu.is_some() {
+                    return Err(at(format!("{NES_CPU_KEY} is set twice")));
+                }
+                controls.nes_cpu = Some(parse_nes_cpu(value).map_err(at)?);
                 continue;
             }
             let (player, button) = target
@@ -757,6 +774,23 @@ mod tests {
             "{err}"
         );
         let err = Controls::from_config("gb.palette = dmg\ngb.palette = cgb").unwrap_err();
+        assert!(err.starts_with("line 2:") && err.contains("twice"), "{err}");
+    }
+
+    #[test]
+    fn config_sets_the_nes_cpu() {
+        assert_eq!(Controls::default().nes_cpu, None);
+        let c = Controls::from_config("p1.a = C\nNES.CPU = Late # 1990+").unwrap();
+        assert_eq!(c.nes_cpu, Some(CpuRevision::LateGOrH));
+        assert_eq!(c.keyboard_mask(0, |k| k == Key::C), pad::A);
+        let c = Controls::from_config("nes.cpu = early\ngb.palette = cgb").unwrap();
+        assert_eq!(c.nes_cpu, Some(CpuRevision::EarlyG));
+        let err = Controls::from_config("\nnes.cpu = h").unwrap_err();
+        assert!(
+            err.starts_with("line 2:") && err.contains("early, late"),
+            "{err}"
+        );
+        let err = Controls::from_config("nes.cpu = late\nnes.cpu = early").unwrap_err();
         assert!(err.starts_with("line 2:") && err.contains("twice"), "{err}");
     }
 

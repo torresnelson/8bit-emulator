@@ -377,6 +377,18 @@ setting is refused with `this state was saved in DMG mode; restart with
 --gb-palette dmg to load it` (or the Color counterpart) and the game
 keeps running.
 
+NES games run on an early CPU revision by default (letterless,
+RP2A03E, or an RP2A03G made before 1990). `--nes-cpu late` (or
+`nes.cpu = late` in the input config file; the flag wins) runs them on
+a late one (an RP2A03G from 1990 on, or an RP2A03H), whose DMC does an
+extra sample fetch on the implicit-abort glitch, so a 1-byte sample
+can play twice; `--nes-cpu early` picks the default explicitly. The
+terminal prints the revision in use (`nes cpu: late (RP2A03G 1990 or
+later, RP2A03H)`). It is a hardware setting: `F5` and save state loads
+keep it, and a state saved on one revision loads on the other.
+`--nes-cpu` with a game of another machine is refused; the config
+file's `nes.cpu` is ignored there.
+
 ### In the browser
 
 `crates/nes-web` compiles `nes-core` to WebAssembly with a plain C ABI (no

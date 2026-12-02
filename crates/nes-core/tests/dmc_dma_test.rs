@@ -227,12 +227,13 @@ const ACCURACYCOIN_APU_PAGE: AccuracyCoinPage = AccuracyCoinPage {
         ("Frame Counter 4-step", 0x468, Expect::Pass),
         ("Frame Counter 5-step", 0x469, Expect::Pass),
         ("Delta Modulation Channel", 0x46A, Expect::Pass),
-        // Its test 5 runs `STA $4014` from `$3FFE`, so that a DMC DMA
-        // puts `$40` on the data bus and the OAM DMA sees the 6502
-        // address bus on `$4001` and reads the APU registers, then
-        // executes a `BRK` from open bus. That bus model is missing
-        // here: the CPU runs into a `JAM` ($02 at `$E8FA`).
-        ("APU Register Activation", 0x45C, Expect::Skip),
+        // Its test 5 runs `STA $4014` from `$3FFE`, so the OAM DMA
+        // halts the CPU on `$4001` and reads `$4015-$4017` from page
+        // `$50`; its writes to OAM put each byte on the bus, ending on
+        // `$00`, a `BRK` at `$4001`. Passes with `$09`, success code
+        // 2, "OAM DMA Bus Conflict Clocks": the conflicting port reads
+        // of test 7 clock the pads.
+        ("APU Register Activation", 0x45C, Expect::Pass),
         // A `$4016` write reaches the pads at the start of the next
         // put cycle, so `DEC $4016` starting on a put cycle never
         // strobes them (error 4).

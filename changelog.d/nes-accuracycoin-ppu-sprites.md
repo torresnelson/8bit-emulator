@@ -8,7 +8,9 @@ Category: Fixed
   or fall behind like the hardware's, `PPUMASK` reaches the fetches
   one dot late, 8 output units keep their X counters and stale
   shifters through forced blank, and turning rendering off mid-frame
-  corrupts an OAM row. blargg's
-  `sprite_overflow_tests` all pass and nine more AccuracyCoin sprite
-  tests do; `sprite_hit_tests` and `sprite_overflow_tests` now run
-  in CI. Save states move to version 7 (older ones still load).
+  corrupts an OAM row. A `PPUSTATUS` read samples the sprite flags
+  as it ends. blargg's `sprite_overflow_tests` all pass and ten more
+  AccuracyCoin tests do (every "Sprite Evaluation" and "Advanced
+  Sprite Evaluation" test); `sprite_hit_tests` and
+  `sprite_overflow_tests` now run in CI. Save states move to
+  version 7 (older ones still load).

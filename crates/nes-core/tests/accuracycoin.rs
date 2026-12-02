@@ -383,9 +383,7 @@ const SPRITE_PAGE: Page = Page {
     tests: &[
         ("Sprite overflow behavior", 0x459, Expect::Pass),
         ("Sprite 0 Hit behavior", 0x457, Expect::Pass),
-        // Error 1: "The flags were not cleared on the correct ppu
-        // cycle."
-        ("$2002 flag timing", 0x48D, Expect::Fail(0x06)),
+        ("$2002 flag timing", 0x48D, Expect::Pass),
         ("Suddenly Resize Sprite", 0x489, Expect::Pass),
         ("Misaligned OAM DMA", 0x494, Expect::Pass),
         ("Arbitrary Sprite zero", 0x458, Expect::Pass),

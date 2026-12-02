@@ -292,3 +292,22 @@ fn rendering_off_mid_frame_corrupts_an_oam_row() {
     render(&mut ppu, &mut cart);
     assert_eq!(*ppu.oam(), oam);
 }
+
+#[test]
+fn status_read_samples_the_sprite_flags_as_it_ends() {
+    let (mut ppu, mut cart) = sprite_setup();
+    for n in 0..9 {
+        set_sprite(&mut ppu, &mut cart, n, [60, 1, 0, n * 10]);
+    }
+    let flags = status::VBLANK | status::SPRITE_OVERFLOW;
+    render(&mut ppu, &mut cart);
+    // One dot earlier: all flags set.
+    tick_until(&mut ppu, &mut cart, 261, 0);
+    assert_eq!(ppu.read_register(2, &mut cart) & 0xE0, flags);
+    // Next frame, just before dot 1: vblank is latched as the read
+    // starts, the sprite flags are read after dot 1 cleared them.
+    render(&mut ppu, &mut cart);
+    tick_until(&mut ppu, &mut cart, 261, 1);
+    assert_eq!(ppu.status() & flags, flags);
+    assert_eq!(ppu.read_register(2, &mut cart) & 0xE0, status::VBLANK);
+}

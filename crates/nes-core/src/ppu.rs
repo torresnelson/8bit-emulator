@@ -394,7 +394,16 @@ impl Ppu {
             // PPUSTATUS: flags in bits 5-7, stale bus in bits 0-4. Reading
             // clears vblank and the write toggle.
             2 => {
-                let value = (self.status & 0xE0) | (self.io_latch & 0x1F);
+                let mut flags = self.status & 0xE0;
+                // Vblank is latched as the read starts, the sprite flags
+                // about 2 dots later as it ends (AccuracyCoin "$2002 flag
+                // timing"), so a read just before the pre-render line's
+                // dot 1 sees vblank but already sees the sprite flags
+                // cleared. Flags set that late are not modeled.
+                if self.scanline == PRE_RENDER_SCANLINE && self.dot == 1 {
+                    flags &= !(status::SPRITE_ZERO_HIT | status::SPRITE_OVERFLOW);
+                }
+                let value = flags | (self.io_latch & 0x1F);
                 self.status &= !status::VBLANK;
                 // Reading one dot before the flag is set reads it clear
                 // and keeps it from being set (NESdev "PPU frame

@@ -47,6 +47,7 @@ crates/
     tests/render.rs        headless nestest menu rendering (frame hashes)
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
+    tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
     examples/nestest.rs    run any .nes in nestest automation mode
     examples/nes-screenshot.rs render N frames headlessly to a PPM image
@@ -262,8 +263,8 @@ wc -l testdata/nestest/nestest.log   # 8991
 ```
 
 Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
-pinned mirror below; it also fetches `apu_test` and `mmc3` without
-arguments). Mirror if those hosts are down:
+pinned mirror below; it also fetches `apu_test`, `mmc3`,
+`cpu_interrupts` and `ppu_vbl_nmi` without arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -539,6 +540,22 @@ scripts/fetch-nes-testdata.sh mmc3     # into testdata/mmc3_test_2/
 cargo test -p nes-core --test mmc3_test -- --nocapture
 ```
 
+Interrupt and vblank timing ROMs (blargg, from the same pinned
+christopherpow/nes-test-roms commit, checked against SHA-256 sums by
+the fetch script) feed `crates/nes-core/tests/interrupt_test.rs`. It
+keeps the expected outcome of every ROM and fails if one changes
+either way; all of them pass:
+
+| Suite | ROMs | Result | What it needs |
+|-------|------|--------|---------------|
+| `cpu_interrupts_v2` | `1-cli_latency`, `2-nmi_and_brk`, `3-nmi_and_irq`, `4-irq_and_dma`, `5-branch_delays_irq` | 5 / 5 | `mos6502` polls on each instruction's second-to-last cycle (`CLI`/`SEI`/`PLP` latency, `RTI` immediate, taken-branch delay), NMI hijacks `BRK`/IRQ, a handler's first instruction always runs, OAM DMA alignment |
+| `ppu_vbl_nmi` | `01-vbl_basics` to `10-even_odd_timing` | 10 / 10 | NMI as an edge of the PPU's vblank-and-enable level sampled every CPU cycle, the `$2002` read one dot before vblank suppressing it, PPU writes one dot later than reads |
+
+```sh
+scripts/fetch-nes-testdata.sh cpu_interrupts ppu_vbl_nmi
+cargo test --release -p nes-core --test interrupt_test -- --nocapture
+```
+
 Headless rendering, handy for debugging and for recording test hashes:
 
 ```sh
@@ -626,21 +643,20 @@ APU limitations:
 
 Limitations:
 
-- The CPU is instruction-stepped. PPU register accesses catch the PPU up
-  to the start of their bus cycle (so a `BIT $2002` vblank poll can win
-  the race against the NMI, which Baseball Stars 2 needs), but NMIs and
-  IRQs are only polled between instructions and the read-vs-set races
-  inside a CPU cycle are not modeled. Tests of exact vblank/NMI timing
-  failed before this per-access catch-up and were not re-checked
-  (`vbl_nmi_timing` 2, 3 and 5-7, blargg's `vbl_clear_time`), and
-  mid-scanline `PPUMASK` effects can be a few pixels off (`scanline.nes`).
+- The CPU is instruction-stepped. PPU register reads catch the PPU up
+  to the start of their bus cycle and writes one dot later (so a
+  `BIT $2002` vblank poll can win the race against the NMI, which
+  Baseball Stars 2 needs), and the CPU samples IRQ and NMI one dot into
+  every cycle and polls them on the second-to-last one, so blargg's
+  `cpu_interrupts_v2` and `ppu_vbl_nmi` pass. The older
+  `vbl_nmi_timing` ROMs were not re-checked, and mid-scanline
+  `PPUMASK` effects can be a few pixels off (`scanline.nes`).
 - Sprite evaluation happens at once on dot 257 instead of over dots 65-256,
   and the sprite overflow flag does not reproduce the hardware's buggy
   diagonal OAM scan.
 - Not modeled: PPU open-bus decay (`ppu_open_bus` fails), the power-up
   register warm-up period, color emphasis bits, writes to
-  `OAMDATA`/`PPUDATA` during rendering, the `$2002` read race that
-  suppresses NMI and PAL timing.
+  `OAMDATA`/`PPUDATA` during rendering and PAL timing.
 
 ## 6502 test suites
 
@@ -712,6 +728,11 @@ What the suites changed in `mos6502`:
   `LAX #imm` use the magic constant `$EE`, and the `SH*` stores use the
   "AND with high byte + 1, corrupt the high byte on page cross" model, as
   SingleStepTests do; real chips vary on these.
+- Interrupt polling (from blargg's `cpu_interrupts_v2`, which the
+  SingleStepTests do not cover): the CPU samples its inputs after every
+  bus access, through `Bus::interrupt_lines` or the levels set with
+  `set_irq`/`trigger_nmi`, and an interrupt follows an instruction only
+  when requested by its second-to-last cycle; see the crate docs.
 
 ## 65816 test suite
 

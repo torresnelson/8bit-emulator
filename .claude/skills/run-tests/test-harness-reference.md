@@ -33,7 +33,10 @@ workspace; there is no Python code or pytest here.
 - `testdata/apu_test/*.nes` (blargg's `apu_test` single ROMs, fetched by
   `scripts/fetch-nes-testdata.sh apu_test`) feed
   `crates/nes-core/tests/apu_test.rs`; `testdata/mmc3_test_2/*.nes`
-  (`fetch-nes-testdata.sh mmc3`) feed `tests/mmc3_test.rs`.
+  (`fetch-nes-testdata.sh mmc3`) feed `tests/mmc3_test.rs`;
+  `testdata/cpu_interrupts_v2/*.nes` and `testdata/ppu_vbl_nmi/*.nes`
+  (`fetch-nes-testdata.sh cpu_interrupts ppu_vbl_nmi`, SHA-256
+  checked) feed `tests/interrupt_test.rs`.
 - 6502 suites (README "6502 test suites"), fetched by
   `scripts/fetch-6502-testdata.sh`: `testdata/klaus/` (Klaus Dormann
   functional test and the assembled decimal test, `decimal` target needs
@@ -113,13 +116,14 @@ workspace; there is no Python code or pytest here.
 | NES input unit tests | `cargo test -p nes-frontend input::` |
 | NES controls dump | `cargo run -p nes-frontend -- --print-controls [--input-config <file>]` |
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
-| NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`; `fetch-apu-testdata.sh` still works) |
+| NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`, `cpu_interrupts`, `ppu_vbl_nmi`; `fetch-apu-testdata.sh` still works) |
 | 65816 / SPC700 test data | `scripts/fetch-65816-testdata.sh [--cases 1000] [a9 a9.e]`, `scripts/fetch-spc700-testdata.sh` |
 | CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (a few minutes with a warm build, mostly the SNES smoke run) |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
 | APU unit tests | `cargo test -p nes-core apu::` |
 | NES save states | `cargo test -p nes-core save_state -- --nocapture` (unit tests plus `tests/save_state.rs` with the NES data present) |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
+| blargg cpu_interrupts_v2 + ppu_vbl_nmi | `cargo test --release -p nes-core --test interrupt_test -- --nocapture` (about 2.5 s release) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |
@@ -159,7 +163,7 @@ case weekly and when `crates/mos6502` changes.
 |---------------|-----------|
 | `crates/chip8-core/**` | `cargo test -p chip8-core`, then the full suite |
 | `crates/chip8-frontend/**` | `cargo clippy -p chip8-frontend --all-targets -- -D warnings` |
-| `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest), then the full suite |
+| `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest, and `interrupt_test` for interrupt or timing changes), then the full suite |
 | `crates/wdc65816/**` | `cargo test -p wdc65816` with the 65816 data present (`SST_LIMIT=0` for CPU semantics changes), then the full suite |
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
 | `crates/sm83/**` | `cargo test -p sm83` with the SM83 suite data present (`--nocapture` to see the counts), then the full suite |
@@ -234,15 +238,19 @@ into a failure).
   wiring checks with a probe mapper, the APU tests in
   `src/apu/tests.rs` and the save-state tests in
   `src/tests/save_state.rs`) plus `tests/nestest.rs`,
-  `tests/render.rs`, `tests/apu_test.rs`, `tests/mmc3_test.rs` and
-  `tests/save_state.rs` (replay of nestest,
+  `tests/render.rs`, `tests/apu_test.rs`, `tests/mmc3_test.rs`,
+  `tests/interrupt_test.rs` and `tests/save_state.rs` (replay of
+  nestest,
   `mmc3_test_2/4-scanline_timing` and `apu_test/4-jitter`, about 1 s).
   With the data present, `blargg_apu_test` passes all 8 `apu_test`
   ROMs (about 0.5 s in debug); without it, it prints
   `skipping apu_test: ...`. `mmc3_test_2` passes all 6 ROMs
   (`6-MMC3_alt` as NES 2.0 submapper 4, `4-scanline_timing` since
   the IRQ is polled on the penultimate CPU cycle); the runner keeps an
-  expected result per ROM and fails if one flips either way. With the data present,
+  expected result per ROM and fails if one flips either way.
+  `interrupt_test` passes all 5 `cpu_interrupts_v2` and all 10
+  `ppu_vbl_nmi` ROMs, with the same exact expected-result list (an
+  expected failure records its code and full text). With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles
   and the PPU scanline/dot column) and ends with `$02 = $03 = $00` (about
   0.02 s); without it, it prints `skipping nestest: ...` and passes.

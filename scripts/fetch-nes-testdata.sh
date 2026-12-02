@@ -12,7 +12,14 @@
 #             into testdata/apu_test/.
 #   mmc3      blargg's `mmc3_test_2` single ROMs (6 files) into
 #             testdata/mmc3_test_2/.
-# With no arguments, fetches all three. Existing files are kept.
+#   cpu_interrupts
+#             blargg's `cpu_interrupts_v2` single ROMs (5 files) into
+#             testdata/cpu_interrupts_v2/.
+#   ppu_vbl_nmi
+#             blargg's `ppu_vbl_nmi` single ROMs (10 files) into
+#             testdata/ppu_vbl_nmi/.
+# With no arguments, fetches all five. Existing files are kept. The
+# files of the last two targets are checked against SHA-256 sums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,7 +44,16 @@ fetch_all() {
   echo "$(basename "$dir"): $(find "$dir" -type f | wc -l) files in $dir"
 }
 
-[ "$#" -eq 0 ] && set -- nestest apu_test mmc3
+# fetch_checked DIR URL SUMS: like fetch_all, for the files listed in
+# SUMS (`sha256sum` format), then checks them.
+fetch_checked() {
+  local dir=$1 base=$2 sums=$3
+  # shellcheck disable=SC2046
+  fetch_all "$dir" "$base" $(awk '{print $2}' <<<"$sums")
+  (cd "$dir" && sha256sum -c --quiet <<<"$sums")
+}
+
+[ "$#" -eq 0 ] && set -- nestest apu_test mmc3 cpu_interrupts ppu_vbl_nmi
 for arg in "$@"; do
   case $arg in
     nestest)
@@ -53,6 +69,28 @@ for arg in "$@"; do
       fetch_all testdata/mmc3_test_2 "$url/mmc3_test_2/rom_singles" \
         1-clocking.nes 2-details.nes 3-A12_clocking.nes \
         4-scanline_timing.nes 5-MMC3.nes 6-MMC3_alt.nes
+      ;;
+    cpu_interrupts)
+      fetch_checked testdata/cpu_interrupts_v2 \
+        "$url/cpu_interrupts_v2/rom_singles" "\
+e402d36118f77dcbbe8ddca90c15fc76a46bcb30b25cb028c383e4a621de5fc0  1-cli_latency.nes
+6e6bf6205930afcfebdc213c583df53986a688a8b36f8856b805ef4c1853e6eb  2-nmi_and_brk.nes
+3008a9524d174a8aca562ff0361eba81da53e38cf1ebb5125322fe151f14d945  3-nmi_and_irq.nes
+6d7b4c1947ada64679af56cf0c227286b2408afe1747dfaa4dc7363d57ff87f6  4-irq_and_dma.nes
+f9e10b4a24d8f3cd3e51fb7457c72858aab96a6467fdbbd806d0661c2d32fdc7  5-branch_delays_irq.nes"
+      ;;
+    ppu_vbl_nmi)
+      fetch_checked testdata/ppu_vbl_nmi "$url/ppu_vbl_nmi/rom_singles" "\
+06aea5af4edab4e3141c939cd5ac9936f8758203b25dcaf84ae1a09db49e024a  01-vbl_basics.nes
+dd98856130078844e3aa4bd95a9be8ab501ea84c089f1d8ad49a1b20af4b3a80  02-vbl_set_time.nes
+787fdaa4dd6c5b6df5f4308fb6d55b57e2c2f69bd5ecdf8ad5c69735db4fcc72  03-vbl_clear_time.nes
+84722c75b896c47c8642f83220230fe14f0a31e55e26ecb83c400e6a26d91b32  04-nmi_control.nes
+72e515d689d7404ae5779b8c9c4c7b3563a755a94bd44864516f1b03df044482  05-nmi_timing.nes
+811dd5997bbf48c2e5687ab06845f17ea76b2be472786596c334137582cc72aa  06-suppression.nes
+1ed154363660b5775b112ae63ce9bb4e400ebde2afef4d0ac12fc433efda3702  07-nmi_on_timing.nes
+1d2a4093091c8e58a7f99d6a3531bbc6346b52cfc59bcb17ca04c1f2376cf2fc  08-nmi_off_timing.nes
+1ac04283021ddd9294cc74ee709c55e20a350dc4815c15a8a93b3654837e858d  09-even_odd_frames.nes
+7217d2d172ce11ad45c4da40c2f22201cf0eb758bc2cd8dd39d2cf0a7d4ca83e  10-even_odd_timing.nes"
       ;;
     *)
       echo "unknown argument: $arg" >&2

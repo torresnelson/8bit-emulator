@@ -110,6 +110,23 @@ fn save_state_replays_identically() {
 }
 
 #[test]
+fn version_1_states_still_load() {
+    let nes = running_nes();
+    let state = nes.save_state();
+    // Version 1 lacked the CPU's NMI line level and poll result, two
+    // bools after the registers, NMI latch and IRQ line.
+    let cpu_end = STATE_HEADER_SIZE + 2 + 5 + 8 + 2;
+    let mut v1 = state.clone();
+    v1[8..10].copy_from_slice(&1u16.to_le_bytes());
+    v1.drain(cpu_end..cpu_end + 2);
+    let mut loaded = Nes::from_ines(&rom()).unwrap();
+    loaded.load_state(&v1).unwrap();
+    // The derived values match what the running machine had.
+    assert_eq!(loaded.cpu.interrupt_state(), nes.cpu.interrupt_state());
+    assert_eq!(loaded.save_state(), state);
+}
+
+#[test]
 fn save_state_header_and_size() {
     let nes = running_nes();
     let state = nes.save_state();

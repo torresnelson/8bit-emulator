@@ -1333,6 +1333,85 @@ fn dmc_dma_halt_reads_controllers_once() {
     assert_eq!(nes.bus.read(0x4016) & 1, 0, "Select, the third");
 }
 
+/// A NES running `program` whose PRG bytes at `$C015-$C017` are
+/// `byte`, with the APU frame IRQ flag set and both pads latched (pad
+/// 1 holding A).
+fn nes_for_dma_conflicts(byte: u8, program: &[u8]) -> Nes {
+    let mut rom = ines(1, 1, 0, 0);
+    let at = prg_offset(0x15);
+    rom[at..at + 3].fill(byte);
+    let mut nes = nes_with(rom, program);
+    // The 4-step sequence sets the frame IRQ flag every 29830 cycles.
+    for _ in 0..30_000 {
+        nes.bus.apu.clock();
+    }
+    assert_ne!(nes.bus.apu.peek_status() & 0x40, 0);
+    nes.set_buttons(0, buttons::A);
+    nes.bus.write(0x4016, 1);
+    nes.bus.write(0x4016, 0);
+    nes
+}
+
+#[test]
+fn dma_read_conflicting_with_4015_acks_the_frame_irq() {
+    // CPU halted on `LDA $4000`: a DMC fetch from `$C015` also reads
+    // `$4015`. The DMC gets its value, the bus keeps the ROM byte
+    // (`$4015` reads drive only the internal bus).
+    let mut nes = nes_for_dma_conflicts(0xA5, &[]);
+    nes.bus.dma_last_read = 0x4000;
+    let value = nes.bus.dma_read(0xC015, 0x4000);
+    assert_eq!(value & 0x40, 0x40, "frame IRQ flag as read");
+    assert_eq!(nes.bus.apu.peek_status() & 0x40, 0, "flag acknowledged");
+    assert_eq!(nes.bus.open_bus, 0xA5);
+}
+
+#[test]
+fn dma_read_conflicting_with_a_port_merges_its_bits() {
+    // Bits 0-4 come from the port (clocked), bits 5-7 from the ROM.
+    let mut nes = nes_for_dma_conflicts(0xFF, &[]);
+    nes.bus.dma_last_read = 0x4000;
+    assert_eq!(nes.bus.dma_read(0xC016, 0x4000), 0xE1, "A");
+    assert_eq!(nes.bus.dma_read(0xC017, 0x4000), 0xE0, "pad 2");
+    // Right after another read of port 1, it is not clocked again: it
+    // still drives A.
+    nes.bus.dma_last_read = 0x4016;
+    nes.bus.open_bus = 0x41;
+    assert_eq!(nes.bus.dma_read(0xC016, 0x4016), 0xE1);
+    assert_eq!(nes.bus.read(0x4016) & 1, 0, "B: one shift so far");
+    let mut nes = nes_for_dma_conflicts(0x00, &[]);
+    nes.bus.dma_last_read = 0x4000;
+    assert_eq!(nes.bus.dma_read(0xC016, 0x4000), 0x01);
+    assert_eq!(nes.bus.open_bus, 0x01);
+}
+
+#[test]
+fn dma_read_without_conflict_ignores_internal_registers() {
+    // The CPU is not on `$40xx`: a `$C015` fetch is a plain ROM read,
+    // and a DMA read of `$4015-$4017` sees open bus, side effect free.
+    let mut nes = nes_for_dma_conflicts(0xA5, &[]);
+    assert_eq!(nes.bus.dma_read(0xC015, 0x8000), 0xA5);
+    for addr in 0x4015..=0x4017 {
+        assert_eq!(nes.bus.dma_read(addr, 0x8000), 0xA5);
+    }
+    assert_ne!(nes.bus.apu.peek_status() & 0x40, 0, "flag still set");
+    assert_eq!(nes.bus.read(0x4016) & 1, 1, "A: pad not clocked");
+}
+
+#[test]
+fn oam_dma_from_page_40_reads_open_bus() {
+    // The halt cycle repeats the NOP's opcode fetch, leaving `$EA` on
+    // the bus; the copy reads it for every byte, `$4015-$4017`
+    // included, without acknowledging the IRQ or clocking the pads.
+    let program = [0xA9, 0x40, 0x8D, 0x14, 0x40, 0xEA];
+    let mut nes = nes_for_dma_conflicts(0, &program);
+    for _ in 0..3 {
+        nes.step().unwrap();
+    }
+    assert!(nes.bus.ppu.oam().iter().all(|&b| b == 0xEA));
+    assert_ne!(nes.bus.apu.peek_status() & 0x40, 0, "flag still set");
+    assert_eq!(nes.bus.read(0x4016) & 1, 1, "A: pad not clocked");
+}
+
 /// CPU cycles at the end of a program that runs `setup`, waits
 /// `lead` (at least 2) cycles, NOPs after an `LDA $00` when odd,
 /// writes `value` to `$4015` with `LDA #value; STA $4015`, then runs

@@ -76,9 +76,10 @@ pub const POST_BOOT_CGB_COUNTER: u16 = 0x1E9C;
 /// `boot_div-cgbABCDE`: the only counter value in M-cycle steps that
 /// passes it (the AGB's one M-cycle later then passes `boot_div-A`).
 /// It holds for Mooneye's header (licensee `"ZZ"`, palette triplet
-/// 28). Other triplets and the logo tilemap rewrite move it with the
-/// PPU (`compat_boot_mcycles`); the longer header lookup for Nintendo
-/// titles before the LCD is on is not modelled.
+/// 28). Other triplets, a button combination and the logo tilemap
+/// rewrite move it with the PPU (`compat_boot_mcycles`); other
+/// licensees and Nintendo titles move it alone, by the header lookup
+/// that runs before the LCD is on (`compat_lookup_mcycles`).
 pub const POST_BOOT_CGB_COMPAT_COUNTER: u16 = 0x2674;
 /// How much later the CGB0 boot ROM ends, in counter steps (131
 /// M-cycles), fitted to Mooneye `boot_div-cgb0` (DMG cartridge). CGB
@@ -143,6 +144,41 @@ const POST_BOOT_CGB_COMPAT_MCYCLES: u32 = 279;
 /// [`compat_boot_mcycles`] for Mooneye's header, which
 /// [`POST_BOOT_CGB_COMPAT_COUNTER`] is fitted to: triplet 28.
 const POST_BOOT_CGB_COMPAT_DEFAULT_MCYCLES: u32 = POST_BOOT_CGB_COMPAT_MCYCLES + 8 * 28;
+/// M-cycles a held button combination adds to the compatibility-mode
+/// tail: the phase of the last `WaitVBlank` poll, not the work.
+///
+/// Holding a combination from power-on, the first `DoLogoAnimation`
+/// step's `PollJoypad` sees new buttons and `PickDMGPalette` finds
+/// the combination at index `i` (ISSOtm's `src/cgb.asm`): `151 + 12 *
+/// i` M-cycles of its own code (call included), then
+/// `WriteShuffledPalTriplets` (`28 + 30 * p + 11429`, `p` the pass for
+/// the combination's shuffle flags, 11429 the `GetPalettes` call) and
+/// `ApplyPaletteOverride` (560), against 83 for the `PickDMGPalette`
+/// call with no new button: `12085 + 12 * i + 30 * p` more, under a
+/// frame, so the step's second `WaitVBlank` still catches the next
+/// VBlank. Later steps see no change and take 83 again; the 30-step
+/// `wPreventTerminationCounter` it arms costs 10 more in each of the
+/// next 30 steps (300, 0 mod 6) and runs out long before the last
+/// step, so it cannot extend the animation. The extra work is 1 mod
+/// 6 for every combination, so each later IF poll (every 6 M-cycles,
+/// a frame being 17556 = 6 * 2926) lands one M-cycle later. With the
+/// default phase the last poll reads the VBlank flag at most 3
+/// M-cycles after it becomes visible (the CGB-mode tail, 2 M-cycles
+/// later in the phase, reads it at most 5 after), so one M-cycle
+/// later the poll before it still misses: the tail ends one M-cycle
+/// later.
+///
+/// A held mask that matches no combination searches all 12 entries
+/// in that step instead (230 M-cycles, 147 more: 3 mod 6), so its
+/// last poll lands 3 M-cycles earlier or later depending on exactly
+/// when the flag becomes visible, which the hardware-verified values
+/// leave open (this model would pick earlier). It is not modelled.
+const POST_BOOT_CGB_COMBO_PHASE_MCYCLES: u32 = 1;
+/// [`compat_lookup_mcycles`] for Mooneye's header (old licensee
+/// `$33`, new licensee `"ZZ"`: 19 M-cycles to `.useDefaultIndex`, 2
+/// there, then palettes ID 0's shuffle flags `%011`, 43 per pass),
+/// which [`POST_BOOT_CGB_COMPAT_COUNTER`] is fitted to.
+const POST_BOOT_CGB_COMPAT_LOOKUP_MCYCLES: u32 = 19 + 2 + 30 * 43;
 /// M-cycles `WriteLogoTilemap` and the `LogoTilemapChecksums` loop it
 /// corrupts (it returns with C = `$0C`, so 11 more passes) add for
 /// title checksum `$58` (first entry) and `$43` (second entry): 247 for
@@ -207,16 +243,29 @@ fn compat_colors(cartridge: &Cartridge, buttons: u8) -> [u16; 12] {
 /// DMG cartridge beyond those for a CGB cartridge
 /// ([`POST_BOOT_CGB_COMPAT_MCYCLES`]): 8 per palette triplet index
 /// (the one `buttons` select, else the title's) plus the logo tilemap
-/// rewrite for title checksums `$58` and `$43`.
+/// rewrite for title checksums `$58` and `$43`, plus
+/// [`POST_BOOT_CGB_COMBO_PHASE_MCYCLES`] for a button combination.
 fn compat_boot_mcycles(cartridge: &Cartridge, buttons: u8) -> u32 {
     let rom = cartridge.rom();
     let triplet = u32::from(crate::compat::boot_entry(rom, buttons) & 0x1F);
+    let combo = match crate::compat::combo_entry(buttons) {
+        Some(_) => POST_BOOT_CGB_COMBO_PHASE_MCYCLES,
+        None => 0,
+    };
     let id = crate::system::compat_b(rom);
     let logo_map = POST_BOOT_CGB_LOGO_MAP_MCYCLES
         .iter()
         .find(|&&(c, _)| c == id)
         .map_or(0, |&(_, m)| m);
-    POST_BOOT_CGB_COMPAT_MCYCLES + 8 * triplet + logo_map
+    POST_BOOT_CGB_COMPAT_MCYCLES + 8 * triplet + logo_map + combo
+}
+
+/// M-cycles the CGB boot ROM's header lookup takes for `cartridge`
+/// ([`crate::compat::lookup_mcycles`]). It runs before the LCD is on,
+/// so it moves DIV but not the PPU; [`POST_BOOT_CGB_COMPAT_COUNTER`]
+/// holds for [`POST_BOOT_CGB_COMPAT_LOOKUP_MCYCLES`].
+fn compat_lookup_mcycles(cartridge: &Cartridge) -> u32 {
+    crate::compat::lookup_mcycles(cartridge.rom())
 }
 
 /// The internal DIV counter the boot ROM of `model` leaves at `$0100`
@@ -224,12 +273,14 @@ fn compat_boot_mcycles(cartridge: &Cartridge, buttons: u8) -> u32 {
 fn post_boot_counter(model: Model, cartridge: &Cartridge, buttons: u8) -> u16 {
     let cgb_counter = || {
         if cartridge.header().cgb == CgbSupport::DmgOnly {
-            // Both stay below `$400` M-cycles, so `4 *` fits a `u16`.
-            let tail = compat_boot_mcycles(cartridge, buttons) as u16;
-            let default = POST_BOOT_CGB_COMPAT_DEFAULT_MCYCLES as u16;
+            // The counter wraps at `$10000` T-cycles, like DIV.
+            let mcycles =
+                compat_boot_mcycles(cartridge, buttons) + compat_lookup_mcycles(cartridge);
+            let default =
+                POST_BOOT_CGB_COMPAT_DEFAULT_MCYCLES + POST_BOOT_CGB_COMPAT_LOOKUP_MCYCLES;
             POST_BOOT_CGB_COMPAT_COUNTER
-                .wrapping_add(4 * tail)
-                .wrapping_sub(4 * default)
+                .wrapping_add((4 * mcycles) as u16)
+                .wrapping_sub((4 * default) as u16)
         } else {
             POST_BOOT_CGB_COUNTER
         }

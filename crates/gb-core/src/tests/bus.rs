@@ -1,6 +1,6 @@
 //! Memory map, interrupts, speed switch, OAM DMA and HDMA via `GbBus`.
 
-use super::{fix_checksum, rom_image};
+use super::{fix_checksum, mooneye_rom, rom_image};
 use crate::*;
 
 pub(crate) fn dmg_bus() -> GbBus {
@@ -152,14 +152,25 @@ fn post_boot_div_phase() {
 
 #[test]
 fn cgb_post_boot_div_per_revision_and_mode() {
-    let dmg_cart = rom_image(0, 0, 0);
-    let mut cgb_cart = dmg_cart.clone();
+    // Gambatte's CGB-mode tests have old licensee `$00`, Mooneye's
+    // `$33` with new licensee `"ZZ"`.
+    let dmg_cart = mooneye_rom();
+    let mut cgb_cart = rom_image(0, 0, 0);
     cgb_cart[0x0143] = 0x80;
     fix_checksum(&mut cgb_cart);
     let counter = |model, rom: &[u8]| model_bus(model, rom).timer.counter();
     // Compatibility mode: DIV $26 (Mooneye `boot_div-cgbABCDE`), and
     // the CGB0 boot ROM ends 131 M-cycles later (`boot_div-cgb0`).
     assert_eq!(counter(Model::Cgb, &dmg_cart), POST_BOOT_CGB_COMPAT_COUNTER);
+    // Old licensee `$00` takes the boot ROM's licensee check one
+    // M-cycle longer before the LCD is on (20 vs 19): DIV only.
+    let zero = rom_image(0, 0, 0);
+    assert_eq!(counter(Model::Cgb, &zero), POST_BOOT_CGB_COMPAT_COUNTER + 4);
+    let at = |rom: &[u8]| {
+        let bus = model_bus(Model::Cgb, rom);
+        (bus.ppu.line(), bus.ppu.dot())
+    };
+    assert_eq!(at(&zero), at(&dmg_cart));
     assert_eq!(model_bus(Model::Cgb, &dmg_cart).read(0xFF04), 0x26);
     assert_eq!(
         counter(Model::Cgb0, &dmg_cart),
@@ -290,7 +301,7 @@ fn cgb_compat_mode_post_boot_ppu() {
     // DIV values Mooneye and Gambatte verify on hardware. 503 M-cycles
     // = 2012 dots after line 144 dot 167: line 148 dot 355 (dot 352
     // from Gambatte's line start), in VBlank.
-    let rom = rom_image(0, 0, 0);
+    let rom = mooneye_rom();
     assert_eq!(crate::compat::boot_entry(&rom, 0) & 0x1F, 28);
     for model in [Model::Cgb, Model::Cgb0] {
         let mut bus = model_bus(model, &rom);
@@ -313,12 +324,17 @@ fn cgb_compat_mode_post_boot_ppu() {
     };
     let (line, dot, counter) = at(&rom, 0);
     let dots = |line: u8, dot: u32| u32::from(line) * DOTS_PER_LINE + dot;
-    // Up selects triplet 18 (`$12`): 80 M-cycles = 320 dots sooner,
-    // and DIV moves with the PPU. Right + A selects triplet 28 again.
+    // Up selects triplet 18 (`$12`): 80 M-cycles sooner, but finding
+    // the combination in the first animation step moves the IF poll
+    // phase one M-cycle later: 79 M-cycles = 316 dots sooner, and DIV
+    // moves with the PPU. Right + A selects triplet 28 again: only
+    // the phase, 1 M-cycle later.
     let (l, d, c) = at(&rom, UP);
-    assert_eq!(dots(line, dot) - dots(l, d), 320);
-    assert_eq!(counter - c, 320);
-    assert_eq!(at(&rom, RIGHT | A), (line, dot, counter));
+    assert_eq!(dots(line, dot) - dots(l, d), 4 * (80 - 1));
+    assert_eq!(counter - c, 4 * (80 - 1));
+    let (l, d, c) = at(&rom, RIGHT | A);
+    assert_eq!(dots(l, d) - dots(line, dot), 4);
+    assert_eq!(c - counter, 4);
     // A Nintendo title summing to `$58` (ID 12, triplet 22) rewrites
     // the logo tilemap: 279 + 8 * 22 + 350 = 805 M-cycles = 3220 dots
     // after line 144 dot 167: line 151 dot 195. `$43` (ID 42, triplet
@@ -328,7 +344,11 @@ fn cgb_compat_mode_post_boot_ppu() {
     assert_eq!(crate::compat::boot_entry(&rom_58, 0) & 0x1F, 22);
     let (l, d, c) = at(&rom_58, 0);
     assert_eq!((l, d), (151, 195));
-    assert_eq!(c - counter, 4 * (805 - 503));
+    // Before the LCD is on, the header lookup also takes longer, which
+    // moves DIV alone: 19 (licensee `$01`) + 153 + 12 * 12 (index 12)
+    // + 30 * 55 (shuffle flags `%000`) = 1966 M-cycles against
+    // Mooneye's 19 + 2 + 30 * 43 = 1311: 655 more.
+    assert_eq!(c - counter, 4 * (805 - 503) + 4 * 655);
     let rom_43 = titled_rom(b"C", 0x01);
     assert_eq!(crate::system::compat_b(&rom_43), 0x43);
     assert_eq!(crate::compat::boot_entry(&rom_43, 0) & 0x1F, 15);
@@ -865,4 +885,52 @@ fn cgb_compat_boot_writes_the_dmg_map_for_ids_43_and_58() {
         let bus = model_bus(Model::Cgb, &rom);
         assert!(bus.ppu.vram()[0x1800..].iter().all(|&b| b == 0));
     }
+}
+
+/// The M-cycle, counted from `$0100`'s fetch (1), in which a read of
+/// IF first sees the next VBlank, IF cleared at `$0100`.
+fn first_vblank_read(rom: &[u8], buttons: u8) -> u32 {
+    let cart = Cartridge::from_rom(rom).unwrap();
+    let mut bus = GbBus::with_model_and_boot_buttons(cart, Model::Cgb, buttons);
+    bus.write(0xFF0F, 0);
+    (1..=17556)
+        .find(|_| {
+            bus.tick(1);
+            bus.read(0xFF0F) & 1 != 0
+        })
+        .unwrap()
+}
+
+#[test]
+fn cgb_boot_last_vblank_poll_phase() {
+    use crate::buttons::{A, RIGHT, START, UP};
+    // The boot ROM's last `WaitVBlank` reads IF every 6 M-cycles; the
+    // read that sees the flag is `tail` M-cycles before `$0100`'s
+    // fetch, so `17557 - tail` M-cycles after it one frame on. That
+    // read must see the flag and the one 6 earlier must not; how
+    // late it is tells how far the phase can move.
+    let late = |rom: &[u8], buttons, tail: u32| {
+        let read = 17557 - tail;
+        let first = first_vblank_read(rom, buttons);
+        assert!(first <= read && read - first < 6, "{first} {read}");
+        read - first
+    };
+    // CGB mode: 36 M-cycles of tail, 5 late (the latest possible).
+    let mut cgb = rom_image(0, 0, 0);
+    cgb[0x0143] = 0x80;
+    fix_checksum(&mut cgb);
+    assert_eq!(late(&cgb, 0, 36), 5);
+    // Compatibility mode, triplet 28: `36 + 281 + 8 * 28 = 541`
+    // M-cycles from the read, which comes 2 M-cycles earlier in the
+    // phase: 3 late. A poll one M-cycle later (a button combination)
+    // still misses the flag 5 M-cycles before; one 3 later (a held
+    // mask that matches no combination) would see it with no delay
+    // in this model, a case the hardware values leave open.
+    let rom = mooneye_rom();
+    assert_eq!(late(&rom, 0, 541), 3);
+    // Up (triplet 18) and Right + A (triplet 28): one M-cycle later in
+    // the phase, 4 late.
+    assert_eq!(late(&rom, UP, 36 + 281 + 8 * 18), 4);
+    assert_eq!(late(&rom, RIGHT | A, 541), 4);
+    assert_eq!(late(&rom, START, 541), 3);
 }

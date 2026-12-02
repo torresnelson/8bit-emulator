@@ -161,18 +161,84 @@ pub(crate) fn boot_entry(rom: &[u8], buttons: u8) -> u8 {
 /// from another licensee, an unknown title checksum or an ambiguous
 /// checksum whose 4th letter is not listed.
 pub(crate) fn palette_id(rom: &[u8]) -> u8 {
+    lookup(rom).0
+}
+
+/// M-cycles the boot ROM's header lookup takes for `rom`, before it
+/// turns the LCD on ([`lookup`] plus the 30 `WriteShuffledPalTriplets`
+/// passes for the shuffle flags of the ID it finds). Everything else
+/// in that stretch (`GetPalettes`, the logo) takes the same time for
+/// every header, so only differences of this count matter.
+pub(crate) fn lookup_mcycles(rom: &[u8]) -> u32 {
+    let (id, mcycles) = lookup(rom);
+    mcycles + 30 * shuffle_pass_mcycles(id_entry(id) >> 5)
+}
+
+/// The palettes ID `SetupGameBoyLogo` (ISSOtm's `src/cgb.asm`) picks
+/// for `rom` and the M-cycles it takes from `ld hl, HeaderOldLicensee`
+/// to `.gotIndex`, path by path:
+/// - licensee: old `$33` with new licensee not `"0?"` 19, not `"01"`
+///   28, `"01"` 27 (Nintendo); old `$01` 19 (Nintendo), any other 20;
+/// - Nintendo: 141 to sum the title and start the search, 12 per
+///   checksum missed, 6 for the hit and 6 (5 for the ambiguous ones)
+///   for the index check: `L + 153 + 12 * k` for index `k` < 65;
+/// - an ambiguous index `k`: `L + 160 + 12 * k`, then 23 per 4th
+///   letter missed and 11 for the hit;
+/// - no hit: `L + 141 + 79 * 12 - 1 + 3` for the checksums, or 45
+///   (two rows) or 68 (three, `$B3` only) for the letters; then 2 for
+///   `.useDefaultIndex`, as for any other licensee.
+fn lookup(rom: &[u8]) -> (u8, u32) {
+    let byte = |addr: usize| rom.get(addr).copied().unwrap_or(0);
+    // To `.checkMadeByNintendo`'s `jr nz`, or `.useDefaultIndex`.
+    let licensee = match (byte(0x014B), byte(0x0144), byte(0x0145)) {
+        (0x33, b'0', b'1') => Ok(27),
+        (0x33, b'0', _) => Err(28),
+        (0x33, ..) => Err(19),
+        (0x01, ..) => Ok(19),
+        _ => Err(20),
+    };
+    let default = |mcycles: u32| (0, mcycles + 2);
+    let lead = match licensee {
+        Ok(m) => m,
+        Err(m) => return default(m),
+    };
+    // `ld l` 2, `ld bc` 3, 16 passes of 8 less 1, `ld [nn], a` 4,
+    // `ld hl` 3, `ld c` 2.
+    let lead = lead + 2 + 3 + (16 * 8 - 1) + 4 + 3 + 2;
     let checksum = crate::system::compat_b(rom);
     let Some(index) = TITLE_CHECKSUMS.iter().position(|&c| c == checksum) else {
-        return 0;
+        // 79 misses, the last `jr nz` not taken, then `jr` 3.
+        return default(lead + 79 * 12 - 1 + 3);
     };
+    // The hit 6, `ld a, c` 1, `sub` 2, then `jr c` 3 when taken.
+    let lead = lead + 12 * index as u32 + 6 + 1 + 2;
     if index < FIRST_AMBIGUOUS {
-        return index as u8;
+        return (index as u8, lead + 3);
     }
-    let letter = rom.get(0x0137).copied().unwrap_or(0);
-    (index - FIRST_AMBIGUOUS..FOURTH_LETTERS.len())
-        .step_by(14)
-        .find(|&i| FOURTH_LETTERS[i] == letter)
-        .map_or(0, |i| (FIRST_AMBIGUOUS + i) as u8)
+    // `jr c` 2, `ld hl` 3, `ld d` 2, `ld e, a` 1, `add hl, de` 2.
+    let mut mcycles = lead + 2 + 3 + 2 + 1 + 2;
+    let letter = byte(0x0137);
+    for i in (index - FIRST_AMBIGUOUS..FOURTH_LETTERS.len()).step_by(14) {
+        // `ld a, [nn]` 4, `ld d, a` 1, `ld a, [hl]` 2, `cp d` 1.
+        mcycles += 8;
+        if FOURTH_LETTERS[i] == letter {
+            return ((FIRST_AMBIGUOUS + i) as u8, mcycles + 3);
+        }
+        // `jr z` 2, `ld de` 3, `add hl, de` 2, `ld a, c` 1,
+        // `add a, e` 1, `ld c, a` 1, `sub` 2, `jr c` 3 (2 at the end).
+        mcycles += 2 + 3 + 2 + 1 + 1 + 1 + 2 + 3;
+    }
+    default(mcycles - 1)
+}
+
+/// M-cycles of one `.get3Indexes` pass of `WriteShuffledPalTriplets`
+/// for shuffle flags `flags` (bits 5-7 of a [`PALETTE_IDS`] byte):
+/// bit 0 takes 12 set or 18 clear, bit 1 16 or 22, bit 2 14 or 5, and
+/// the shared tail 10 (`ld a, [de]`, `ld [hli], a`, `inc de`, `dec c`,
+/// `jr nz`; the last pass's 1 less is the same for every header).
+fn shuffle_pass_mcycles(flags: u8) -> u32 {
+    let bit = |n: u8, set: u32, clear: u32| if flags & (1 << n) != 0 { set } else { clear };
+    bit(0, 12, 18) + bit(1, 16, 22) + bit(2, 14, 5) + 10
 }
 
 /// The 12 colours palettes ID `id` loads, in the order the boot ROM

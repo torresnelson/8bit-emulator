@@ -178,7 +178,9 @@ const ACCURACYCOIN_SKIPPED: u8 = 0xFF;
 enum Expect {
     /// `$01`, or a pass with an alternate behaviour (`n << 2 | 1`).
     Pass,
-    /// This exact result byte, a known failure.
+    /// This exact result byte, a known failure. No test that runs
+    /// fails today; kept for the next known failure.
+    #[allow(dead_code)]
     Fail(u8),
     /// Marked to be skipped before the page runs (its result stays
     /// `$FF`): the test stops the emulated CPU, which would end the
@@ -231,9 +233,7 @@ const ACCURACYCOIN_CPU2_PAGE: AccuracyCoinPage = AccuracyCoinPage {
         // Passes with `$05`, success code 1: "The DMC Load DMA
         // occurred after 2 APU cycles. (The common behavior)".
         ("DMA Landing on Write", 0x496, Expect::Pass),
-        // Error 1: "Writing to $4010 as the DMC timer resets should
-        // cause the timer to reload using the new value."
-        ("DMC Reload Timing", 0x497, Expect::Fail(0x06)),
+        ("DMC Reload Timing", 0x497, Expect::Pass),
         ("DMC Playback Rate", 0x498, Expect::Pass),
     ],
 };

@@ -264,3 +264,31 @@ fn oam2_address_pauses_in_forced_blank_during_the_fetches() {
     tick_until(&mut ppu, &mut cart, 7, 333);
     assert_eq!(ppu.read_register(4, &mut cart), 0x06);
 }
+
+#[test]
+fn rendering_off_mid_frame_corrupts_an_oam_row() {
+    let (mut ppu, mut cart) = sprite_setup();
+    for i in 0..8 {
+        set_sprite(&mut ppu, &mut cart, i, [0xF0, i, i, i]);
+    }
+    let row0: [u8; 8] = ppu.oam()[..8].try_into().unwrap();
+    let row3: [u8; 8] = ppu.oam()[24..32].try_into().unwrap();
+    // Off on dot 7 of line 0 (the fetch logic stops after dot 7, while
+    // the secondary OAM clear is at address 3).
+    tick_until(&mut ppu, &mut cart, 0, 7);
+    ppu.write_register(1, 0, &mut cart);
+    tick_until(&mut ppu, &mut cart, 245, 0);
+    assert_eq!(ppu.oam()[24..32], row3, "not while rendering is off");
+    // Back on in vblank: still nothing until the pre-render line.
+    ppu.write_register(1, SHOW_ALL, &mut cart);
+    tick_until(&mut ppu, &mut cart, 261, 0);
+    assert_eq!(ppu.oam()[24..32], row3);
+    ppu.tick(&mut cart);
+    assert_eq!(ppu.oam()[24..32], row0);
+    assert_eq!(ppu.oam()[..8], row0);
+    // A frame rendered from start to end corrupts nothing.
+    set_sprite(&mut ppu, &mut cart, 6, [0xF0, 6, 6, 6]);
+    let oam = *ppu.oam();
+    render(&mut ppu, &mut cart);
+    assert_eq!(*ppu.oam(), oam);
+}

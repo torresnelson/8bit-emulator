@@ -390,9 +390,9 @@ const SPRITE_PAGE: Page = Page {
         ("Misaligned OAM DMA", 0x494, Expect::Pass),
         ("Arbitrary Sprite zero", 0x458, Expect::Pass),
         ("Misaligned OAM behavior", 0x45A, Expect::Pass),
-        // Error 2: "OAM Corruption should "corrupt" a row in OAM by
-        // copying the 8 values from row 0 to another row."
-        ("OAM Corruption", 0x47B, Expect::Fail(0x0A)),
+        // Row 3 is corrupted here (the test accepts any row; the
+        // console's 2-3 dot `PPUMASK` delay gives row 4 or 5).
+        ("OAM Corruption", 0x47B, Expect::Pass),
     ],
 };
 

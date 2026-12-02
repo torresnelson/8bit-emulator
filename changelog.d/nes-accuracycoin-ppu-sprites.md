@@ -6,8 +6,9 @@ Category: Fixed
   range again with the current sprite height, the pre-render line
   fetches stale secondary OAM, the secondary OAM address can freeze
   or fall behind like the hardware's, `PPUMASK` reaches the fetches
-  one dot late, and 8 output units keep their X counters and stale
-  shifters through forced blank. blargg's
-  `sprite_overflow_tests` all pass and eight more AccuracyCoin sprite
+  one dot late, 8 output units keep their X counters and stale
+  shifters through forced blank, and turning rendering off mid-frame
+  corrupts an OAM row. blargg's
+  `sprite_overflow_tests` all pass and nine more AccuracyCoin sprite
   tests do; `sprite_hit_tests` and `sprite_overflow_tests` now run
   in CI. Save states move to version 7 (older ones still load).

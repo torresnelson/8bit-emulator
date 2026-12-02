@@ -216,6 +216,11 @@ pub struct Ppu {
     /// AccuracyCoin's "Frozen OAM2 Increment" and "Misaligned OAM2
     /// Address" dot counts).
     pipeline_rendering: bool,
+    /// `pipeline_rendering` of the previous dot.
+    last_rendering: bool,
+    /// OAM row (8 bytes) that the next rendered dot overwrites with row
+    /// 0, after rendering was turned off on a rendered line.
+    corrupt_row: Option<u8>,
 
     frame_buffer: Vec<u8>,
 }
@@ -278,6 +283,8 @@ impl Ppu {
             fetch_lo: 0,
             sprite_units: [SpriteUnit::default(); 8],
             pipeline_rendering: false,
+            last_rendering: false,
+            corrupt_row: None,
             frame_buffer: vec![0; SCREEN_WIDTH * SCREEN_HEIGHT],
         }
     }
@@ -595,6 +602,10 @@ impl Ppu {
         // pixel `dot - 1` reads bit `15 - x` after `dot - 1` shifts.
         let now = self.rendering_enabled();
         let rendering = core::mem::replace(&mut self.pipeline_rendering, now);
+        if visible || pre_render {
+            self.oam_corruption(dot, rendering);
+        }
+        self.last_rendering = rendering;
         if rendering && (visible || pre_render) {
             self.background_fetch(dot, pre_render, cart);
         }
@@ -732,6 +743,27 @@ impl Ppu {
     /// never in range.
     fn sprite_in_range(&self, line: u16, y: u8) -> bool {
         line.wrapping_sub(u16::from(y)) < self.sprite_height()
+    }
+
+    /// OAM corruption (AccuracyCoin "OAM Corruption", NESdev "Errata"):
+    /// turning rendering off on a rendered line leaves the OAM address
+    /// logic pointing at the row of the secondary OAM address (rounded
+    /// up to a whole sprite during evaluation), and the next rendered
+    /// dot of a visible or pre-render line copies OAM row 0 (8 bytes)
+    /// over that row, and secondary OAM byte 0 over that byte.
+    fn oam_corruption(&mut self, dot: u16, rendering: bool) {
+        if self.last_rendering && !rendering {
+            let addr = if (65..=256).contains(&dot) {
+                (self.oam2_addr + 3) & !3 & 31
+            } else {
+                self.oam2_addr
+            };
+            self.corrupt_row = (addr != 0).then_some(addr);
+        } else if rendering && let Some(row) = self.corrupt_row.take() {
+            let row = usize::from(row);
+            self.oam.copy_within(0..8, row * 8);
+            self.oam2[row] = self.oam2[0];
+        }
     }
 
     /// Steps the secondary OAM address unless the "OAM2 overflowed"
@@ -1175,6 +1207,8 @@ impl Ppu {
             w.write_bool(unit.counting);
         }
         w.write_bool(self.pipeline_rendering);
+        w.write_bool(self.last_rendering);
+        w.write_u8(self.corrupt_row.unwrap_or(0));
     }
 
     fn load_sprite_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
@@ -1210,6 +1244,10 @@ impl Ppu {
             unit.counting = r.read_bool()?;
         }
         self.pipeline_rendering = r.read_bool()?;
+        self.last_rendering = r.read_bool()?;
+        let row = r.read_u8()?;
+        ensure(row < 32, "PPU OAM corruption row")?;
+        self.corrupt_row = (row != 0).then_some(row);
         Ok(())
     }
 
@@ -1256,6 +1294,8 @@ impl Ppu {
         }
         self.sprite_zero_line = count > 0 && sprites[0].1;
         self.pipeline_rendering = self.rendering_enabled();
+        self.last_rendering = self.pipeline_rendering;
+        self.corrupt_row = None;
         self.sprite_zero_next = false;
         self.oam2 = [0xFF; 32];
         self.oam2_addr = 0;

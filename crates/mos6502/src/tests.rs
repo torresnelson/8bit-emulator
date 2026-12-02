@@ -731,11 +731,13 @@ fn set_irq_between_steps_is_serviced_next() {
 // ---- Interrupt polling (bus-driven lines) ----
 
 /// RAM bus whose IRQ and NMI inputs are asserted from the end of the
-/// given access (1-based, counted from the creation of the bus) on.
+/// given access (1-based, counted from the creation of the bus) on; IRQ
+/// drops again from the end of access `irq_until`.
 struct Wired {
     ram: Ram,
     accesses: u32,
     irq_from: u32,
+    irq_until: u32,
     nmi_from: u32,
 }
 
@@ -745,6 +747,7 @@ impl Wired {
             ram,
             accesses: 0,
             irq_from: u32::MAX,
+            irq_until: u32::MAX,
             nmi_from: u32::MAX,
         }
     }
@@ -763,7 +766,7 @@ impl Bus for Wired {
 
     fn interrupt_lines(&mut self) -> Option<InterruptLines> {
         Some(InterruptLines {
-            irq: self.accesses >= self.irq_from,
+            irq: (self.irq_from..self.irq_until).contains(&self.accesses),
             nmi: self.accesses >= self.nmi_from,
         })
     }
@@ -882,6 +885,31 @@ fn taken_branch_across_a_page_polls_before_the_fixup() {
     let mut bus = Wired::new(ram);
     // Asserted on the branch's third cycle: taken after the branch.
     bus.irq_from = 5;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0303);
+}
+
+#[test]
+fn taken_branch_keeps_a_request_seen_by_its_first_poll() {
+    // CLC, BCC +1 (same page): an IRQ seen at the end of the branch's
+    // first cycle and gone by the end of its second is still taken
+    // after the branch (AccuracyCoin "Interrupt flag latency", error E).
+    let program = [0x18, 0x90, 0x01, 0xEA, 0xEA, 0xEA];
+    let (mut cpu, mut bus) = wired(&program);
+    bus.irq_from = 3;
+    bus.irq_until = 4;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0204);
+
+    // The same across a page ($02F0: CLC, BCC +$10 -> $0303): the
+    // first poll sticks although the fixup poll sees no request.
+    let (mut cpu, mut ram) = setup(&[]);
+    ram.load(0x02F0, &[0x18, 0x90, 0x10]);
+    ram.load(0x0303, &[0xEA, 0xEA]);
+    ram.set16(IRQ_VECTOR, IRQ_HANDLER);
+    cpu.pc = 0x02F0;
+    cpu.p = UNUSED;
+    let mut bus = Wired::new(ram);
+    bus.irq_from = 3;
+    bus.irq_until = 4;
     assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0303);
 }
 
@@ -1596,4 +1624,75 @@ fn dma_cycles_poll_interrupts() {
     assert_eq!(cpu.step(&mut bus).unwrap(), 2 + 2);
     cpu.step(&mut bus).unwrap();
     assert_eq!(cpu.pc, 0x0300, "IRQ taken after the NOP");
+}
+
+#[test]
+fn dma_before_the_sh_write_drops_the_and() {
+    // SHX $0500,Y with Y = 0 (AccuracyCoin's RDY subtest): a DMA that
+    // halts the dummy read (the fourth access) stores plain X.
+    let (mut cpu, mut ram) = setup(&[0x9E, 0x00, 0x05]);
+    ram.write(0x0500, 0x5A);
+    cpu.x = 0xA5;
+    cpu.y = 0;
+    let mut bus = dma_bus(ram, 3, 1);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 5 + 1);
+    assert_eq!(bus.stolen[0], 0x0500);
+    assert_eq!(bus.ram.mem[0x0500], 0xA5);
+
+    // A DMA halting an earlier read keeps the AND: $A5 & $06.
+    let (mut cpu, mut ram) = setup(&[0x9E, 0x00, 0x05]);
+    ram.write(0x0500, 0x5A);
+    cpu.x = 0xA5;
+    cpu.y = 0;
+    let mut bus = dma_bus(ram, 2, 1);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 5 + 1);
+    assert_eq!(bus.stolen[0], ORG + 2);
+    assert_eq!(bus.ram.mem[0x0500], 0x04);
+
+    // A page cross still corrupts the target's high byte: SHY $10F0,X
+    // with X = $20 writes Y = $0F to ($0F & $11) << 8 | $10 = $0110.
+    let (mut cpu, ram) = setup(&[0x9C, 0xF0, 0x10]);
+    cpu.y = 0x0F;
+    cpu.x = 0x20;
+    let mut bus = dma_bus(ram, 3, 2);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 5 + 2);
+    assert_eq!(bus.ram.mem[0x0110], 0x0F);
+    assert_eq!(bus.ram.mem[0x1110], 0x00);
+
+    // TAS $0500,Y and AHX ($10),Y store A & X.
+    let (mut cpu, ram) = setup(&[0x9B, 0x00, 0x05]);
+    cpu.a = 0x8F;
+    cpu.x = 0xFF;
+    cpu.y = 0;
+    let mut bus = dma_bus(ram, 3, 1);
+    cpu.step(&mut bus).unwrap();
+    assert_eq!((cpu.sp, bus.ram.mem[0x0500]), (0x8F, 0x8F));
+    let (mut cpu, mut ram) = setup(&[0x93, 0x10]);
+    ram.set16(0x0010, 0x0500);
+    cpu.a = 0x8F;
+    cpu.x = 0xFF;
+    cpu.y = 0;
+    let mut bus = dma_bus(ram, 4, 1);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 6 + 1);
+    assert_eq!(bus.ram.mem[0x0500], 0x8F);
+}
+
+#[test]
+fn dma_before_a_taken_branch_third_cycle_is_not_polled() {
+    // CLC, BCC +1 (same page), NOP, NOP: a DMA halts the branch's
+    // third cycle and an IRQ rises during it (AccuracyCoin "Interrupt
+    // flag latency", error A). The branch polled before its second
+    // cycle only, so the NOP after it runs first.
+    let (mut cpu, mut ram) = setup(&[0x18, 0x90, 0x01, 0xEA, 0xEA, 0xEA]);
+    cpu.p &= !INTERRUPT;
+    ram.load(IRQ_VECTOR, &[0x00, 0x03]);
+    let mut bus = dma_bus(ram, 4, 2);
+    bus.irq_on_steal = true;
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.step(&mut bus).unwrap(), 3 + 2);
+    assert_eq!(bus.stolen[..2], [ORG + 3; 2]);
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.pc, 0x0205, "the NOP after the branch runs");
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.pc, 0x0300, "then the IRQ");
 }

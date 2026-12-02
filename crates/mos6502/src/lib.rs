@@ -13,8 +13,10 @@
 //!   the model of Tom Harte's SingleStepTests: `XAA` and `LAX #imm` use
 //!   the constant `$EE` (`A = (A | $EE) & ...`), and `AHX`/`SHX`/`SHY`/
 //!   `TAS` store `value & (base high byte + 1)`, replacing the target's
-//!   high byte with that value when indexing crosses a page. Real chips
-//!   vary on these, so software should not rely on them;
+//!   high byte with that value when indexing crosses a page (a DMA
+//!   halting the read before the write drops the `AND` from the stored
+//!   value). Real chips vary on these, so software should not rely on
+//!   them;
 //! - decimal mode, which can be disabled with [`Config::RP2A03`] for the
 //!   NES CPU (the D flag is still stored, but `ADC`/`SBC`/`ARR` stay
 //!   binary);
@@ -32,8 +34,8 @@
 //!   follows an instruction only if it was requested by the end of the
 //!   instruction's second-to-last cycle. So `CLI`, `SEI` and `PLP`
 //!   change the IRQ mask one instruction late while `RTI` does not, a
-//!   taken branch that stays in its page does not poll on its last
-//!   cycle, an NMI that arrives while `BRK` or an IRQ pushes the
+//!   taken branch polls before its second cycle and, across a page,
+//!   before its fixup cycle, but never before its third, an NMI that arrives while `BRK` or an IRQ pushes the
 //!   return address takes over the vector, and an interrupt sequence
 //!   does not poll, so a handler's first instruction always runs;
 //! - DMA that halts the CPU on read cycles ([`Bus::dma_cycle`]): the
@@ -236,6 +238,9 @@ pub struct Cpu {
     polls: [bool; 2],
     /// Cycles stolen by [`Bus::dma_cycle`] during the current step.
     stolen: u32,
+    /// Whether a DMA halted the latest read (`SHX` and friends drop
+    /// their `AND` when it halted the dummy read before the write).
+    halted: bool,
 }
 
 impl Default for Cpu {
@@ -268,6 +273,7 @@ impl Cpu {
             irq_line: false,
             polls: [false; 2],
             stolen: 0,
+            halted: false,
         }
     }
 
@@ -415,9 +421,11 @@ impl Cpu {
     /// One read cycle, then the interrupt sample at its end. A DMA
     /// halts the CPU here first; its stolen cycles sample the inputs too.
     fn read(&mut self, bus: &mut impl Bus, addr: u16) -> u8 {
+        self.halted = false;
         while bus.dma_cycle(addr) {
             self.end_cycle(bus);
             self.stolen += 1;
+            self.halted = true;
         }
         let value = bus.read(addr);
         self.end_cycle(bus);
@@ -902,20 +910,28 @@ impl Cpu {
     /// extra cycle is a dummy read: first of the next opcode, then of the
     /// target with the unfixed high byte.
     ///
-    /// A taken branch does not poll interrupts on its third cycle: a
-    /// request that first shows up on the operand fetch waits for the
-    /// next instruction, unless the page-cross cycle polls it (blargg's
-    /// `5-branch_delays_irq`; Mesen does the same).
+    /// Branches poll interrupts before their second cycle (the operand
+    /// fetch) and, when taken across a page, again before the fixup
+    /// cycle, never before the third cycle (NESdev wiki, "CPU
+    /// interrupts"). So a request that first shows up on the operand
+    /// fetch, or on DMA cycles halting the third cycle, waits for the
+    /// next instruction unless the page-cross poll sees it (blargg's
+    /// `5-branch_delays_irq`, AccuracyCoin's "Interrupt flag latency"
+    /// errors A and B), and a request seen by the first poll is kept
+    /// even if it is gone by the second (error E).
     fn branch(&mut self, bus: &mut impl Bus, taken: bool, target: u16, crossed: bool) -> u32 {
         if !taken {
             return 0;
         }
-        if self.polls[1] && !self.polls[0] {
-            self.polls[1] = false;
-        }
+        // The poll before the operand fetch (after any DMA cycles
+        // halting it).
+        let first = self.polls[0];
         self.read(bus, self.pc);
         if crossed {
             self.read(bus, (self.pc & 0xFF00) | (target & 0x00FF));
+            self.polls[0] |= first;
+        } else {
+            self.polls[0] = first;
         }
         self.pc = target;
         if crossed { 2 } else { 1 }
@@ -923,7 +939,14 @@ impl Cpu {
 
     /// `AHX`/`SHX`/`SHY`/`TAS`: stores `value & (H + 1)`, where `H` is the
     /// high byte of the unindexed base address. When indexing crosses a
-    /// page, the stored value also replaces the target's high byte.
+    /// page, `value & (H + 1)` also replaces the target's high byte.
+    ///
+    /// When a DMA halted the dummy read just before the write (RDY low
+    /// two cycles before it), the stored value is the plain register,
+    /// without the `AND`; the high byte of a page-crossing target is
+    /// still corrupted (NESdev wiki, "Programming with unofficial
+    /// opcodes"; lidnariq's `shxdma` test on the NESdev forum;
+    /// AccuracyCoin's SH* RDY subtests; Mesen 2's `SyaSxaAxa`).
     fn unstable_store(
         &mut self,
         bus: &mut impl Bus,
@@ -933,13 +956,14 @@ impl Cpu {
         value: u8,
     ) {
         let base_hi = (addr.wrapping_sub(u16::from(index)) >> 8) as u8;
-        let value = value & base_hi.wrapping_add(1);
+        let masked = value & base_hi.wrapping_add(1);
         let target = if crossed {
-            (u16::from(value) << 8) | (addr & 0x00FF)
+            (u16::from(masked) << 8) | (addr & 0x00FF)
         } else {
             addr
         };
-        self.write(bus, target, value);
+        let stored = if self.halted { value } else { masked };
+        self.write(bus, target, stored);
     }
 
     /// Read-modify-write on memory, including the dummy write of the

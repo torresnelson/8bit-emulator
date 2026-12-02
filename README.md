@@ -589,7 +589,7 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 127 pass and 25 are known
+tests that only print the power-on state): 133 pass and 19 are known
 failures; none needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
@@ -599,9 +599,9 @@ frames, 3.7 s).
 | CPU Behavior (0) | 9 | 9 | |
 | Addressing mode wraparound (1) | 6 | 6 | |
 | Unofficial SLO, RLA, SRE, RRA, *AX, DCP, ISC (2-8) | 52 | 52 | |
-| Unofficial SH* (9) | 6 | 1 | SHA `$93` and `$9F`, SHS, SHY, SHX (7: wrong target address when RDY goes low 2 cycles before the write) |
+| Unofficial SH* (9) | 6 | 6 | |
 | Unofficial Immediates (10) | 8 | 8 | |
-| CPU Interrupts (11) | 3 | 2 | Interrupt flag latency (A: a branch polls interrupts before its cycle 3) |
+| CPU Interrupts (11) | 3 | 3 | |
 | APU Registers and DMA tests (12) | 10 | 10 | |
 | APU Tests (13) | 9 | 9 | |
 | CPU Behavior 2 (14) | 8 | 8 | |
@@ -807,7 +807,9 @@ What the suites changed in `mos6502`:
   are implemented, so every opcode except the `JAM`s decodes. `XAA` and
   `LAX #imm` use the magic constant `$EE`, and the `SH*` stores use the
   "AND with high byte + 1, corrupt the high byte on page cross" model, as
-  SingleStepTests do; real chips vary on these.
+  SingleStepTests do, except that a DMA halting the read before the
+  write drops the AND from the stored value (AccuracyCoin, NESdev
+  wiki); real chips vary on these.
 - Interrupt polling (from blargg's `cpu_interrupts_v2`, which the
   SingleStepTests do not cover): the CPU samples its inputs after every
   bus access, through `Bus::interrupt_lines` or the levels set with

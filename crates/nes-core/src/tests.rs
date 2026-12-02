@@ -831,29 +831,30 @@ fn vblank_flag_set_at_241_dot_1_and_cleared_at_pre_render_dot_1() {
 fn nmi_only_when_enabled() {
     let (mut ppu, mut cart) = ppu_with(0);
     tick_until(&mut ppu, &mut cart, 241, 2);
-    assert!(!ppu.take_nmi());
+    assert!(!ppu.nmi_line());
     tick_until(&mut ppu, &mut cart, 240, 0);
     ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
-    assert!(!ppu.take_nmi(), "no NMI outside vblank");
-    tick_until(&mut ppu, &mut cart, 241, 2);
-    assert!(ppu.take_nmi());
-    assert!(!ppu.take_nmi(), "take_nmi consumes the request");
+    assert!(!ppu.nmi_line(), "no NMI outside vblank");
+    tick_until(&mut ppu, &mut cart, 241, 1);
+    assert!(!ppu.nmi_line());
+    ppu.tick(&mut cart);
+    assert!(ppu.nmi_line(), "raised with the vblank flag");
+    tick_until(&mut ppu, &mut cart, PRE_RENDER_SCANLINE, 2);
+    assert!(!ppu.nmi_line(), "released when vblank ends");
 }
 
 #[test]
-fn enabling_nmi_during_vblank_fires_immediately() {
+fn nmi_line_follows_enable_and_vblank_flag() {
     let (mut ppu, mut cart) = ppu_with(0);
     tick_until(&mut ppu, &mut cart, 250, 0);
     ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
-    assert!(ppu.take_nmi());
-    // Writing it again while already enabled is not a new edge.
-    ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
-    assert!(!ppu.take_nmi());
-    // Not after vblank was acknowledged through PPUSTATUS.
+    assert!(ppu.nmi_line(), "enabling during vblank raises it");
     ppu.write_register(0, 0, &mut cart);
-    ppu.read_register(2, &mut cart);
+    assert!(!ppu.nmi_line());
+    // Not after vblank was acknowledged through PPUSTATUS.
     ppu.write_register(0, ctrl::NMI_ENABLE, &mut cart);
-    assert!(!ppu.take_nmi());
+    ppu.read_register(2, &mut cart);
+    assert!(!ppu.nmi_line());
 }
 
 /// Ticks through the pre-render line to the start of the next frame.
@@ -1237,19 +1238,21 @@ fn oam_dma_copies_page_from_oamaddr() {
 
 #[test]
 fn oam_dma_stalls_513_or_514_cycles() {
+    // The DMA halts the CPU on the cycle after the write; reads need an
+    // even ("get") cycle, so an even halt cycle costs an alignment cycle.
     let program = [
         0xA9, 0x02, // LDA #$02       cycles 7 -> 9
-        0x8D, 0x14, 0x40, // STA $4014  -> 13, odd: +514
-        0x85, 0x00, // STA $00        -> 530
-        0x8D, 0x14, 0x40, // STA $4014  -> 534, even: +513
+        0x8D, 0x14, 0x40, // STA $4014  -> 13, halt on 13: +513
+        0xEA, // NOP                  -> 528
+        0x8D, 0x14, 0x40, // STA $4014  -> 532, halt on 532: +514
     ];
     let mut nes = nes_with(ines(1, 1, 0, 0), &program);
     assert_eq!(nes.step().unwrap(), 2);
-    assert_eq!(nes.step().unwrap(), 4 + 514, "DMA after an odd cycle");
-    assert_eq!(nes.cpu.cycles, 13 + 514);
-    assert_eq!(nes.step().unwrap(), 3);
-    assert_eq!(nes.step().unwrap(), 4 + 513, "DMA after an even cycle");
-    assert_eq!(nes.cpu.cycles, 534 + 513);
+    assert_eq!(nes.step().unwrap(), 4 + 513, "DMA halting on an odd cycle");
+    assert_eq!(nes.cpu.cycles, 13 + 513);
+    assert_eq!(nes.step().unwrap(), 2);
+    assert_eq!(nes.step().unwrap(), 4 + 514, "DMA halting on an even cycle");
+    assert_eq!(nes.cpu.cycles, 532 + 514);
     // The PPU ran through the stall too.
     let dots = (nes.cpu.cycles * 3) as u32;
     let ppu = &nes.bus.ppu;
@@ -1380,7 +1383,10 @@ fn vblank_poll_loop_wins_some_races_against_the_nmi() {
     // JMP loop. NMI handler at $8100: LDA $2002; INC $10; RTI. Like
     // Baseball Stars 2, the main loop waits on PPUSTATUS while the NMI
     // handler also reads it; the loop sees vblank whenever the flag is
-    // set during the first three cycles of its `BIT`.
+    // set during the first three cycles of its `BIT`, or late in the
+    // taken `BPL` before it (the branch delays the NMI past the `BIT`).
+    // A read within a dot of the flag being set also cancels that
+    // frame's NMI, so a few frames go without one.
     let mut data = ines(1, 1, 0, 0);
     let mut program = vec![
         0xA9, 0x80, 0x8D, 0x00, 0x20, 0x2C, 0x02, 0x20, 0x10, 0xFB, 0xE6, 0x11, 0x4C, 0x05, 0x80,
@@ -1395,7 +1401,7 @@ fn vblank_poll_loop_wins_some_races_against_the_nmi() {
         nes.run_frame().unwrap();
     }
     let (nmis, polls) = (nes.bus.ram[0x10], nes.bus.ram[0x11]);
-    assert!(nmis >= 29, "{nmis} NMIs");
+    assert!((24..30).contains(&nmis), "{nmis} NMIs, {polls} polls");
     assert!(polls > 0, "the poll loop never saw vblank");
     assert!(polls < nmis, "{polls} polls vs {nmis} NMIs");
 }

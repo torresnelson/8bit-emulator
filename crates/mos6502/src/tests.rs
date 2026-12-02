@@ -698,17 +698,259 @@ fn interrupt_latches_can_be_read_and_restored() {
 
 #[test]
 fn irq_masked_by_interrupt_flag() {
-    let (mut cpu, mut bus) = setup(&[0xEA, 0x58, 0xEA]);
+    let (mut cpu, mut bus) = setup(&[0xEA, 0x58, 0xEA, 0xEA]);
     bus.set16(IRQ_VECTOR, 0x6000);
     cpu.p = UNUSED | INTERRUPT;
     cpu.set_irq(true);
     step(&mut cpu, &mut bus); // NOP, IRQ masked
     assert_eq!(cpu.pc, 0x0201);
-    step(&mut cpu, &mut bus); // CLI
+    step(&mut cpu, &mut bus); // CLI: I is still set at its poll
+    assert!(!cpu.flag(INTERRUPT));
+    assert_eq!(step(&mut cpu, &mut bus), 2); // NOP
     assert_eq!(step(&mut cpu, &mut bus), 7); // IRQ taken
     assert_eq!(cpu.pc, 0x6000);
-    assert_eq!(bus.mem[0x01FB] & BREAK, 0);
+    assert_eq!(bus.mem[0x01FC], 0x03, "returns to the second NOP");
+    assert_eq!(bus.mem[0x01FB] & (BREAK | INTERRUPT), 0);
     assert!(cpu.flag(INTERRUPT));
+}
+
+#[test]
+fn set_irq_between_steps_is_serviced_next() {
+    let (mut cpu, mut bus) = setup(&[0xEA, 0xEA]);
+    bus.set16(IRQ_VECTOR, 0x6000);
+    cpu.p = UNUSED;
+    step(&mut cpu, &mut bus);
+    cpu.set_irq(true);
+    assert!(cpu.interrupt_state().due);
+    assert_eq!(step(&mut cpu, &mut bus), 7);
+    assert_eq!(cpu.pc, 0x6000);
+    cpu.set_irq(false);
+    assert!(!cpu.interrupt_state().due);
+}
+
+// ---- Interrupt polling (bus-driven lines) ----
+
+/// RAM bus whose IRQ and NMI inputs are asserted from the end of the
+/// given access (1-based, counted from the creation of the bus) on.
+struct Wired {
+    ram: Ram,
+    accesses: u32,
+    irq_from: u32,
+    nmi_from: u32,
+}
+
+impl Wired {
+    fn new(ram: Ram) -> Self {
+        Wired {
+            ram,
+            accesses: 0,
+            irq_from: u32::MAX,
+            nmi_from: u32::MAX,
+        }
+    }
+}
+
+impl Bus for Wired {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.accesses += 1;
+        self.ram.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, value: u8) {
+        self.accesses += 1;
+        self.ram.write(addr, value);
+    }
+
+    fn interrupt_lines(&mut self) -> Option<InterruptLines> {
+        Some(InterruptLines {
+            irq: self.accesses >= self.irq_from,
+            nmi: self.accesses >= self.nmi_from,
+        })
+    }
+}
+
+const IRQ_HANDLER: u16 = 0x6000;
+const NMI_HANDLER: u16 = 0x5000;
+
+/// CPU with I clear and `program` at `ORG` on a [`Wired`] bus.
+fn wired(program: &[u8]) -> (Cpu, Wired) {
+    let (mut cpu, mut ram) = setup(program);
+    ram.set16(IRQ_VECTOR, IRQ_HANDLER);
+    ram.set16(NMI_VECTOR, NMI_HANDLER);
+    ram.mem[usize::from(IRQ_HANDLER)] = 0xEA;
+    ram.mem[usize::from(NMI_HANDLER)] = 0xEA;
+    cpu.p = UNUSED;
+    (cpu, Wired::new(ram))
+}
+
+/// Steps until an interrupt handler is entered; returns the address the
+/// interrupt returns to, the handler and the pushed status.
+fn run_to_handler(cpu: &mut Cpu, bus: &mut Wired) -> (u16, u16, u8) {
+    for _ in 0..8 {
+        cpu.step(bus).unwrap();
+        if cpu.pc == IRQ_HANDLER || cpu.pc == NMI_HANDLER {
+            let stack = &bus.ram.mem[0x0100..];
+            let sp = usize::from(cpu.sp);
+            let ret = u16::from_le_bytes([stack[sp + 2], stack[sp + 3]]);
+            return (ret, cpu.pc, stack[sp + 1]);
+        }
+    }
+    panic!("no interrupt taken");
+}
+
+#[test]
+fn irq_is_polled_on_the_second_to_last_cycle() {
+    // LDA $1234 (4 cycles), NOP, NOP.
+    let program = [0xAD, 0x34, 0x12, 0xEA, 0xEA];
+    // Asserted by the end of cycle 3: taken after the LDA.
+    let (mut cpu, mut bus) = wired(&program);
+    bus.irq_from = 3;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0203);
+    // Asserted on the last cycle: the next instruction runs first.
+    let (mut cpu, mut bus) = wired(&program);
+    bus.irq_from = 4;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0204);
+}
+
+#[test]
+fn cli_sei_and_plp_change_the_mask_one_instruction_late() {
+    // CLI with IRQ asserted: one more instruction runs.
+    let (mut cpu, mut bus) = wired(&[0x58, 0xEA, 0xEA]);
+    cpu.p = UNUSED | INTERRUPT;
+    bus.irq_from = 0;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0202);
+    // SEI with IRQ asserted: the IRQ is still taken, once, and the
+    // pushed status has I set.
+    let (mut cpu, mut bus) = wired(&[0x78, 0xEA]);
+    bus.irq_from = 0;
+    let (ret, handler, pushed) = run_to_handler(&mut cpu, &mut bus);
+    assert_eq!((ret, handler), (0x0201, IRQ_HANDLER));
+    assert_eq!(pushed & (INTERRUPT | BREAK), INTERRUPT);
+    // PLP clearing I: one more instruction runs.
+    let (mut cpu, mut bus) = wired(&[0x28, 0xEA, 0xEA]);
+    cpu.p = UNUSED | INTERRUPT;
+    cpu.sp = 0xFC;
+    bus.ram.mem[0x01FD] = UNUSED;
+    bus.irq_from = 0;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0202);
+}
+
+#[test]
+fn rti_changes_the_mask_immediately() {
+    let (mut cpu, mut bus) = wired(&[0x40]);
+    cpu.p = UNUSED | INTERRUPT;
+    cpu.sp = 0xFA;
+    bus.ram.mem[0x01FB] = UNUSED;
+    bus.ram.mem[0x01FC..=0x01FD].copy_from_slice(&0x0300u16.to_le_bytes());
+    bus.ram.mem[0x0300] = 0xEA;
+    bus.irq_from = 0;
+    assert_eq!(cpu.step(&mut bus).unwrap(), 6);
+    // The IRQ follows the RTI, before the instruction at $0300.
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0300);
+}
+
+#[test]
+fn taken_branch_without_page_cross_delays_a_late_irq() {
+    // CLC, BCC +1 (taken, same page), NOP, NOP, NOP.
+    let program = [0x18, 0x90, 0x01, 0xEA, 0xEA, 0xEA];
+    // Asserted on the branch's first cycle: taken after the branch.
+    let (mut cpu, mut bus) = wired(&program);
+    bus.irq_from = 3;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0204);
+    // Asserted on its second cycle, which a 2-cycle instruction would
+    // poll: the instruction after the branch runs first.
+    let (mut cpu, mut bus) = wired(&program);
+    bus.irq_from = 4;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0205);
+    // Not taken (BCS): polled on the operand fetch as usual.
+    let mut not_taken = program;
+    not_taken[1] = 0xB0;
+    let (mut cpu, mut bus) = wired(&not_taken);
+    bus.irq_from = 3;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0203);
+}
+
+#[test]
+fn taken_branch_across_a_page_polls_before_the_fixup() {
+    // At $02F0: CLC, BCC +$10 -> $0303 (4 cycles), then NOPs.
+    let (mut cpu, mut ram) = setup(&[]);
+    ram.load(0x02F0, &[0x18, 0x90, 0x10]);
+    ram.load(0x0303, &[0xEA, 0xEA]);
+    ram.set16(IRQ_VECTOR, IRQ_HANDLER);
+    cpu.pc = 0x02F0;
+    cpu.p = UNUSED;
+    let mut bus = Wired::new(ram);
+    // Asserted on the branch's third cycle: taken after the branch.
+    bus.irq_from = 5;
+    assert_eq!(run_to_handler(&mut cpu, &mut bus).0, 0x0303);
+}
+
+#[test]
+fn nmi_is_edge_triggered_and_polled_like_irq() {
+    // NMI asserted on LDA's last cycle: after the next instruction.
+    let (mut cpu, mut bus) = wired(&[0xAD, 0x34, 0x12, 0xEA, 0xEA]);
+    cpu.p = UNUSED | INTERRUPT;
+    bus.nmi_from = 4;
+    let (ret, handler, _) = run_to_handler(&mut cpu, &mut bus);
+    assert_eq!((ret, handler), (0x0204, NMI_HANDLER));
+    // The line stays asserted: no second NMI.
+    assert_eq!(cpu.step(&mut bus).unwrap(), 2);
+    assert_eq!(cpu.pc, NMI_HANDLER + 1);
+    assert!(!cpu.nmi_pending() && !cpu.interrupt_state().due);
+}
+
+#[test]
+fn nmi_during_brk_takes_over_the_vector() {
+    // BRK; the NMI edge lands while the return address is pushed.
+    let (mut cpu, mut bus) = wired(&[0x00, 0xEA]);
+    bus.nmi_from = 4;
+    assert_eq!(cpu.step(&mut bus).unwrap(), 7);
+    assert_eq!(cpu.pc, NMI_HANDLER);
+    assert_eq!(bus.ram.mem[0x01FB], UNUSED | BREAK, "B set on the stack");
+    assert!(!cpu.nmi_pending());
+    // Landing on the status push: BRK goes to the IRQ vector, and the
+    // NMI follows the handler's first instruction (the sequence does not
+    // poll).
+    let (mut cpu, mut bus) = wired(&[0x00, 0xEA]);
+    bus.nmi_from = 5;
+    cpu.step(&mut bus).unwrap();
+    assert_eq!(cpu.pc, IRQ_HANDLER);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 2);
+    assert_eq!(cpu.step(&mut bus).unwrap(), 7);
+    assert_eq!(cpu.pc, NMI_HANDLER);
+    assert_eq!(bus.ram.mem[0x01F9], (IRQ_HANDLER + 1) as u8);
+}
+
+#[test]
+fn nmi_during_irq_entry_takes_over_the_vector() {
+    // NOP with IRQ asserted, then the NMI edge during the IRQ sequence.
+    let (mut cpu, mut bus) = wired(&[0xEA, 0xEA]);
+    bus.irq_from = 0;
+    cpu.step(&mut bus).unwrap();
+    bus.nmi_from = bus.accesses + 3;
+    assert_eq!(cpu.step(&mut bus).unwrap(), 7);
+    assert_eq!(cpu.pc, NMI_HANDLER);
+    assert_eq!(bus.ram.mem[0x01FB] & BREAK, 0);
+}
+
+#[test]
+fn interrupt_state_round_trips() {
+    let (mut cpu, mut bus) = wired(&[0xEA, 0xEA]);
+    bus.nmi_from = 1;
+    cpu.step(&mut bus).unwrap();
+    let state = cpu.interrupt_state();
+    assert_eq!(
+        state,
+        InterruptState {
+            nmi_pending: true,
+            nmi_line: true,
+            irq_line: false,
+            due: true,
+        }
+    );
+    let mut copy = Cpu::new();
+    copy.set_interrupt_state(state);
+    assert_eq!(copy.interrupt_state(), state);
 }
 
 #[test]

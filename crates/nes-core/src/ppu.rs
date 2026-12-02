@@ -140,7 +140,6 @@ pub struct Ppu {
     frame: u64,
     /// Dots since power-on, passed to [`Cartridge::notify_ppu_a12`].
     cycle: u64,
-    nmi_pending: bool,
 
     // Background pipeline.
     nt_latch: u8,
@@ -191,7 +190,6 @@ impl Ppu {
             odd_frame: false,
             frame: 0,
             cycle: 0,
-            nmi_pending: false,
             nt_latch: 0,
             at_latch: 0,
             pattern_lo_latch: 0,
@@ -285,10 +283,13 @@ impl Ppu {
         &self.oam
     }
 
-    /// Takes the NMI request raised by vblank start or by enabling NMIs
-    /// during vblank. The caller forwards it to the CPU.
-    pub fn take_nmi(&mut self) -> bool {
-        core::mem::take(&mut self.nmi_pending)
+    /// Level of the PPU's NMI output: asserted while the vblank flag and
+    /// `PPUCTRL` bit 7 are both set. The CPU detects its rising edges, so
+    /// enabling NMIs during vblank raises one, and so does vblank start
+    /// with NMIs enabled, unless a `PPUSTATUS` read clears the flag
+    /// first.
+    pub fn nmi_line(&self) -> bool {
+        self.status & status::VBLANK != 0 && self.ctrl & ctrl::NMI_ENABLE != 0
     }
 
     fn rendering_enabled(&self) -> bool {
@@ -360,17 +361,9 @@ impl Ppu {
         self.io_latch = value;
         match reg & 7 {
             0 => {
-                let was_enabled = self.ctrl & ctrl::NMI_ENABLE != 0;
                 self.ctrl = value;
                 // t: ...GH.. ........ <- d: ......GH
                 self.t = (self.t & !0x0C00) | (u16::from(value & ctrl::NAMETABLE) << 10);
-                // Enabling NMIs while the vblank flag is set fires one.
-                if !was_enabled
-                    && value & ctrl::NMI_ENABLE != 0
-                    && self.status & status::VBLANK != 0
-                {
-                    self.nmi_pending = true;
-                }
             }
             1 => self.mask = value,
             2 => {}
@@ -496,9 +489,6 @@ impl Ppu {
         if self.scanline == VBLANK_SCANLINE && dot == 1 {
             self.status |= status::VBLANK;
             self.frame += 1;
-            if self.ctrl & ctrl::NMI_ENABLE != 0 {
-                self.nmi_pending = true;
-            }
         }
 
         // The background shifters move before the pixel is composed, so
@@ -820,7 +810,9 @@ impl Snapshot for Ppu {
         w.write_bool(self.odd_frame);
         w.write_u64(self.frame);
         w.write_u64(self.cycle);
-        w.write_bool(self.nmi_pending);
+        // Save state version 1 had the PPU's NMI request latch here,
+        // which was always clear between steps.
+        w.write_bool(false);
         w.write_u8(self.nt_latch);
         w.write_u8(self.at_latch);
         w.write_u8(self.pattern_lo_latch);
@@ -869,7 +861,8 @@ impl Snapshot for Ppu {
         self.odd_frame = r.read_bool()?;
         self.frame = r.read_u64()?;
         self.cycle = r.read_u64()?;
-        self.nmi_pending = r.read_bool()?;
+        // Former NMI request latch, always clear between steps.
+        r.read_bool()?;
         self.nt_latch = r.read_u8()?;
         self.at_latch = r.read_u8()?;
         self.pattern_lo_latch = r.read_u8()?;

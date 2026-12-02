@@ -24,7 +24,18 @@
 //!   unfixed indexed address, stack pointer before pulls, branch
 //!   targets) and the dummy write of read-modify-write instructions.
 //!   Accesses are not cycle-timed: all of them happen inside one
-//!   [`Cpu::step`] call.
+//!   [`Cpu::step`] call;
+//! - interrupt polling as on hardware (NESdev wiki, "CPU interrupts"):
+//!   after every bus access the CPU samples its inputs (from
+//!   [`Bus::interrupt_lines`], or the levels set with [`Cpu::set_irq`]
+//!   and [`Cpu::trigger_nmi`]), latching NMI edges, and an interrupt
+//!   follows an instruction only if it was requested by the end of the
+//!   instruction's second-to-last cycle. So `CLI`, `SEI` and `PLP`
+//!   change the IRQ mask one instruction late while `RTI` does not, a
+//!   taken branch that stays in its page does not poll on its last
+//!   cycle, an NMI that arrives while `BRK` or an IRQ pushes the
+//!   return address takes over the vector, and an interrupt sequence
+//!   does not poll, so a handler's first instruction always runs.
 //!
 //! Validated against Klaus Dormann's 6502 functional test, Bruce Clark's
 //! decimal mode test, Tom Harte's SingleStepTests (`nes6502` and `6502`:
@@ -89,6 +100,41 @@ use flags::*;
 pub trait Bus {
     fn read(&mut self, addr: u16) -> u8;
     fn write(&mut self, addr: u16, value: u8);
+
+    /// Levels of the interrupt inputs at the end of the bus cycle just
+    /// made, where the CPU samples them; called after every
+    /// [`Bus::read`] and [`Bus::write`] of [`Cpu::step`]. The default
+    /// returns `None`: the bus has no interrupt sources of its own, and
+    /// the CPU keeps the levels set with [`Cpu::set_irq`] and
+    /// [`Cpu::trigger_nmi`].
+    fn interrupt_lines(&mut self) -> Option<InterruptLines> {
+        None
+    }
+}
+
+/// Interrupt input levels, `true` meaning asserted (the pins are active
+/// low on the chip).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InterruptLines {
+    /// IRQ, level triggered.
+    pub irq: bool,
+    /// NMI, edge triggered: the CPU latches a request when it sees the
+    /// line asserted on a cycle after one where it was not.
+    pub nmi: bool,
+}
+
+/// Interrupt state kept between [`Cpu::step`] calls (for save states).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InterruptState {
+    /// An NMI edge was latched and not serviced yet.
+    pub nmi_pending: bool,
+    /// NMI level as last sampled, for the edge detector.
+    pub nmi_line: bool,
+    /// IRQ level as last sampled or set.
+    pub irq_line: bool,
+    /// The last instruction's poll requested an interrupt, so the next
+    /// [`Cpu::step`] services one.
+    pub due: bool,
 }
 
 /// Errors reported by the CPU. The core never panics on bad program data.
@@ -165,7 +211,13 @@ pub struct Cpu {
     pub cycles: u64,
     pub config: Config,
     nmi_pending: bool,
+    nmi_line: bool,
     irq_line: bool,
+    /// Interrupt requested (NMI latched, or IRQ asserted with I clear)
+    /// as sampled after the second-to-last and the last bus access so
+    /// far. When an instruction ends, `polls[0]` decides whether an
+    /// interrupt follows it.
+    polls: [bool; 2],
 }
 
 impl Default for Cpu {
@@ -194,7 +246,9 @@ impl Cpu {
             cycles: 0,
             config,
             nmi_pending: false,
+            nmi_line: false,
             irq_line: false,
+            polls: [false; 2],
         }
     }
 
@@ -206,6 +260,7 @@ impl Cpu {
         self.p &= !BREAK;
         self.pc = self.read16(bus, RESET_VECTOR);
         self.nmi_pending = false;
+        self.polls = [false; 2];
         self.cycles += u64::from(INTERRUPT_CYCLES);
     }
 
@@ -222,16 +277,22 @@ impl Cpu {
         }
     }
 
-    /// Latches an NMI (edge triggered). It is serviced at the start of the
-    /// next [`Cpu::step`].
+    /// Latches an NMI (edge triggered), as if it arrived in time for the
+    /// last instruction's poll: it is serviced by the next [`Cpu::step`].
+    /// For buses without [`Bus::interrupt_lines`].
     pub fn trigger_nmi(&mut self) {
         self.nmi_pending = true;
+        self.polls[0] = true;
     }
 
-    /// Sets the level of the IRQ line. While it is asserted and I is clear,
-    /// each [`Cpu::step`] services an IRQ instead of an instruction.
+    /// Sets the level of the IRQ line, as if it had that level at the last
+    /// instruction's poll (judged with the current I flag): while it is
+    /// asserted and I is clear, the next [`Cpu::step`] services an IRQ.
+    /// For buses without [`Bus::interrupt_lines`], which overrides it on
+    /// every bus access.
     pub fn set_irq(&mut self, asserted: bool) {
         self.irq_line = asserted;
+        self.polls[0] = self.request();
     }
 
     /// Whether an NMI is latched and not yet serviced (for save states).
@@ -239,10 +300,31 @@ impl Cpu {
         self.nmi_pending
     }
 
-    /// Sets or clears the latched NMI (for restoring save states; use
+    /// Sets or clears the latched NMI and recomputes whether the next
+    /// step services an interrupt, like [`Cpu::set_irq`] (use
     /// [`Cpu::trigger_nmi`] to raise one).
     pub fn set_nmi_pending(&mut self, pending: bool) {
         self.nmi_pending = pending;
+        self.polls[0] = self.request();
+    }
+
+    /// Interrupt latches and input levels between steps (for save
+    /// states).
+    pub fn interrupt_state(&self) -> InterruptState {
+        InterruptState {
+            nmi_pending: self.nmi_pending,
+            nmi_line: self.nmi_line,
+            irq_line: self.irq_line,
+            due: self.polls[0],
+        }
+    }
+
+    /// Restores what [`Cpu::interrupt_state`] returned.
+    pub fn set_interrupt_state(&mut self, state: InterruptState) {
+        self.nmi_pending = state.nmi_pending;
+        self.nmi_line = state.nmi_line;
+        self.irq_line = state.irq_line;
+        self.polls = [state.due; 2];
     }
 
     /// Level of the IRQ line as last set by [`Cpu::set_irq`].
@@ -264,19 +346,16 @@ impl Cpu {
         }
     }
 
-    /// Runs one instruction, or services a pending NMI (priority) or IRQ,
-    /// and returns the cycles taken.
+    /// Runs one instruction, or the interrupt sequence (NMI or IRQ) that
+    /// the previous instruction's poll requested, and returns the cycles
+    /// taken.
     pub fn step(&mut self, bus: &mut impl Bus) -> Result<u32, Error> {
-        if self.nmi_pending {
-            self.nmi_pending = false;
-            return Ok(self.hardware_interrupt(bus, NMI_VECTOR));
-        }
-        if self.irq_line && !self.flag(INTERRUPT) {
-            return Ok(self.hardware_interrupt(bus, IRQ_VECTOR));
+        if self.polls[0] {
+            return Ok(self.hardware_interrupt(bus));
         }
 
         let addr = self.pc;
-        let opcode = bus.read(addr);
+        let opcode = self.read(bus, addr);
         let Some(instr) = decode(opcode) else {
             return Err(Error::IllegalOpcode { opcode, addr });
         };
@@ -297,24 +376,62 @@ impl Cpu {
         Ok(cycles)
     }
 
+    // ---- Bus cycles and interrupt polling ----
+
+    /// Whether the interrupt inputs request an interrupt right now: an
+    /// NMI is latched, or IRQ is asserted and not masked by I.
+    fn request(&self) -> bool {
+        self.nmi_pending || (self.irq_line && !self.flag(INTERRUPT))
+    }
+
+    /// One read cycle, then the interrupt sample at its end.
+    fn read(&mut self, bus: &mut impl Bus, addr: u16) -> u8 {
+        let value = bus.read(addr);
+        self.end_cycle(bus);
+        value
+    }
+
+    /// One write cycle, then the interrupt sample at its end.
+    fn write(&mut self, bus: &mut impl Bus, addr: u16, value: u8) {
+        bus.write(addr, value);
+        self.end_cycle(bus);
+    }
+
+    /// Samples the interrupt inputs at the end of a cycle: the NMI edge
+    /// detector latches a rising NMI level, and the request (with the I
+    /// flag as it is now) is shifted into `polls`. Instructions change I
+    /// after their last access, so `CLI`, `SEI` and `PLP` take effect
+    /// after the poll on the second-to-last cycle, and `RTI`, which pulls
+    /// P on its fourth of six cycles, before it.
+    fn end_cycle(&mut self, bus: &mut impl Bus) {
+        if let Some(lines) = bus.interrupt_lines() {
+            if lines.nmi && !self.nmi_line {
+                self.nmi_pending = true;
+            }
+            self.nmi_line = lines.nmi;
+            self.irq_line = lines.irq;
+        }
+        self.polls = [self.polls[1], self.request()];
+    }
+
     // ---- Helpers ----
 
     fn read16(&mut self, bus: &mut impl Bus, addr: u16) -> u16 {
-        let lo = bus.read(addr);
-        let hi = bus.read(addr.wrapping_add(1));
+        let lo = self.read(bus, addr);
+        let hi = self.read(bus, addr.wrapping_add(1));
         u16::from_le_bytes([lo, hi])
     }
 
     /// Reads a little-endian pointer from the zero page; the high byte
     /// wraps from `$FF` to `$00`.
     fn read16_zp(&mut self, bus: &mut impl Bus, ptr: u8) -> u16 {
-        let lo = bus.read(u16::from(ptr));
-        let hi = bus.read(u16::from(ptr.wrapping_add(1)));
+        let lo = self.read(bus, u16::from(ptr));
+        let hi = self.read(bus, u16::from(ptr.wrapping_add(1)));
         u16::from_le_bytes([lo, hi])
     }
 
     fn fetch(&mut self, bus: &mut impl Bus) -> u8 {
-        let value = bus.read(self.pc);
+        let value = self.read(bus, self.pc);
         self.pc = self.pc.wrapping_add(1);
         value
     }
@@ -326,13 +443,13 @@ impl Cpu {
     }
 
     fn push(&mut self, bus: &mut impl Bus, value: u8) {
-        bus.write(0x0100 | u16::from(self.sp), value);
+        self.write(bus, 0x0100 | u16::from(self.sp), value);
         self.sp = self.sp.wrapping_sub(1);
     }
 
     fn pull(&mut self, bus: &mut impl Bus) -> u8 {
         self.sp = self.sp.wrapping_add(1);
-        bus.read(0x0100 | u16::from(self.sp))
+        self.read(bus, 0x0100 | u16::from(self.sp))
     }
 
     fn push16(&mut self, bus: &mut impl Bus, value: u16) {
@@ -344,7 +461,7 @@ impl Cpu {
     /// The dummy read of the stack before a pull: the CPU reads `$0100 | SP`
     /// while it increments `SP`.
     fn stack_dummy_read(&mut self, bus: &mut impl Bus) {
-        bus.read(0x0100 | u16::from(self.sp));
+        self.read(bus, 0x0100 | u16::from(self.sp));
     }
 
     fn pull16(&mut self, bus: &mut impl Bus) -> u16 {
@@ -363,21 +480,34 @@ impl Cpu {
         self.set_flag(NEGATIVE, value & 0x80 != 0);
     }
 
-    /// Pushes `PC` and `P` and jumps through `vector`. `brk` selects the
-    /// B bit in the pushed copy of `P`.
-    fn enter_interrupt(&mut self, bus: &mut impl Bus, vector: u16, brk: bool) {
+    /// Pushes `PC` and `P` and jumps through the IRQ/BRK vector, or the
+    /// NMI vector when an NMI has been latched by the time `PC` is pushed
+    /// (it takes over a `BRK` or IRQ sequence and is then serviced;
+    /// blargg's `cpu_interrupts_v2`). `brk` selects the B bit in the
+    /// pushed copy of `P`.
+    fn enter_interrupt(&mut self, bus: &mut impl Bus, brk: bool) {
         self.push16(bus, self.pc);
+        let vector = if self.nmi_pending {
+            self.nmi_pending = false;
+            NMI_VECTOR
+        } else {
+            IRQ_VECTOR
+        };
         let pushed = if brk { self.p | BREAK } else { self.p & !BREAK };
         self.push(bus, pushed | UNUSED);
         self.p |= INTERRUPT;
         self.pc = self.read16(bus, vector);
+        // The sequence does not poll: the handler's first instruction
+        // always runs, even when an NMI arrived after the vector was
+        // chosen (it stays latched for that instruction's poll).
+        self.polls = [false; 2];
     }
 
-    fn hardware_interrupt(&mut self, bus: &mut impl Bus, vector: u16) -> u32 {
+    fn hardware_interrupt(&mut self, bus: &mut impl Bus) -> u32 {
         // Two dummy reads of the next opcode byte, then the BRK sequence.
-        bus.read(self.pc);
-        bus.read(self.pc);
-        self.enter_interrupt(bus, vector, false);
+        self.read(bus, self.pc);
+        self.read(bus, self.pc);
+        self.enter_interrupt(bus, false);
         self.cycles += u64::from(INTERRUPT_CYCLES);
         INTERRUPT_CYCLES
     }
@@ -392,7 +522,7 @@ impl Cpu {
             Mode::Implied | Mode::Accumulator => {
                 // One-byte instructions still read the next byte (for BRK
                 // this is the padding byte).
-                bus.read(self.pc);
+                self.read(bus, self.pc);
                 (0, false)
             }
             Mode::Immediate => {
@@ -404,7 +534,7 @@ impl Cpu {
             Mode::ZeroPageX | Mode::ZeroPageY => {
                 let base = self.fetch(bus);
                 // Dummy read of the base while the index is added.
-                bus.read(u16::from(base));
+                self.read(bus, u16::from(base));
                 let index = if instr.mode == Mode::ZeroPageX {
                     self.x
                 } else {
@@ -426,13 +556,13 @@ impl Cpu {
                 // Hardware bug: the high byte is fetched without carrying
                 // into the pointer's high byte, so JMP ($10FF) reads $10FF
                 // and $1000.
-                let lo = bus.read(ptr);
-                let hi = bus.read((ptr & 0xFF00) | (ptr.wrapping_add(1) & 0x00FF));
+                let lo = self.read(bus, ptr);
+                let hi = self.read(bus, (ptr & 0xFF00) | (ptr.wrapping_add(1) & 0x00FF));
                 (u16::from_le_bytes([lo, hi]), false)
             }
             Mode::IndirectX => {
                 let base = self.fetch(bus);
-                bus.read(u16::from(base));
+                self.read(bus, u16::from(base));
                 (self.read16_zp(bus, base.wrapping_add(self.x)), false)
             }
             Mode::IndirectY => {
@@ -454,7 +584,7 @@ impl Cpu {
     fn index(&mut self, bus: &mut impl Bus, base: u16, index: u8, read_op: bool) -> (u16, bool) {
         let (addr, crossed) = indexed(base, index);
         if crossed || !read_op {
-            bus.read((base & 0xFF00) | (addr & 0x00FF));
+            self.read(bus, (base & 0xFF00) | (addr & 0x00FF));
         }
         (addr, crossed)
     }
@@ -466,19 +596,19 @@ impl Cpu {
         match instr.op {
             // Loads and stores.
             Op::Lda => {
-                self.a = bus.read(addr);
+                self.a = self.read(bus, addr);
                 self.set_zn(self.a);
             }
             Op::Ldx => {
-                self.x = bus.read(addr);
+                self.x = self.read(bus, addr);
                 self.set_zn(self.x);
             }
             Op::Ldy => {
-                self.y = bus.read(addr);
+                self.y = self.read(bus, addr);
                 self.set_zn(self.y);
             }
             Op::Lax => {
-                let mut value = bus.read(addr);
+                let mut value = self.read(bus, addr);
                 if mode == Mode::Immediate {
                     // Unstable `$AB` (LXA).
                     value &= self.a | UNSTABLE_MAGIC;
@@ -487,10 +617,10 @@ impl Cpu {
                 self.x = value;
                 self.set_zn(value);
             }
-            Op::Sta => bus.write(addr, self.a),
-            Op::Stx => bus.write(addr, self.x),
-            Op::Sty => bus.write(addr, self.y),
-            Op::Sax => bus.write(addr, self.a & self.x),
+            Op::Sta => self.write(bus, addr, self.a),
+            Op::Stx => self.write(bus, addr, self.x),
+            Op::Sty => self.write(bus, addr, self.y),
+            Op::Sax => self.write(bus, addr, self.a & self.x),
 
             // Transfers.
             Op::Tax => {
@@ -531,41 +661,41 @@ impl Cpu {
 
             // Logic and arithmetic.
             Op::And => {
-                self.a &= bus.read(addr);
+                self.a &= self.read(bus, addr);
                 self.set_zn(self.a);
             }
             Op::Ora => {
-                self.a |= bus.read(addr);
+                self.a |= self.read(bus, addr);
                 self.set_zn(self.a);
             }
             Op::Eor => {
-                self.a ^= bus.read(addr);
+                self.a ^= self.read(bus, addr);
                 self.set_zn(self.a);
             }
             Op::Bit => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.set_flag(ZERO, self.a & value == 0);
                 self.set_flag(OVERFLOW, value & 0x40 != 0);
                 self.set_flag(NEGATIVE, value & 0x80 != 0);
             }
             Op::Adc => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.adc(value);
             }
             Op::Sbc => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.sbc(value);
             }
             Op::Cmp => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.compare(self.a, value);
             }
             Op::Cpx => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.compare(self.x, value);
             }
             Op::Cpy => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.compare(self.y, value);
             }
 
@@ -632,35 +762,35 @@ impl Cpu {
 
             // Unofficial immediate and stack-pointer combos.
             Op::Anc => {
-                self.a &= bus.read(addr);
+                self.a &= self.read(bus, addr);
                 self.set_zn(self.a);
                 self.set_flag(CARRY, self.a & 0x80 != 0);
             }
             Op::Alr => {
-                let value = self.a & bus.read(addr);
+                let value = self.a & self.read(bus, addr);
                 self.a = self.lsr(value);
                 self.set_zn(self.a);
             }
             Op::Arr => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.arr(value);
             }
             Op::Axs => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 let ax = self.a & self.x;
                 self.set_flag(CARRY, ax >= value);
                 self.x = ax.wrapping_sub(value);
                 self.set_zn(self.x);
             }
             Op::Las => {
-                let value = bus.read(addr) & self.sp;
+                let value = self.read(bus, addr) & self.sp;
                 self.a = value;
                 self.x = value;
                 self.sp = value;
                 self.set_zn(value);
             }
             Op::Xaa => {
-                let value = bus.read(addr);
+                let value = self.read(bus, addr);
                 self.a = (self.a | UNSTABLE_MAGIC) & self.x & value;
                 self.set_zn(self.a);
             }
@@ -683,14 +813,14 @@ impl Cpu {
                 let lo = self.fetch(bus);
                 self.stack_dummy_read(bus);
                 self.push16(bus, self.pc);
-                let hi = bus.read(self.pc);
+                let hi = self.read(bus, self.pc);
                 self.pc = u16::from_le_bytes([lo, hi]);
             }
             Op::Rts => {
                 self.stack_dummy_read(bus);
                 let ret = self.pull16(bus);
                 // Dummy read of the pulled address while PC increments.
-                bus.read(ret);
+                self.read(bus, ret);
                 self.pc = ret.wrapping_add(1);
             }
             Op::Rti => {
@@ -703,7 +833,7 @@ impl Cpu {
                 // BRK has a padding byte (already read by `resolve`): the
                 // pushed return address is the opcode address + 2.
                 self.pc = self.pc.wrapping_add(1);
-                self.enter_interrupt(bus, IRQ_VECTOR, true);
+                self.enter_interrupt(bus, true);
             }
 
             // Branches.
@@ -728,7 +858,7 @@ impl Cpu {
             Op::Nop => {
                 // Unofficial NOPs with an operand still read it.
                 if mode != Mode::Implied {
-                    bus.read(addr);
+                    self.read(bus, addr);
                 }
             }
         }
@@ -738,13 +868,21 @@ impl Cpu {
     /// Taken branches cost one extra cycle, two when crossing a page. Each
     /// extra cycle is a dummy read: first of the next opcode, then of the
     /// target with the unfixed high byte.
+    ///
+    /// A taken branch does not poll interrupts on its third cycle: a
+    /// request that first shows up on the operand fetch waits for the
+    /// next instruction, unless the page-cross cycle polls it (blargg's
+    /// `5-branch_delays_irq`; Mesen does the same).
     fn branch(&mut self, bus: &mut impl Bus, taken: bool, target: u16, crossed: bool) -> u32 {
         if !taken {
             return 0;
         }
-        bus.read(self.pc);
+        if self.polls[1] && !self.polls[0] {
+            self.polls[1] = false;
+        }
+        self.read(bus, self.pc);
         if crossed {
-            bus.read((self.pc & 0xFF00) | (target & 0x00FF));
+            self.read(bus, (self.pc & 0xFF00) | (target & 0x00FF));
         }
         self.pc = target;
         if crossed { 2 } else { 1 }
@@ -768,16 +906,16 @@ impl Cpu {
         } else {
             addr
         };
-        bus.write(target, value);
+        self.write(bus, target, value);
     }
 
     /// Read-modify-write on memory, including the dummy write of the
     /// unmodified value that NMOS parts perform. Returns the new value.
     fn rmw(&mut self, bus: &mut impl Bus, addr: u16, f: impl FnOnce(&mut Self, u8) -> u8) -> u8 {
-        let old = bus.read(addr);
-        bus.write(addr, old);
+        let old = self.read(bus, addr);
+        self.write(bus, addr, old);
         let new = f(self, old);
-        bus.write(addr, new);
+        self.write(bus, addr, new);
         new
     }
 

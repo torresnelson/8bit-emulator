@@ -17,9 +17,10 @@
 //! Each test keeps the expected outcome of every ROM (pass, or the
 //! exact failure code and text) and fails if any ROM differs, so an
 //! expected failure that starts passing must be moved to the pass list.
-//! Status: the CPU still polls interrupts between instructions, so
-//! `cpu_interrupts_v2` passes 0 / 5 and `ppu_vbl_nmi` 3 / 10 (01, 03
-//! and 09); the other ROMs are recorded as expected failures.
+//! Status: `cpu_interrupts_v2` passes 5 / 5 and `ppu_vbl_nmi` 7 / 10.
+//! 02 and 06 (row 04) need a `$2002` read one PPU dot before vblank
+//! to suppress the flag and NMI, and 10 needs PPU register writes to
+//! land later in the CPU cycle than reads: PPU timing, not CPU.
 
 use std::fs;
 use std::path::PathBuf;
@@ -108,41 +109,11 @@ fn cpu_interrupts_v2() {
         "cpu_interrupts_v2",
         "cpu_interrupts",
         &[
-            (
-                "1-cli_latency",
-                Some((
-                    4,
-                    "Exactly one instruction after CLI should execute before IRQ is taken\n\n1-cli_latency\n\nFailed #4",
-                )),
-            ),
-            (
-                "2-nmi_and_brk",
-                Some((
-                    1,
-                    "NMI BRK 00\n27  36  00 \n27  36  00 \n27  36  00 \n26  36  00 \n26  36  00 \n26  36  00 \n26  36  00 \n26  36  00 \n26  36  00 \n26  36  00 \n\n24A85CA6\n2-nmi_and_brk\n\nFailed",
-                )),
-            ),
-            (
-                "3-nmi_and_irq",
-                Some((
-                    1,
-                    "NMI BRK\n23  00 \n23  00 \n21  00 \n21  00 \n20  00 \n20  00 \n24  20 \n24  20 \n24  20 \n24  20 \n24  20 \n24  20 \n\nC8300862\n3-nmi_and_irq\n\nFailed",
-                )),
-            ),
-            (
-                "4-irq_and_dma",
-                Some((
-                    1,
-                    "0 +0\n1 +1\n1 +2\n2 +3\n2 +4\n4 +5\n4 +6\n7 +7\n7 +8\n7 +9\n7 +10\n7 +11\n7 +12\n7 +13\n...\n7 +524\n7 +525\n9 +526\n9 +527\n\nA658BE48\n4-irq_and_dma\n\nFailed",
-                )),
-            ),
-            (
-                "5-branch_delays_irq",
-                Some((
-                    1,
-                    "test_jmp\nT+ CK PC\n00 02 04 \n01 01 04 \n02 03 07 \n03 02 07 \n04 01 07 \n05 02 08 \n06 01 08 \n07 03 08 \n08 02 08 \n09 01 08 \n\ntest_branch_not_taken\nT+ CK PC\n00 02 04 \n01 01 04 \n02 02 06 \n03 01 06 \n04 02 07 \n05 01 07 \n06 04 0A \n07 03 0A \n08 02 0A \n09 01 0A \n\ntest_branch_taken_pagecross\nT+ CK PC\n00 02 0D \n01 01 0D \n02 04 00 \n03 03 00 \n04 02 00 \n05 01 00 \n06 04 03 \n07 03 03 \n08 02 03 \n09 01 03 \n\ntest_branch_taken\nT+ CK PC\n00 02 04 \n01 01 04 \n02 03 07 \n03 02 07 \n04 01 07 \n05 04 0A \n06 03 0A \n07 02 0A \n08 01 0A \n09 03 0A \n\n\nCA0FBC6A\n5-branch_delays_irq\n\nFailed",
-                )),
-            ),
+            ("1-cli_latency", None),
+            ("2-nmi_and_brk", None),
+            ("3-nmi_and_irq", None),
+            ("4-irq_and_dma", None),
+            ("5-branch_delays_irq", None),
         ],
     );
 }
@@ -162,41 +133,17 @@ fn ppu_vbl_nmi() {
                 )),
             ),
             ("03-vbl_clear_time", None),
-            (
-                "04-nmi_control",
-                Some((
-                    11,
-                    "Immediate occurence should be after NEXT instruction\n\n04-nmi_control\n\nFailed #11",
-                )),
-            ),
-            (
-                "05-nmi_timing",
-                Some((
-                    1,
-                    "00 3\n01 3\n02 3\n03 3\n04 2\n05 2\n06 2\n07 2\n08 2\n09 2\n\n1B41CAA0\n05-nmi_timing\n\nFailed",
-                )),
-            ),
+            ("04-nmi_control", None),
+            ("05-nmi_timing", None),
             (
                 "06-suppression",
                 Some((
                     1,
-                    "00 - N\n01 - N\n02 - N\n03 - N\n04 - N\n05 V N\n06 V N\n07 V N\n08 V N\n09 V N\n\n3FE15516\n06-suppression\n\nFailed",
+                    "00 - N\n01 - N\n02 - N\n03 - N\n04 - N\n05 V -\n06 V -\n07 V N\n08 V N\n09 V N\n\nB6085CF5\n06-suppression\n\nFailed",
                 )),
             ),
-            (
-                "07-nmi_on_timing",
-                Some((
-                    1,
-                    "00 N\n01 N\n02 N\n03 N\n04 N\n05 N\n06 -\n07 -\n08 -\n\n2B1F5269\n07-nmi_on_timing\n\nFailed",
-                )),
-            ),
-            (
-                "08-nmi_off_timing",
-                Some((
-                    1,
-                    "03 -\n04 -\n05 N\n06 N\n07 N\n08 N\n09 N\n0A N\n0B N\n0C N\n\n4CC88927\n08-nmi_off_timing\n\nFailed",
-                )),
-            ),
+            ("07-nmi_on_timing", None),
+            ("08-nmi_off_timing", None),
             ("09-even_odd_frames", None),
             (
                 "10-even_odd_timing",

@@ -31,9 +31,11 @@
 //!
 //! 100thCoin's AccuracyCoin (MIT, `testdata/accuracycoin/`,
 //! `scripts/fetch-nes-testdata.sh accuracycoin`) has a page of DMA
-//! tests, among them the explicit and implicit DMC DMA aborts, and a
-//! page of APU tests with the frame counter IRQ and step timing; see
-//! [`accuracycoin_dma_tests`] and [`accuracycoin_apu_tests`].
+//! tests, among them the explicit and implicit DMC DMA aborts, a page
+//! of APU tests with the frame counter IRQ and step timing, and the
+//! "CPU Behavior" page with its open bus test; see
+//! [`accuracycoin_dma_tests`], [`accuracycoin_apu_tests`] and
+//! [`accuracycoin_cpu_tests`].
 
 mod blargg;
 
@@ -195,6 +197,24 @@ struct AccuracyCoinPage {
     tests: &'static [AccuracyCoinTest],
 }
 
+/// "CPU Behavior", with "Open Bus": a `$4015` read leaves the data
+/// bus alone (error 7) and its bit 5 is open bus (error 9).
+const ACCURACYCOIN_CPU_PAGE: AccuracyCoinPage = AccuracyCoinPage {
+    name: "CPU Behavior",
+    index: 0,
+    tests: &[
+        ("ROM is not writable", 0x405, Expect::Pass),
+        ("RAM Mirroring", 0x403, Expect::Pass),
+        ("PC Wraparound", 0x44D, Expect::Pass),
+        ("The Decimal Flag", 0x474, Expect::Pass),
+        ("The B Flag", 0x475, Expect::Pass),
+        ("Dummy read cycles", 0x406, Expect::Pass),
+        ("Dummy write cycles", 0x407, Expect::Pass),
+        ("Open Bus", 0x408, Expect::Pass),
+        ("All NOP instructions", 0x47D, Expect::Pass),
+    ],
+};
+
 /// "APU Registers and DMA tests" (the reasons quote the ROM's README).
 const ACCURACYCOIN_DMA_PAGE: AccuracyCoinPage = AccuracyCoinPage {
     name: "APU Registers and DMA tests",
@@ -353,6 +373,13 @@ fn check_accuracycoin_page(page: &AccuracyCoinPage) {
         page.name,
         failures.join("\n")
     );
+}
+
+/// AccuracyCoin's "CPU Behavior" page: ROM writes, RAM mirroring, PC
+/// wraparound, flags, dummy reads and writes, open bus and NOPs.
+#[test]
+fn accuracycoin_cpu_tests() {
+    check_accuracycoin_page(&ACCURACYCOIN_CPU_PAGE);
 }
 
 /// AccuracyCoin's "APU Registers and DMA tests" page.

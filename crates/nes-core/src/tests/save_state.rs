@@ -109,18 +109,39 @@ fn save_state_replays_identically() {
     assert_eq!(record(&mut fresh, 20), original);
 }
 
+/// Offset of the PPU's sprite state within the PPU's save state: the
+/// registers, memories, position and background pipeline before it.
+const PPU_SPRITE_STATE_OFFSET: usize = 4430;
+/// Size of the PPU's sprite state before version 7: 8 sprites of 5
+/// bytes, a count and 8 fetch addresses.
+const LEGACY_SPRITE_STATE_LEN: usize = 8 * 5 + 1 + 8 * 2;
+
+/// Range of the PPU's sprite state (version 7 layout) in `nes`'s save
+/// state.
+fn ppu_sprite_state(nes: &Nes) -> core::ops::Range<usize> {
+    let mut w = StateWriter::new();
+    nes.bus.ppu.save(&mut w);
+    let len = w.len() - PPU_SPRITE_STATE_OFFSET - SCREEN_WIDTH * SCREEN_HEIGHT;
+    let ppu = STATE_HEADER_SIZE + 2 + 5 + 8 + 2 + 2 + RAM_SIZE + 3 + 6;
+    let start = ppu + PPU_SPRITE_STATE_OFFSET;
+    start..start + len
+}
+
 /// `state` (current version) rewritten in the layout of `version` 1
-/// to 5: version 5 lacked the internal data bus (a `u8` after the
+/// to 6: before version 7 the PPU's sprite state (at `sprites`) was the
+/// sprites selected at dot 257 (here none, which loads as transparent
+/// units), version 5 lacked the internal data bus (a `u8` after the
 /// `$4016` output register; the running machine's equals its open bus,
-/// which older layouts load it from), version 4 lacked the `$4016` output register (a `u8` after the
-/// DMC disable delay; the running machine's is 0, like its OUT0, so
-/// the older layouts' derived value matches), version 3 lacked the DMC disable delay (a `u8` after the
+/// which older layouts load it from), version 4 lacked the `$4016`
+/// output register (a `u8` after the DMC disable delay; the running
+/// machine's is 0, like its OUT0, so the older layouts' derived value
+/// matches), version 3 lacked the DMC disable delay (a `u8` after the
 /// `PPUDATA` flag), version 2 stored DMC stall cycles (a `u32`, always
 /// 0 between steps) where version 3 stores the pending DMC DMA flag,
 /// the DMC start delay and whether the last cycle read `PPUDATA`, and
 /// version 1 also lacked the CPU's NMI line level and poll result, two
 /// bools after the registers, NMI latch and IRQ line.
-fn downgrade(state: &[u8], version: u16) -> Vec<u8> {
+fn downgrade(state: &[u8], sprites: core::ops::Range<usize>, version: u16) -> Vec<u8> {
     let cpu_end = STATE_HEADER_SIZE + 2 + 5 + 8 + 2;
     let dmc = cpu_end + 2 + RAM_SIZE + 3;
     assert_eq!(state[dmc..dmc + 4], [0; 4], "nothing pending at the save");
@@ -128,6 +149,10 @@ fn downgrade(state: &[u8], version: u16) -> Vec<u8> {
     assert_eq!(state[dmc + 5], state[dmc - 3], "internal bus = open bus");
     let mut old = state.to_vec();
     old[8..10].copy_from_slice(&version.to_le_bytes());
+    old.splice(sprites, [0; LEGACY_SPRITE_STATE_LEN]);
+    if version == 6 {
+        return old;
+    }
     old.remove(dmc + 5);
     if version == 5 {
         return old;
@@ -148,15 +173,26 @@ fn downgrade(state: &[u8], version: u16) -> Vec<u8> {
 }
 
 #[test]
-fn version_1_to_5_states_still_load() {
+fn version_1_to_6_states_still_load() {
     let nes = running_nes();
     let state = nes.save_state();
-    for version in [1, 2, 3, 4, 5] {
+    let sprites = ppu_sprite_state(&nes);
+    // The old layouts have no sprite evaluation state: compare the rest.
+    let without_sprites = |s: &[u8]| [&s[..sprites.start], &s[sprites.end..]].concat();
+    for version in [1, 2, 3, 4, 5, 6] {
         let mut loaded = Nes::from_ines(&rom()).unwrap();
-        loaded.load_state(&downgrade(&state, version)).unwrap();
+        loaded
+            .load_state(&downgrade(&state, sprites.clone(), version))
+            .unwrap();
         // The derived values match what the running machine had.
         assert_eq!(loaded.cpu.interrupt_state(), nes.cpu.interrupt_state());
-        assert_eq!(loaded.save_state(), state, "version {version}");
+        let saved = loaded.save_state();
+        assert_eq!(saved.len(), state.len(), "version {version}");
+        assert_eq!(
+            without_sprites(&saved),
+            without_sprites(&state),
+            "version {version}"
+        );
     }
 }
 

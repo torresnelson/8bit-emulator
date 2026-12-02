@@ -11,18 +11,21 @@
 //!
 //! The background is drawn through the usual 16-bit pattern and attribute
 //! shift registers fed by fetches every 8 dots, so mid-frame scroll and
-//! `PPUCTRL` changes take effect at the right dot. Sprites are simplified:
-//! evaluation for the next scanline happens at once on dot 257 (instead of
-//! over dots 65-256) and their patterns are fetched there too.
+//! `PPUCTRL` changes take effect at the right dot. Sprites run dot by
+//! dot too: secondary OAM is cleared on dots 1-64 and filled by the
+//! evaluation state machine on dots 65-256 (from wherever `OAMADDR`
+//! points, with the hardware's buggy overflow scan), the 8 slots are
+//! fetched on dots 257-320 (range checked again with the height of
+//! that moment) into 8 output units with X down-counters, which dot 339
+//! arms. AccuracyCoin's sprite pages pin the details.
 //!
 //! Every address the PPU drives (rendering fetches, `PPUADDR` and
 //! `PPUDATA` accesses) is reported to the cartridge through
 //! [`Cartridge::notify_ppu_a12`] with a running dot counter, so mappers
-//! that watch A12 (MMC3) need no PPU changes. Sprite pattern bytes are
-//! read at dot 257, but their addresses are reported at the dots the
-//! hardware fetches them (dots 257-320: garbage nametable fetches on the
-//! first 4 dots of each 8-dot slot, pattern fetches on the last 4), so
-//! the MMC3 counter clocks at dot 261 with sprites at `$1000`. Outside
+//! that watch A12 (MMC3) need no PPU changes. The sprite fetches of
+//! dots 257-320 are two garbage nametable fetches then the pattern low
+//! and high bytes per 8-dot slot (tile `$FF` for an empty slot), so the
+//! MMC3 counter clocks at dot 261 with sprites at `$1000`. Outside
 //! rendering, `v` drives the address bus, so the new `v` after a
 //! `PPUDATA` access is reported too.
 //!
@@ -95,15 +98,23 @@ pub const NES_PALETTE: [u32; 64] = [
     0xE4E594, 0xCFEF96, 0xBDF4AB, 0xB3F3CC, 0xB5EBF2, 0xB8B8B8, 0x000000, 0x000000, //
 ];
 
-/// A sprite selected for the current scanline, with its pattern row
-/// already fetched (and flipped horizontally if needed).
-#[derive(Debug, Clone, Copy, Default)]
-struct LineSprite {
-    x: u8,
-    attr: u8,
+/// One of the 8 sprite output units: pattern shift registers (already
+/// flipped horizontally if needed), attribute latch and X down-counter.
+///
+/// A unit is either counting (its counter is clocked on every visible
+/// dot, rendering or not, until it reaches 0) or halted (drawing: its
+/// shifters move one pixel per dot, but only while rendering). Dot 339
+/// of a rendered line sets every unit counting, so a unit whose line
+/// started in forced blank draws its stale pattern from x 0 as soon as
+/// rendering resumes (AccuracyCoin "Stale Sprite Shift Registers",
+/// from Fiskbit's Visual 2C02 findings).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SpriteUnit {
     lo: u8,
     hi: u8,
-    is_sprite_zero: bool,
+    attr: u8,
+    x: u8,
+    counting: bool,
 }
 
 /// 2C02 state.
@@ -154,12 +165,62 @@ pub struct Ppu {
     at_shift_lo: u16,
     at_shift_hi: u16,
 
-    // Sprites for the scanline being drawn.
-    sprites: [LineSprite; 8],
-    sprite_count: usize,
-    /// Pattern addresses of the 8 sprite slots fetched on dots 257-320
-    /// (tile `$FF` for unused slots), reported to the mapper there.
-    sprite_fetch_addrs: [u16; 8],
+    // Sprite evaluation (dots 1-256) and fetch (dots 257-320).
+    /// Secondary OAM: the up to 8 sprites found for the next line.
+    oam2: [u8; 32],
+    /// Secondary OAM address (5 bits).
+    oam2_addr: u8,
+    /// The "OAM2 overflowed" flag: raised when `oam2_addr` wraps (a
+    /// full secondary OAM, or the end of the sprite fetches on dot
+    /// 321), and while raised `oam2_addr` cannot be incremented.
+    /// Cleared when rendering is on at dots 63, 255 and 339
+    /// (AccuracyCoin "Frozen OAM2 Increment").
+    oam2_overflow: bool,
+    /// Rendering was on at dot 255: dot 256 clears `oam2_overflow`
+    /// once evaluation is done with it.
+    oam2_unfreeze: bool,
+    /// The OAM read buffer: the last byte evaluation read (`$FF` during
+    /// the secondary OAM clear) or, from dot 257 on, the secondary OAM
+    /// byte at `oam2_addr`. `OAMDATA` reads during rendering return it.
+    oam_latch: u8,
+    /// Evaluation's OAM address, as sprite number `n` (6 bits) and byte
+    /// `m` (2 bits); written back to `OAMADDR` on every even dot.
+    eval_n: u8,
+    eval_m: u8,
+    /// The sprite being evaluated is in range and still being copied.
+    eval_in_range: bool,
+    /// Every sprite has been evaluated (`n` wrapped to 0).
+    eval_done: bool,
+    /// Bytes left to read of an overflowing sprite.
+    eval_overflow_count: u8,
+    /// The first sprite evaluated (dot 66) is in range of the next line,
+    /// whatever its OAM index: secondary OAM slot 0 is "sprite 0".
+    sprite_zero_next: bool,
+    /// `sprite_zero_next` of the line whose sprites the units draw.
+    sprite_zero_line: bool,
+    /// Sprite fetch latches: Y, tile and attributes read from secondary
+    /// OAM, then the pattern address and range found on the slot's
+    /// fifth dot.
+    fetch_y: u8,
+    fetch_tile: u8,
+    fetch_attr: u8,
+    fetch_addr: u16,
+    fetch_in_range: bool,
+    fetch_lo: u8,
+    /// The sprite output units.
+    sprite_units: [SpriteUnit; 8],
+    /// Rendering as the fetch, evaluation and shifter logic see it:
+    /// `PPUMASK`'s rendering bits as of the previous dot, so a write
+    /// takes effect there one dot late (Mesen 2's `_renderingEnabled`;
+    /// with writes landing one dot into their CPU cycle this matches
+    /// AccuracyCoin's "Frozen OAM2 Increment" and "Misaligned OAM2
+    /// Address" dot counts).
+    pipeline_rendering: bool,
+    /// `pipeline_rendering` of the previous dot.
+    last_rendering: bool,
+    /// OAM row (8 bytes) that the next rendered dot overwrites with row
+    /// 0, after rendering was turned off on a rendered line.
+    corrupt_row: Option<u8>,
 
     frame_buffer: Vec<u8>,
 }
@@ -202,9 +263,28 @@ impl Ppu {
             bg_shift_hi: 0,
             at_shift_lo: 0,
             at_shift_hi: 0,
-            sprites: [LineSprite::default(); 8],
-            sprite_count: 0,
-            sprite_fetch_addrs: [0; 8],
+            oam2: [0xFF; 32],
+            oam2_addr: 0,
+            oam2_overflow: false,
+            oam2_unfreeze: false,
+            oam_latch: 0xFF,
+            eval_n: 0,
+            eval_m: 0,
+            eval_in_range: false,
+            eval_done: false,
+            eval_overflow_count: 0,
+            sprite_zero_next: false,
+            sprite_zero_line: false,
+            fetch_y: 0xFF,
+            fetch_tile: 0xFF,
+            fetch_attr: 0xFF,
+            fetch_addr: 0,
+            fetch_in_range: false,
+            fetch_lo: 0,
+            sprite_units: [SpriteUnit::default(); 8],
+            pipeline_rendering: false,
+            last_rendering: false,
+            corrupt_row: None,
             frame_buffer: vec![0; SCREEN_WIDTH * SCREEN_HEIGHT],
         }
     }
@@ -314,7 +394,16 @@ impl Ppu {
             // PPUSTATUS: flags in bits 5-7, stale bus in bits 0-4. Reading
             // clears vblank and the write toggle.
             2 => {
-                let value = (self.status & 0xE0) | (self.io_latch & 0x1F);
+                let mut flags = self.status & 0xE0;
+                // Vblank is latched as the read starts, the sprite flags
+                // about 2 dots later as it ends (AccuracyCoin "$2002 flag
+                // timing"), so a read just before the pre-render line's
+                // dot 1 sees vblank but already sees the sprite flags
+                // cleared. Flags set that late are not modeled.
+                if self.scanline == PRE_RENDER_SCANLINE && self.dot == 1 {
+                    flags &= !(status::SPRITE_ZERO_HIT | status::SPRITE_OVERFLOW);
+                }
+                let value = flags | (self.io_latch & 0x1F);
                 self.status &= !status::VBLANK;
                 // Reading one dot before the flag is set reads it clear
                 // and keeps it from being set (NESdev "PPU frame
@@ -325,7 +414,16 @@ impl Ppu {
                 self.w = false;
                 value
             }
-            // OAMDATA: does not increment OAMADDR.
+            // OAMDATA: does not increment OAMADDR. On dots 321-340 of a
+            // rendered line the OAM bus holds secondary OAM (AccuracyCoin
+            // "Misaligned OAM2 Address"); other rendering dots are not
+            // modeled yet and read OAM.
+            4 if self.rendering_enabled()
+                && (self.scanline < 240 || self.scanline == PRE_RENDER_SCANLINE)
+                && (321..=340).contains(&self.dot) =>
+            {
+                self.oam_latch
+            }
             4 => self.oam_data(),
             // PPUDATA: buffered below the palette; palette reads are
             // immediate and refill the buffer from the nametable below.
@@ -511,28 +609,20 @@ impl Ppu {
 
         // The background shifters move before the pixel is composed, so
         // pixel `dot - 1` reads bit `15 - x` after `dot - 1` shifts.
-        if self.rendering_enabled() && (visible || pre_render) {
+        let now = self.rendering_enabled();
+        let rendering = core::mem::replace(&mut self.pipeline_rendering, now);
+        if visible || pre_render {
+            self.oam_corruption(dot, rendering);
+        }
+        self.last_rendering = rendering;
+        if rendering && (visible || pre_render) {
             self.background_fetch(dot, pre_render, cart);
         }
         if visible && (1..=256).contains(&dot) {
-            self.render_pixel();
+            self.render_pixel(rendering);
         }
-
-        if self.rendering_enabled() && (visible || pre_render) {
-            if dot == 257 {
-                self.oam_addr = 0;
-                if visible {
-                    self.evaluate_sprites(cart);
-                } else {
-                    self.sprite_count = 0;
-                }
-                self.fill_empty_sprite_slots();
-            }
-            if (257..=320).contains(&dot) {
-                self.sprite_fetch_bus(dot, cart);
-            }
-        } else if dot == 257 {
-            self.sprite_count = 0;
+        if rendering && (visible || pre_render) {
+            self.sprite_dot(dot, pre_render, cart);
         }
 
         self.advance();
@@ -657,89 +747,298 @@ impl Ppu {
         }
     }
 
-    /// Selects the first 8 sprites in range of the next scanline and
-    /// fetches their pattern rows. Sets the overflow flag when more than 8
-    /// are in range (the hardware's buggy diagonal scan is not modeled).
-    fn evaluate_sprites(&mut self, cart: &mut Cartridge) {
-        let height = self.sprite_height();
-        self.sprite_count = 0;
-        for n in 0..64 {
-            let entry = &self.oam[n * 4..n * 4 + 4];
-            // OAM Y is the sprite top minus one, so the row on the next
-            // scanline (self.scanline + 1) is self.scanline - y.
-            let row = self.scanline.wrapping_sub(u16::from(entry[0]));
-            if row >= height {
-                continue;
-            }
-            if self.sprite_count == 8 {
-                self.status |= status::SPRITE_OVERFLOW;
-                break;
-            }
-            let (tile, attr, x) = (entry[1], entry[2], entry[3]);
-            let row = if attr & 0x80 != 0 {
-                height - 1 - row
+    /// Whether a sprite at OAM Y `y` covers the line after `line`: OAM
+    /// Y is the sprite's top minus one. A 9-bit compare, so `$FF` is
+    /// never in range.
+    fn sprite_in_range(&self, line: u16, y: u8) -> bool {
+        line.wrapping_sub(u16::from(y)) < self.sprite_height()
+    }
+
+    /// OAM corruption (AccuracyCoin "OAM Corruption", NESdev "Errata"):
+    /// turning rendering off on a rendered line leaves the OAM address
+    /// logic pointing at the row of the secondary OAM address (rounded
+    /// up to a whole sprite during evaluation), and the next rendered
+    /// dot of a visible or pre-render line copies OAM row 0 (8 bytes)
+    /// over that row, and secondary OAM byte 0 over that byte.
+    fn oam_corruption(&mut self, dot: u16, rendering: bool) {
+        if self.last_rendering && !rendering {
+            let addr = if (65..=256).contains(&dot) {
+                (self.oam2_addr + 3) & !3 & 31
             } else {
-                row
+                self.oam2_addr
             };
-            let addr = if height == 16 {
-                let table = u16::from(tile & 1) * 0x1000;
-                let tile = u16::from(tile & 0xFE) + row / 8;
-                table + tile * 16 + (row & 7)
-            } else {
-                let table = if self.ctrl & ctrl::SPRITE_TABLE != 0 {
-                    0x1000
-                } else {
-                    0
-                };
-                table + u16::from(tile) * 16 + row
-            };
-            // The mapper sees these addresses later, on the slot's dots.
-            self.sprite_fetch_addrs[self.sprite_count] = addr;
-            let (mut lo, mut hi) = (self.vram_read(addr, cart), self.vram_read(addr + 8, cart));
-            if attr & 0x40 != 0 {
-                lo = lo.reverse_bits();
-                hi = hi.reverse_bits();
-            }
-            self.sprites[self.sprite_count] = LineSprite {
-                x,
-                attr,
-                lo,
-                hi,
-                is_sprite_zero: n == 0,
-            };
-            self.sprite_count += 1;
+            self.corrupt_row = (addr != 0).then_some(addr);
+        } else if rendering && let Some(row) = self.corrupt_row.take() {
+            let row = usize::from(row);
+            self.oam.copy_within(0..8, row * 8);
+            self.oam2[row] = self.oam2[0];
         }
     }
 
-    /// The hardware fetches tile `$FF` for each unused sprite slot (also
-    /// on the pre-render line), so A12 follows the sprite pattern table
-    /// every rendered scanline. Only the mapper sees these fetches.
-    fn fill_empty_sprite_slots(&mut self) {
-        let addr = if self.sprite_height() == 16 {
-            // Tile $FF: odd => table $1000, tile pair $FE/$FF.
-            0x1FE0
-        } else if self.ctrl & ctrl::SPRITE_TABLE != 0 {
-            0x1FF0
-        } else {
-            0x0FF0
-        };
-        for slot in self.sprite_count..8 {
-            self.sprite_fetch_addrs[slot] = addr;
+    /// Steps the secondary OAM address unless the "OAM2 overflowed"
+    /// flag freezes it; wrapping raises the flag.
+    fn increment_oam2_addr(&mut self) {
+        if !self.oam2_overflow {
+            self.oam2_addr = (self.oam2_addr + 1) & 31;
+            self.oam2_overflow = self.oam2_addr == 0;
         }
     }
 
-    /// Reports the address bus of dots 257-320 to the mapper: per 8-dot
-    /// slot, two garbage nametable fetches then the pattern low and high
-    /// bytes.
-    fn sprite_fetch_bus(&mut self, dot: u16, cart: &mut Cartridge) {
-        let offset = dot - 257;
-        let addr = self.sprite_fetch_addrs[usize::from(offset / 8)];
-        match offset % 8 {
-            0 | 2 => cart.notify_ppu_a12(0x2000 | (self.v & 0x0FFF), self.cycle),
-            4 => cart.notify_ppu_a12(addr, self.cycle),
-            6 => cart.notify_ppu_a12(addr + 8, self.cycle),
+    /// The sprite half of a rendered dot on a visible or pre-render line
+    /// (NESdev "PPU sprite evaluation"): secondary OAM clear on dots
+    /// 1-64, evaluation on 65-256 (neither on the pre-render line),
+    /// pattern fetches on 257-320 and arming the X counters on 339.
+    fn sprite_dot(&mut self, dot: u16, pre_render: bool, cart: &mut Cartridge) {
+        if dot == 63 {
+            self.oam2_overflow = false;
+        }
+        if dot == 255 {
+            self.oam2_unfreeze = true;
+        }
+        match dot {
+            1..=64 if !pre_render => {
+                // Evaluation's reads are forced to $FF, so its writes
+                // fill secondary OAM with $FF, one byte per 2 dots.
+                self.oam_latch = 0xFF;
+                self.oam2_addr = ((dot - 1) >> 1) as u8;
+                self.oam2[usize::from(self.oam2_addr)] = 0xFF;
+            }
+            65..=256 if !pre_render => self.evaluate_dot(dot),
+            // The pre-render line evaluates nothing, so the next line has
+            // no sprite 0 (unless rendering starts after this dot).
+            65 => self.sprite_zero_next = false,
+            257..=320 => {
+                self.oam_addr = 0;
+                self.fetch_sprite_dot(dot, pre_render, cart);
+            }
+            321..=340 => {
+                // The fetches' last increment, on dot 321, wraps the
+                // address and raises the overflow flag; dot 339 resets
+                // both.
+                if dot == 321 {
+                    self.increment_oam2_addr();
+                }
+                if dot == 339 {
+                    self.oam2_addr = 0;
+                    self.oam2_overflow = false;
+                    for unit in &mut self.sprite_units {
+                        unit.counting = true;
+                    }
+                }
+                self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
+            }
             _ => {}
         }
+        if dot == 256 && core::mem::take(&mut self.oam2_unfreeze) {
+            self.oam2_overflow = false;
+        }
+    }
+
+    /// One dot of sprite evaluation (dots 65-256 of a visible line,
+    /// rendering on), after Mesen 2's `ProcessSpriteEvaluation` with its
+    /// default (2C02C and later) settings. Odd dots read `OAM[OAMADDR]`;
+    /// even dots copy the byte to secondary OAM and step `n` and `m`,
+    /// which go back to `OAMADDR`. Evaluation starts wherever `OAMADDR`
+    /// points on dot 65, reading that byte as a Y coordinate, and the
+    /// first sprite evaluated counts as sprite 0. Once secondary OAM is
+    /// full its writes turn into reads, and an out-of-range sprite steps
+    /// `n` and `m` together, the hardware's buggy overflow scan.
+    fn evaluate_dot(&mut self, dot: u16) {
+        if dot & 1 == 1 {
+            if dot == 65 {
+                self.sprite_zero_next = false;
+                self.eval_in_range = false;
+                self.oam2_addr = 0;
+                self.eval_overflow_count = 0;
+                self.eval_done = false;
+                self.eval_n = self.oam_addr >> 2;
+                self.eval_m = self.oam_addr & 3;
+            }
+            self.oam_latch = self.oam[usize::from(self.oam_addr)];
+            return;
+        }
+        let line = self.scanline;
+        if self.eval_done {
+            self.eval_n = (self.eval_n + 1) & 0x3F;
+            if self.oam2_overflow {
+                self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
+            }
+        } else {
+            if !self.eval_in_range && self.sprite_in_range(line, self.oam_latch) {
+                self.eval_in_range = true;
+            }
+            if !self.oam2_overflow {
+                // Every Y is copied; only an in-range sprite advances.
+                self.oam2[usize::from(self.oam2_addr)] = self.oam_latch;
+                if self.eval_in_range {
+                    if dot == 66 {
+                        self.sprite_zero_next = true;
+                    }
+                    self.eval_m += 1;
+                    self.increment_oam2_addr();
+                    if self.eval_m == 4 {
+                        self.eval_m = 0;
+                        self.next_eval_sprite();
+                    }
+                    if self.oam2_addr & 3 == 0 {
+                        self.eval_in_range = false;
+                        // Misaligned evaluation realigns unless the last
+                        // byte copied (X), read as a Y, is in range.
+                        if self.eval_m != 0 && !self.sprite_in_range(line, self.oam_latch) {
+                            self.eval_m = 0;
+                        }
+                    }
+                } else {
+                    self.eval_m = 0;
+                    self.next_eval_sprite();
+                }
+            } else {
+                self.oam_latch = self.oam2[usize::from(self.oam2_addr)];
+                if self.eval_in_range {
+                    self.status |= status::SPRITE_OVERFLOW;
+                    self.eval_m += 1;
+                    if self.eval_m == 4 {
+                        self.eval_m = 0;
+                        self.eval_n = (self.eval_n + 1) & 0x3F;
+                    }
+                    if self.eval_overflow_count == 0 {
+                        self.eval_overflow_count = 3;
+                    } else {
+                        self.eval_overflow_count -= 1;
+                        if self.eval_overflow_count == 0 {
+                            self.eval_done = true;
+                            self.eval_m = 0;
+                        }
+                    }
+                } else {
+                    // The overflow bug: `m` steps along with `n`.
+                    self.eval_m = (self.eval_m + 1) & 3;
+                    self.next_eval_sprite();
+                }
+            }
+        }
+        self.oam_addr = (self.eval_n << 2) | self.eval_m;
+    }
+
+    /// Moves evaluation to the next sprite; past sprite 63 it is done.
+    fn next_eval_sprite(&mut self) {
+        self.eval_n = (self.eval_n + 1) & 0x3F;
+        if self.eval_n == 0 {
+            self.eval_done = true;
+        }
+    }
+
+    /// One dot of the sprite fetches (dots 257-320, rendering on): per
+    /// 8-dot slot, two garbage nametable fetches while Y, tile,
+    /// attributes and X come from secondary OAM, then the pattern low
+    /// and high bytes. Secondary OAM is read at `oam2_addr`, reset on
+    /// dot 257 and stepped on the slot's dots 2-4 and on the next
+    /// slot's first dot (AccuracyCoin's sprite fetch notes), so a
+    /// frozen address fetches byte 0 for every field of every slot, and
+    /// dots spent in forced blank leave it behind (AccuracyCoin "Frozen
+    /// OAM2 Increment", "Misaligned OAM2 Address"). The range check is made again here, with the
+    /// sprite height of the slot's fifth dot, so changing it during
+    /// HBlank affects only the slots not fetched yet (AccuracyCoin
+    /// "Suddenly Resize Sprite"); an out-of-range slot loads a
+    /// transparent pattern. The pre-render line fetches whatever
+    /// secondary OAM still holds, checked against line 261 & 255 = 5,
+    /// so a sprite can show on line 0 (AccuracyCoin "Sprites On
+    /// Scanline 0", NESdev forum thread 26291).
+    fn fetch_sprite_dot(&mut self, dot: u16, pre_render: bool, cart: &mut Cartridge) {
+        let offset = dot - 257;
+        let slot = usize::from(offset / 8);
+        let step = offset % 8;
+        if dot == 257 {
+            self.sprite_zero_line = self.sprite_zero_next;
+            self.oam2_addr = 0;
+        } else if matches!((dot - 258) % 8, 0..=2 | 7) {
+            self.increment_oam2_addr();
+        }
+        let byte = self.oam2[usize::from(self.oam2_addr)];
+        self.oam_latch = byte;
+        match step {
+            0 => {
+                self.fetch_y = byte;
+                cart.notify_ppu_a12(0x2000 | (self.v & 0x0FFF), self.cycle);
+            }
+            1 => self.fetch_tile = byte,
+            2 => {
+                self.fetch_attr = byte;
+                cart.notify_ppu_a12(0x2000 | (self.v & 0x0FFF), self.cycle);
+            }
+            3 => self.sprite_units[slot].x = byte,
+            4 => {
+                let line = if pre_render {
+                    PRE_RENDER_SCANLINE & 0xFF
+                } else {
+                    self.scanline
+                };
+                let height = self.sprite_height();
+                self.fetch_in_range = self.sprite_in_range(line, self.fetch_y);
+                let row = if !self.fetch_in_range {
+                    0
+                } else if self.fetch_attr & 0x80 != 0 {
+                    height - 1 - line.wrapping_sub(u16::from(self.fetch_y))
+                } else {
+                    line.wrapping_sub(u16::from(self.fetch_y))
+                };
+                let tile = self.fetch_tile;
+                self.fetch_addr = if height == 16 {
+                    let table = u16::from(tile & 1) * 0x1000;
+                    table + (u16::from(tile & 0xFE) + row / 8) * 16 + (row & 7)
+                } else {
+                    let table = if self.ctrl & ctrl::SPRITE_TABLE != 0 {
+                        0x1000
+                    } else {
+                        0
+                    };
+                    table + u16::from(tile) * 16 + row
+                };
+                self.fetch_lo = self.fetch(self.fetch_addr, cart);
+            }
+            6 => {
+                let mut hi = self.fetch(self.fetch_addr + 8, cart);
+                let mut lo = self.fetch_lo;
+                if !self.fetch_in_range {
+                    (lo, hi) = (0, 0);
+                } else if self.fetch_attr & 0x40 != 0 {
+                    lo = lo.reverse_bits();
+                    hi = hi.reverse_bits();
+                }
+                let unit = &mut self.sprite_units[slot];
+                unit.lo = lo;
+                unit.hi = hi;
+                unit.attr = self.fetch_attr;
+            }
+            _ => {}
+        }
+    }
+
+    /// Clocks the sprite units for one visible dot and returns the first
+    /// opaque sprite pixel (color, attributes, from sprite 0). Counters
+    /// run even in forced blank; shifters only move while rendering.
+    fn clock_sprite_units(&mut self, rendering: bool) -> (u8, u8, bool) {
+        let zero_line = self.sprite_zero_line;
+        let mut out = (0, 0, false);
+        for (i, unit) in self.sprite_units.iter_mut().enumerate() {
+            if unit.counting {
+                if unit.x != 0 {
+                    unit.x -= 1;
+                    continue;
+                }
+                unit.counting = false;
+            }
+            if !rendering {
+                continue;
+            }
+            let pixel = ((unit.hi >> 7) << 1) | (unit.lo >> 7);
+            unit.lo <<= 1;
+            unit.hi <<= 1;
+            if out.0 == 0 && pixel != 0 {
+                out = (pixel, unit.attr, i == 0 && zero_line);
+            }
+        }
+        out
     }
 
     /// Outside rendering `v` drives the PPU address bus, so a `PPUDATA`
@@ -752,7 +1051,7 @@ impl Ppu {
     }
 
     /// Composes the pixel at `dot - 1` of the current visible scanline.
-    fn render_pixel(&mut self) {
+    fn render_pixel(&mut self, rendering: bool) {
         let x = usize::from(self.dot - 1);
         let left = x < 8;
 
@@ -766,24 +1065,9 @@ impl Ppu {
                 | ((self.at_shift_lo >> bit) & 1) as u8;
         }
 
-        let mut sprite = 0u8;
-        let mut sprite_attr = 0u8;
-        let mut sprite_zero = false;
-        if self.mask & mask::SHOW_SPRITES != 0 && !(left && self.mask & mask::SPRITES_LEFT == 0) {
-            for s in &self.sprites[..self.sprite_count] {
-                let offset = x.wrapping_sub(usize::from(s.x));
-                if offset >= 8 {
-                    continue;
-                }
-                let bit = 7 - offset;
-                let pixel = (((s.hi >> bit) & 1) << 1) | ((s.lo >> bit) & 1);
-                if pixel != 0 {
-                    sprite = pixel;
-                    sprite_attr = s.attr;
-                    sprite_zero = s.is_sprite_zero;
-                    break;
-                }
-            }
+        let (mut sprite, mut sprite_attr, mut sprite_zero) = self.clock_sprite_units(rendering);
+        if self.mask & mask::SHOW_SPRITES == 0 || (left && self.mask & mask::SPRITES_LEFT == 0) {
+            (sprite, sprite_attr, sprite_zero) = (0, 0, false);
         }
 
         if sprite_zero && bg != 0 && sprite != 0 && x != 255 {
@@ -839,22 +1123,25 @@ impl Snapshot for Ppu {
         w.write_u16(self.bg_shift_hi);
         w.write_u16(self.at_shift_lo);
         w.write_u16(self.at_shift_hi);
-        for sprite in &self.sprites {
-            w.write_u8(sprite.x);
-            w.write_u8(sprite.attr);
-            w.write_u8(sprite.lo);
-            w.write_u8(sprite.hi);
-            w.write_bool(sprite.is_sprite_zero);
-        }
-        // At most 8, checked on load.
-        w.write_u8(self.sprite_count as u8);
-        for &addr in &self.sprite_fetch_addrs {
-            w.write_u16(addr);
-        }
+        // Version 7 replaced the sprites selected at dot 257 (5 bytes
+        // each, a count and 8 fetch addresses) with the sprite
+        // evaluation, fetch and output state.
+        self.save_sprite_state(w);
         w.write_array(&self.frame_buffer);
     }
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.load_version(r, crate::SAVE_STATE_VERSION)
+    }
+}
+
+impl Ppu {
+    /// [`Snapshot::load`] for a state of layout `version`.
+    pub(crate) fn load_version(
+        &mut self,
+        r: &mut StateReader<'_>,
+        version: u16,
+    ) -> Result<(), StateError> {
         self.ctrl = r.read_u8()?;
         self.mask = r.read_u8()?;
         self.status = r.read_u8()?;
@@ -888,22 +1175,153 @@ impl Snapshot for Ppu {
         self.bg_shift_hi = r.read_u16()?;
         self.at_shift_lo = r.read_u16()?;
         self.at_shift_hi = r.read_u16()?;
-        for sprite in &mut self.sprites {
-            sprite.x = r.read_u8()?;
-            sprite.attr = r.read_u8()?;
-            sprite.lo = r.read_u8()?;
-            sprite.hi = r.read_u8()?;
-            sprite.is_sprite_zero = r.read_bool()?;
-        }
-        self.sprite_count = usize::from(r.read_u8()?);
-        ensure(self.sprite_count <= self.sprites.len(), "PPU sprite count")?;
-        for addr in &mut self.sprite_fetch_addrs {
-            *addr = r.read_u16()?;
+        if version >= 7 {
+            self.load_sprite_state(r)?;
+        } else {
+            self.load_legacy_sprites(r)?;
         }
         r.read_array_into(&mut self.frame_buffer)?;
         for pixel in &mut self.frame_buffer {
             *pixel &= 0x3F;
         }
+        Ok(())
+    }
+}
+
+impl Ppu {
+    fn save_sprite_state(&self, w: &mut StateWriter) {
+        w.write_array(&self.oam2);
+        w.write_u8(self.oam2_addr);
+        w.write_bool(self.oam2_overflow);
+        w.write_bool(self.oam2_unfreeze);
+        w.write_u8(self.oam_latch);
+        w.write_u8(self.eval_n);
+        w.write_u8(self.eval_m);
+        w.write_bool(self.eval_in_range);
+        w.write_bool(self.eval_done);
+        w.write_u8(self.eval_overflow_count);
+        w.write_bool(self.sprite_zero_next);
+        w.write_bool(self.sprite_zero_line);
+        w.write_u8(self.fetch_y);
+        w.write_u8(self.fetch_tile);
+        w.write_u8(self.fetch_attr);
+        w.write_u16(self.fetch_addr);
+        w.write_bool(self.fetch_in_range);
+        w.write_u8(self.fetch_lo);
+        for unit in &self.sprite_units {
+            w.write_u8(unit.lo);
+            w.write_u8(unit.hi);
+            w.write_u8(unit.attr);
+            w.write_u8(unit.x);
+            w.write_bool(unit.counting);
+        }
+        w.write_bool(self.pipeline_rendering);
+        w.write_bool(self.last_rendering);
+        w.write_u8(self.corrupt_row.unwrap_or(0));
+    }
+
+    fn load_sprite_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        r.read_array_into(&mut self.oam2)?;
+        self.oam2_addr = r.read_u8()?;
+        ensure(self.oam2_addr < 32, "PPU secondary OAM address")?;
+        self.oam2_overflow = r.read_bool()?;
+        self.oam2_unfreeze = r.read_bool()?;
+        self.oam_latch = r.read_u8()?;
+        self.eval_n = r.read_u8()?;
+        self.eval_m = r.read_u8()?;
+        ensure(
+            self.eval_n < 64 && self.eval_m < 4,
+            "PPU evaluation address",
+        )?;
+        self.eval_in_range = r.read_bool()?;
+        self.eval_done = r.read_bool()?;
+        self.eval_overflow_count = r.read_u8()?;
+        ensure(self.eval_overflow_count <= 3, "PPU overflow count")?;
+        self.sprite_zero_next = r.read_bool()?;
+        self.sprite_zero_line = r.read_bool()?;
+        self.fetch_y = r.read_u8()?;
+        self.fetch_tile = r.read_u8()?;
+        self.fetch_attr = r.read_u8()?;
+        self.fetch_addr = r.read_u16()? & 0x3FFF;
+        self.fetch_in_range = r.read_bool()?;
+        self.fetch_lo = r.read_u8()?;
+        for unit in &mut self.sprite_units {
+            unit.lo = r.read_u8()?;
+            unit.hi = r.read_u8()?;
+            unit.attr = r.read_u8()?;
+            unit.x = r.read_u8()?;
+            unit.counting = r.read_bool()?;
+        }
+        self.pipeline_rendering = r.read_bool()?;
+        self.last_rendering = r.read_bool()?;
+        let row = r.read_u8()?;
+        ensure(row < 32, "PPU OAM corruption row")?;
+        self.corrupt_row = (row != 0).then_some(row);
+        Ok(())
+    }
+
+    /// Loads the sprite block of a state before version 7: the sprites
+    /// selected for the current line, drawn wherever their X falls.
+    /// They become output units counted down to the saved dot; the
+    /// evaluation state starts afresh (secondary OAM empty).
+    fn load_legacy_sprites(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let mut sprites = [(SpriteUnit::default(), false); 8];
+        for (unit, zero) in &mut sprites {
+            unit.x = r.read_u8()?;
+            unit.attr = r.read_u8()?;
+            unit.lo = r.read_u8()?;
+            unit.hi = r.read_u8()?;
+            unit.counting = true;
+            *zero = r.read_bool()?;
+        }
+        let count = usize::from(r.read_u8()?);
+        ensure(count <= sprites.len(), "PPU sprite count")?;
+        for _ in 0..8 {
+            r.read_u16()?;
+        }
+        // Pixels of this line already drawn.
+        let drawn = if self.scanline < 240 {
+            self.dot.saturating_sub(1).min(256)
+        } else {
+            0
+        };
+        for (i, (mut unit, _)) in sprites.into_iter().enumerate() {
+            if i >= count {
+                (unit.lo, unit.hi) = (0, 0);
+            }
+            let x = u16::from(unit.x);
+            if drawn > x {
+                let shift = (drawn - x).min(8);
+                unit.lo = unit.lo.checked_shl(u32::from(shift)).unwrap_or(0);
+                unit.hi = unit.hi.checked_shl(u32::from(shift)).unwrap_or(0);
+                unit.x = 0;
+                unit.counting = false;
+            } else {
+                unit.x = (x - drawn) as u8;
+            }
+            self.sprite_units[i] = unit;
+        }
+        self.sprite_zero_line = count > 0 && sprites[0].1;
+        self.pipeline_rendering = self.rendering_enabled();
+        self.last_rendering = self.pipeline_rendering;
+        self.corrupt_row = None;
+        self.sprite_zero_next = false;
+        self.oam2 = [0xFF; 32];
+        self.oam2_addr = 0;
+        self.oam2_overflow = false;
+        self.oam2_unfreeze = false;
+        self.oam_latch = 0xFF;
+        self.eval_n = 0;
+        self.eval_m = 0;
+        self.eval_in_range = false;
+        self.eval_done = false;
+        self.eval_overflow_count = 0;
+        self.fetch_y = 0xFF;
+        self.fetch_tile = 0xFF;
+        self.fetch_attr = 0xFF;
+        self.fetch_addr = 0;
+        self.fetch_in_range = false;
+        self.fetch_lo = 0;
         Ok(())
     }
 }

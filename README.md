@@ -49,6 +49,7 @@ crates/
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
     tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma
+    tests/sprite_test.rs   blargg sprite_hit_tests and sprite_overflow_tests runners
     tests/accuracycoin.rs  AccuracyCoin runner (one test per menu page)
     tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
@@ -267,7 +268,8 @@ wc -l testdata/nestest/nestest.log   # 8991
 
 Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
 pinned mirror below; it also fetches `apu_test`, `mmc3`,
-`cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma` and `accuracycoin` without arguments). Mirror if those hosts are down:
+`cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`, `sprite_hit`,
+`sprite_overflow` and `accuracycoin` without arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -576,6 +578,22 @@ scripts/fetch-nes-testdata.sh dmc_dma
 cargo test --release -p nes-core --test dmc_dma_test -- --nocapture
 ```
 
+blargg's 2005 sprite ROMs (same commit, SHA-256 checked) feed
+`crates/nes-core/tests/sprite_test.rs`. They predate the `$6000`
+protocol: the runner waits for the final `JMP` to itself and reads
+the result code from zero page `$F8` (1 = passed), with the same
+exact expected-result list:
+
+| Suite | ROMs | Result |
+|-------|------|--------|
+| `sprite_hit_tests_2005.10.05` | `01.basics` to `11.edge_timing` | 11 / 11 |
+| `sprite_overflow_tests` | `1.Basics` to `5.Emulator` | 5 / 5 |
+
+```sh
+scripts/fetch-nes-testdata.sh sprite_hit sprite_overflow
+cargo test --release -p nes-core --test sprite_test -- --nocapture
+```
+
 The `dmc_tests` ROMs of that repository are not run: they only play
 sounds for a listener to judge.
 
@@ -589,7 +607,7 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 133 pass and 19 are known
+tests that only print the power-on state): 143 pass and 9 are known
 failures; none needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
@@ -608,10 +626,10 @@ frames, 3.7 s).
 | Power On State (15) | 5 DRAW | 5 | |
 | PPU Behavior (16) | 5 | 3 | PPU Register Open Bus (5: no IO bus decay), Palette RAM Quirks (6: greyscale palette reads) |
 | PPU VBlank Timing (17) | 7 | 7 | |
-| Sprite Evaluation (18) | 8 | 3 | `$2002` flag timing (1), Suddenly Resize Sprite (4), Arbitrary Sprite zero (2), Misaligned OAM behavior (1), OAM Corruption (2) |
+| Sprite Evaluation (18) | 8 | 8 | |
 | PPU Misc. (19) | 7 | 3 | Address `$2004` behavior (4), `$2007` read w/ rendering (2), `$2004` and `$2007` Stress Tests (2) |
-| Advanced Background Evaluation (20) | 5 | 1 | Stale BG Shift Registers (3), BG Serial In, ALE + Read, Hybrid Addresses (2) |
-| Advanced Sprite Evaluation (21) | 4 | 0 | Sprites On Scanline 0 (2), Stale Sprite Shift Regs (3), Frozen OAM2 Increment (2), Misaligned OAM2 Address (3) |
+| Advanced Background Evaluation (20) | 5 | 2 | BG Serial In, ALE + Read, Hybrid Addresses (2) |
+| Advanced Sprite Evaluation (21) | 4 | 4 | |
 
 Notes on the passing DMA and APU pages: `Explicit DMA Abort` needs a
 `$4015` stop to take effect 2 or 3 cycles after the write, and one
@@ -627,7 +645,10 @@ pads at the start of the next put cycle and `Controller Clocking`
 (`$05`) the NES double-read, back-to-back reads of a port clocking the
 pad once. `APU Register Activation` (`$09`) runs an OAM DMA from page
 `$40` while executing at `$3FFE`. "PPU Read Buffer" passes with `$41`,
-success code G (a revision G or earlier PPU).
+success code G (a revision G or earlier PPU). The sprite pages need
+the dot-by-dot sprite pipeline (`ppu.rs`); "Sprites On Scanline 0"
+gives `$09`, the RGB PPU result (no stray pixel at x 0 after the odd
+frame's skipped dot, which composite PPUs draw).
 
 ```sh
 scripts/fetch-nes-testdata.sh accuracycoin
@@ -731,9 +752,11 @@ Limitations:
   `cpu_interrupts_v2` and `ppu_vbl_nmi` pass. The older
   `vbl_nmi_timing` ROMs were not re-checked, and mid-scanline
   `PPUMASK` effects can be a few pixels off (`scanline.nes`).
-- Sprite evaluation happens at once on dot 257 instead of over dots 65-256,
-  and the sprite overflow flag does not reproduce the hardware's buggy
-  diagonal OAM scan.
+- Sprites are evaluated and fetched dot by dot (including the buggy
+  diagonal overflow scan). A `PPUMASK` write reaches the fetches one
+  dot after it lands, a fixed stand-in for the hardware's 2-3 dot,
+  alignment-dependent delay, and `OAMDATA` reads during rendering only
+  return the OAM bus on dots 321-340.
 - Not modeled: PPU open-bus decay (`ppu_open_bus` fails), the power-up
   register warm-up period, color emphasis bits, writes to
   `OAMDATA`/`PPUDATA` during rendering and PAL timing.

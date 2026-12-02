@@ -116,8 +116,10 @@ pub const WRITE_DOT: u32 = 1;
 /// cycles, version 4 the DMC's `$4015` disable delay, version 5 the
 /// `$4016` output register (a write reaches the controllers on the next
 /// put cycle), version 6 the 2A03's internal data bus (bit 5 of
-/// `$4015` reads); versions 1 to 5 still load.
-pub const SAVE_STATE_VERSION: u16 = 6;
+/// `$4015` reads), version 7 the PPU's sprite evaluation, fetch and
+/// output state in place of the sprites selected at dot 257; versions
+/// 1 to 6 still load.
+pub const SAVE_STATE_VERSION: u16 = 7;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -726,7 +728,7 @@ impl NesBus {
         self.dmc_abort = false;
         self.dma_active = false;
         self.oam_dma = None;
-        self.ppu.load(r)?;
+        self.ppu.load_version(r, version)?;
         self.apu.load(r)?;
         self.apu.set_dmc_start_delay(start_delay);
         self.apu.set_dmc_disable_delay(disable_delay);

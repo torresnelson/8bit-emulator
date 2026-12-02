@@ -335,6 +335,26 @@ fn irq_inhibit_clears_and_blocks_frame_irq() {
 }
 
 #[test]
+fn inhibited_frame_irq_flag_shows_for_two_cycles() {
+    // AccuracyCoin's "Frame Counter IRQ" tests I to M: with IRQs
+    // inhibited, `$4015` bit 6 reads set on cycles 29828 and 29829
+    // and clear from 29830, and no IRQ is raised.
+    let mut apu = apu();
+    apu.write_register(0x4017, 0x40);
+    clock(&mut apu, 3); // the reset takes effect (written on an even cycle)
+    assert_eq!(apu.frame_cycle, 0);
+    clock(&mut apu, FRAME_STEP_4 - 1);
+    assert_eq!(apu.peek_status() & 0x40, 0);
+    let mut flags = Vec::new();
+    for _ in FRAME_STEP_4..=FRAME_4_STEP_END + 1 {
+        apu.clock();
+        flags.push(apu.peek_status() & 0x40 != 0);
+        assert!(!apu.irq(), "an inhibited flag raises no IRQ");
+    }
+    assert_eq!(flags, [true, true, false, false]);
+}
+
+#[test]
 fn five_step_mode_has_no_irq() {
     let mut apu = apu();
     apu.write_register(0x4017, 0x80);

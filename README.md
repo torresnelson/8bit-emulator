@@ -591,10 +591,10 @@ one landing on a DMC DMA's halt cycle cuts it to that 1 cycle),
 `DMA + $2002 Read` (a `$4015` read clears the frame IRQ flag only
 when the next get cycle starts, which its `SLO $4015,X` parity sync
 relies on). It also runs the "APU Tests" page (13 Right taps): the
-length counter, length table, frame counter 4-step and 5-step and
-DMC tests pass; `Frame Counter IRQ` fails with error J (`$4E`, the
-flag must read as set on cycles 29828 and 29829 even with IRQs
-inhibited); `Controller Strobing` fails with error 4 (a `$4016`
+length counter, length table, frame counter IRQ, 4-step and 5-step
+and DMC tests pass (the frame IRQ flag reads as set on cycles 29828
+and 29829 even with IRQs inhibited, without raising an IRQ);
+`Controller Strobing` fails with error 4 (a `$4016`
 write strobes on either cycle parity); `Controller Clocking` reports
 the Famicom double-read (`$09`), which the ROM counts as a failure
 for an NES; `APU Register Activation` is marked to be skipped, since

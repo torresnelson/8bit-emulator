@@ -222,9 +222,7 @@ const ACCURACYCOIN_APU_PAGE: AccuracyCoinPage = AccuracyCoinPage {
     tests: &[
         ("Length Counter", 0x465, Expect::Pass),
         ("Length Table", 0x466, Expect::Pass),
-        // `$4E`, error J, until the flag shows while IRQs are
-        // inhibited.
-        ("Frame Counter IRQ", 0x467, Expect::Fail(0x4E)),
+        ("Frame Counter IRQ", 0x467, Expect::Pass),
         ("Frame Counter 4-step", 0x468, Expect::Pass),
         ("Frame Counter 5-step", 0x469, Expect::Pass),
         ("Delta Modulation Channel", 0x46A, Expect::Pass),

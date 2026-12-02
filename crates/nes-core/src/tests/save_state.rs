@@ -127,8 +127,13 @@ fn ppu_sprite_state(nes: &Nes) -> core::ops::Range<usize> {
     start..start + len
 }
 
+/// Bytes of PPU state version 9 added at the end of the state.
+const V9_PPU_SIZE: usize = 8;
+
 /// `state` (current version) rewritten in the layout of `version` 1
-/// to 7: version 7 lacked the PPU's `PPUADDR` and `PPUDATA` delays and
+/// to 8: version 8 lacked the PPU state at the end (the ages of the
+/// I/O latch bits: older layouts load it as zeros), version 7 lacked
+/// the PPU's `PPUADDR` and `PPUDATA` delays and
 /// address bus latches (four `u8`s at the end; nothing is pending in
 /// the running machine, as older layouts assume), before version 7 the PPU's sprite state (at `sprites`) was the
 /// sprites selected at dot 257 (here none, which loads as transparent
@@ -149,8 +154,13 @@ fn downgrade(state: &[u8], sprites: core::ops::Range<usize>, version: u16) -> Ve
     assert_eq!(state[dmc..dmc + 4], [0; 4], "nothing pending at the save");
     assert_eq!(state[dmc + 4], 0, "`$4016` register");
     assert_eq!(state[dmc + 5], state[dmc - 3], "internal bus = open bus");
+    assert!(version < 9);
     let mut old = state.to_vec();
     old[8..10].copy_from_slice(&version.to_le_bytes());
+    old.truncate(old.len() - V9_PPU_SIZE);
+    if version == 8 {
+        return old;
+    }
     let v8 = old.len() - 4;
     assert_eq!(old[v8..v8 + 2], [0; 2], "PPU delays");
     old.truncate(v8);
@@ -181,15 +191,24 @@ fn downgrade(state: &[u8], sprites: core::ops::Range<usize>, version: u16) -> Ve
 }
 
 #[test]
-fn version_1_to_7_states_still_load() {
+fn version_1_to_8_states_still_load() {
     let nes = running_nes();
     let state = nes.save_state();
     let sprites = ppu_sprite_state(&nes);
-    // The old layouts have no sprite evaluation state and cannot know
-    // the address bus latches (the last 2 bytes): compare the rest.
-    let latches = state.len() - 2;
-    let without_sprites = |s: &[u8]| [&s[..sprites.start], &s[sprites.end..latches]].concat();
-    for version in [1, 2, 3, 4, 5, 6, 7] {
+    // Older layouts load the version 9 PPU state at the end as zeros;
+    // before version 8 they cannot know the address bus latches (the
+    // 2 bytes before it), before version 7 the sprite evaluation
+    // state: compare the rest.
+    let v9 = state.len() - V9_PPU_SIZE;
+    let known = |s: &[u8], version: u16| {
+        let end = if version >= 8 { v9 } else { v9 - 2 };
+        if version >= 7 {
+            s[..end].to_vec()
+        } else {
+            [&s[..sprites.start], &s[sprites.end..end]].concat()
+        }
+    };
+    for version in [1, 2, 3, 4, 5, 6, 7, 8] {
         let mut loaded = Nes::from_ines(&rom()).unwrap();
         loaded
             .load_state(&downgrade(&state, sprites.clone(), version))
@@ -199,10 +218,11 @@ fn version_1_to_7_states_still_load() {
         let saved = loaded.save_state();
         assert_eq!(saved.len(), state.len(), "version {version}");
         assert_eq!(
-            without_sprites(&saved),
-            without_sprites(&state),
+            known(&saved, version),
+            known(&state, version),
             "version {version}"
         );
+        assert!(saved[v9..].iter().all(|&b| b == 0), "version {version}");
     }
 }
 

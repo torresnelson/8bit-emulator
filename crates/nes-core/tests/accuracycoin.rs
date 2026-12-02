@@ -347,9 +347,7 @@ const PPU_PAGE: Page = Page {
     tests: &[
         ("CHR ROM is not writable", 0x485, Expect::Pass),
         ("PPU Register Mirroring", 0x404, Expect::Pass),
-        // Error 5: "The PPU IO bus value should decay before 1 second
-        // passes."
-        ("PPU Register Open Bus", 0x44E, Expect::Fail(0x16)),
+        ("PPU Register Open Bus", 0x44E, Expect::Pass),
         // `$41`, success code G: "The Picture Processing Unit behaved
         // like revision G or earlier."
         ("PPU Read Buffer", 0x476, Expect::Exact(0x41)),

@@ -44,6 +44,8 @@ workspace; there is no Python code or pytest here.
   `testdata/sprite_overflow_tests/*.nes` (`fetch-nes-testdata.sh
   sprite_hit sprite_overflow`, SHA-256 checked) feed
   `tests/sprite_test.rs`;
+  `testdata/ppu_open_bus/ppu_open_bus.nes` (`fetch-nes-testdata.sh
+  ppu_open_bus`, SHA-256 checked) feeds `tests/ppu_open_bus.rs`;
   `testdata/accuracycoin/AccuracyCoin.nes` (`fetch-nes-testdata.sh
   accuracycoin`, SHA-256 checked) feeds `tests/accuracycoin.rs`.
 - 6502 suites (README "6502 test suites"), fetched by
@@ -125,7 +127,7 @@ workspace; there is no Python code or pytest here.
 | NES input unit tests | `cargo test -p nes-frontend input::` |
 | NES controls dump | `cargo run -p nes-frontend -- --print-controls [--input-config <file>]` |
 | Frontend build | `cargo build -p chip8-frontend` (or `nes-frontend`) |
-| NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`, `cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`, `sprite_hit`, `sprite_overflow`, `accuracycoin`; `fetch-apu-testdata.sh` still works) |
+| NES test data | `scripts/fetch-nes-testdata.sh` (or `nestest`, `apu_test`, `mmc3`, `cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`, `sprite_hit`, `sprite_overflow`, `ppu_open_bus`, `accuracycoin`; `fetch-apu-testdata.sh` still works) |
 | 65816 / SPC700 test data | `scripts/fetch-65816-testdata.sh [--cases 1000] [a9 a9.e]`, `scripts/fetch-spc700-testdata.sh` |
 | CI suite job locally | `REQUIRE_TESTDATA=1 SST65816_DIR=$PWD/testdata/65816-first1000/v1 cargo test -p nes-core -p gb-core -p snes-core -p sm83 -p spc700 -p wdc65816 --test '*' -- --nocapture` (a few minutes with a warm build, mostly the SNES smoke run) |
 | blargg apu_test | `cargo test -p nes-core --test apu_test -- --nocapture` |
@@ -135,6 +137,7 @@ workspace; there is no Python code or pytest here.
 | blargg cpu_interrupts_v2 + ppu_vbl_nmi | `cargo test --release -p nes-core --test interrupt_test -- --nocapture` (about 2.5 s release) |
 | blargg dmc_dma_during_read4 + sprdma_and_dmc_dma | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
 | blargg sprite_hit_tests + sprite_overflow_tests | `cargo test --release -p nes-core --test sprite_test -- --nocapture` (about 1.5 s release) |
+| blargg ppu_open_bus (PPU I/O latch bits and decay) | `cargo test --release -p nes-core --test ppu_open_bus -- --nocapture` (under 1 s release) |
 | AccuracyCoin (all 22 menu pages, one `accuracycoin_*` test each; known failures pinned by exact result byte) | `cargo test --release -p nes-core --test accuracycoin -- --nocapture` (about 4 s release; one page: append its test name, for example `accuracycoin_dma_tests`) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
@@ -190,7 +193,7 @@ case weekly and when `crates/mos6502` changes.
 | `scripts/fetch-apu-testdata.sh`, `scripts/fetch-nes-testdata.sh` | `bash scripts/fetch-nes-testdata.sh`, then `REQUIRE_TESTDATA=1 cargo test -p nes-core -- --nocapture` |
 | `scripts/fetch-65816-testdata.sh`, `scripts/fetch-spc700-testdata.sh` | run the script into a scratch copy of `scripts/` (see the CI suite job), then the CI suite job command; a pinned revision change refreshes the CI cache |
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |
-| `crates/nes-core/src/ppu.rs` | also `--test render`, `--release --test sprite_test` and `--release --test accuracycoin` (its PPU pages pin known failures by exact result byte: update the expectation of a test a fix makes pass); if a rendering change is intended, re-check pictures with the `nes-screenshot` example and update the hashes in `tests/render.rs` |
+| `crates/nes-core/src/ppu.rs` | also `--test render`, `--release --test sprite_test`, `--release --test ppu_open_bus` and `--release --test accuracycoin` (its PPU pages pin known failures by exact result byte: update the expectation of a test a fix makes pass); if a rendering change is intended, re-check pictures with the `nes-screenshot` example and update the hashes in `tests/render.rs` |
 | `crates/nes-frontend/**` | `cargo test -p nes-frontend`, clippy for the crate, then the Xvfb smoke run |
 | `crates/snes-apu/**` | `cargo test -p snes-apu`, then `cargo test --release -p snes-core` (the APU drives `Snes`), then the full suite |
 | `crates/retro-state/**` | `cargo test -p retro-state`, then the full suite (every core's save states use it) |
@@ -253,8 +256,8 @@ into a failure).
   `src/tests/save_state.rs`) plus `tests/nestest.rs`,
   `tests/render.rs`, `tests/apu_test.rs`, `tests/mmc3_test.rs`,
   `tests/interrupt_test.rs`, `tests/dmc_dma_test.rs`,
-  `tests/sprite_test.rs`, `tests/accuracycoin.rs` and
-  `tests/save_state.rs` (replay of nestest,
+  `tests/sprite_test.rs`, `tests/ppu_open_bus.rs`,
+  `tests/accuracycoin.rs` and `tests/save_state.rs` (replay of nestest,
   `mmc3_test_2/4-scanline_timing` and `apu_test/4-jitter`, about 1 s).
   With the data present, `blargg_apu_test` passes all 8 `apu_test`
   ROMs (about 0.5 s in debug); without it, it prints
@@ -266,9 +269,9 @@ into a failure).
   `ppu_vbl_nmi` ROMs, with the same exact expected-result list (an
   expected failure records its code and full text). `accuracycoin`
   runs all 22 AccuracyCoin menu pages (23 tests with the DMA page on
-  the late CPU revision, about 4 s release): 147 of 152 results pass and
-  5 known failures are pinned by exact result byte (PPU open bus decay
-  and part of the PPU misc page; README "AccuracyCoin" table),
+  the late CPU revision, about 4 s release): 148 of 152 results pass and
+  4 known failures are pinned by exact result byte (part of the PPU misc
+  page; README "AccuracyCoin" table),
   none skipped. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles
   and the PPU scanline/dot column) and ends with `$02 = $03 = $00` (about

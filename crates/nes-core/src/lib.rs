@@ -119,8 +119,9 @@ pub const WRITE_DOT: u32 = 1;
 /// `$4015` reads), version 7 the PPU's sprite evaluation, fetch and
 /// output state in place of the sprites selected at dot 257, version 8
 /// the PPU's pending `PPUADDR` and `PPUDATA` effects and address bus
-/// latches; versions 1 to 7 still load.
-pub const SAVE_STATE_VERSION: u16 = 8;
+/// latches, version 9 the age of each bit of the PPU's I/O latch (it
+/// decays); versions 1 to 8 still load.
+pub const SAVE_STATE_VERSION: u16 = 9;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -741,6 +742,8 @@ impl NesBus {
         self.cartridge.load(r)?;
         self.ppu
             .load_v8(if version >= 8 { Some(r) } else { None })?;
+        self.ppu
+            .load_v9(if version >= 9 { Some(r) } else { None })?;
         self.cycle = 0;
         self.step_start = cpu_cycles;
         self.ppudata_read = ppudata_read.then(|| cpu_cycles.wrapping_sub(1));
@@ -780,6 +783,8 @@ impl Snapshot for NesBus {
         self.cartridge.save(w);
         // Version 8.
         self.ppu.save_v8(w);
+        // Version 9.
+        self.ppu.save_v9(w);
     }
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {

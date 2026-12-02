@@ -85,6 +85,16 @@ pub mod status {
     pub const VBLANK: u8 = 0x80;
 }
 
+/// Frames after which an I/O latch bit that is not driven decays to 0
+/// (it reads 0 once more than this many frames started since). The
+/// hardware varies: "At least one bit in this value decays after 3ms
+/// to 30ms" (NESdev wiki, "PPU registers"), "about 600 milliseconds"
+/// (blargg's `ppu_open_bus` readme); this is Mesen 2's "very
+/// conservative estimate" (`NesPpu::SetOpenBus`), well inside the 1 s
+/// that blargg's `ppu_open_bus` and AccuracyCoin's "PPU Register Open
+/// Bus" allow.
+pub(crate) const IO_DECAY_FRAMES: u64 = 3;
+
 /// A common NTSC 2C02 palette as `0x00RRGGBB`, indexed by the 6-bit
 /// palette index stored in the frame buffer.
 pub const NES_PALETTE: [u32; 64] = [
@@ -159,8 +169,11 @@ pub struct Ppu {
     /// The last byte a background fetch read over AD0-AD7.
     bus_data: u8,
     /// Last value written to or read from a PPU register (I/O bus latch);
-    /// write-only registers read back as this.
+    /// write-only registers read back as this. Each bit decays to 0 when
+    /// it is not driven for a while (see [`IO_DECAY_FRAMES`]).
     io_latch: u8,
+    /// Per bit of `io_latch`, the `frame` it was last driven on.
+    io_refresh: [u64; 8],
 
     /// Nametable RAM: the console's 2K CIRAM in the first half; the second
     /// half is only used by four-screen cartridges.
@@ -278,6 +291,7 @@ impl Ppu {
             bus_latch: 0,
             bus_data: 0,
             io_latch: 0,
+            io_refresh: [0; 8],
             vram: [0; 4096],
             palette: [0; 32],
             oam: [0; 256],
@@ -430,9 +444,29 @@ impl Ppu {
 
     // ---- CPU-facing registers ----
 
-    /// Reads register `$2000 + (reg & 7)` with its side effects.
+    /// Puts `value` on the I/O bus for the bits in `driven`, refreshing
+    /// them, and returns the latch: the other bits keep their value
+    /// unless it has decayed (blargg's `ppu_open_bus` readme: "Each bit
+    /// can be refreshed with a 0 or 1. If a bit isn't refreshed with a 1
+    /// for about 600 milliseconds, it will decay to 0").
+    fn drive_io(&mut self, driven: u8, value: u8) -> u8 {
+        for (bit, refresh) in self.io_refresh.iter_mut().enumerate() {
+            let m = 1 << bit;
+            if driven & m != 0 {
+                self.io_latch = (self.io_latch & !m) | (value & m);
+                *refresh = self.frame;
+            } else if self.frame.saturating_sub(*refresh) > IO_DECAY_FRAMES {
+                self.io_latch &= !m;
+            }
+        }
+        self.io_latch
+    }
+
+    /// Reads register `$2000 + (reg & 7)` with its side effects. Only
+    /// the bits a register drives refresh the I/O latch; the others read
+    /// back from it (blargg's `ppu_open_bus` readme).
     pub fn read_register(&mut self, reg: u16, cart: &mut Cartridge) -> u8 {
-        let value = match reg & 7 {
+        let (value, driven) = match reg & 7 {
             // PPUSTATUS: flags in bits 5-7, stale bus in bits 0-4. Reading
             // clears vblank and the write toggle.
             2 => {
@@ -445,7 +479,6 @@ impl Ppu {
                 if self.scanline == PRE_RENDER_SCANLINE && self.dot == 1 {
                     flags &= !(status::SPRITE_ZERO_HIT | status::SPRITE_OVERFLOW);
                 }
-                let value = flags | (self.io_latch & 0x1F);
                 self.status &= !status::VBLANK;
                 // Reading one dot before the flag is set reads it clear
                 // and keeps it from being set (NESdev "PPU frame
@@ -454,7 +487,7 @@ impl Ppu {
                     self.suppress_vblank = true;
                 }
                 self.w = false;
-                value
+                (flags, 0xE0)
             }
             // OAMDATA: does not increment OAMADDR. On dots 321-340 of a
             // rendered line the OAM bus holds secondary OAM (AccuracyCoin
@@ -464,9 +497,9 @@ impl Ppu {
                 && (self.scanline < 240 || self.scanline == PRE_RENDER_SCANLINE)
                 && (321..=340).contains(&self.dot) =>
             {
-                self.oam_latch
+                (self.oam_latch, 0xFF)
             }
-            4 => self.oam_data(),
+            4 => (self.oam_data(), 0xFF),
             // PPUDATA: buffered below the palette; palette reads are
             // immediate and refill the buffer from the nametable below.
             // Greyscale applies to palette reads too: "the value is
@@ -475,23 +508,23 @@ impl Ppu {
             // registers").
             7 => {
                 let addr = self.v & 0x3FFF;
-                let value = if addr >= 0x3F00 {
+                // Bits 6-7 of a palette read are open bus.
+                let read = if addr >= 0x3F00 {
                     self.read_buffer = self.fetch(addr - 0x1000, cart);
-                    (self.vram_read(addr, cart) & self.palette_mask()) | (self.io_latch & 0xC0)
+                    (self.vram_read(addr, cart) & self.palette_mask(), 0x3F)
                 } else {
                     let buffered = self.read_buffer;
                     self.read_buffer = self.fetch(addr, cart);
-                    buffered
+                    (buffered, 0xFF)
                 };
                 self.increment_v_on_bus(cart);
                 self.ppudata_rd_delay = PPUDATA_RD_DELAY;
-                value
+                read
             }
             // Write-only registers return the I/O latch.
-            _ => self.io_latch,
+            _ => (0, 0),
         };
-        self.io_latch = value;
-        value
+        self.drive_io(driven, value)
     }
 
     /// Byte at `OAMADDR` as read through `OAMDATA`. Attribute bits 2-4 do
@@ -519,7 +552,7 @@ impl Ppu {
 
     /// Writes register `$2000 + (reg & 7)`.
     pub fn write_register(&mut self, reg: u16, value: u8, cart: &mut Cartridge) {
-        self.io_latch = value;
+        self.drive_io(0xFF, value);
         match reg & 7 {
             0 => {
                 self.ctrl = value;
@@ -1225,6 +1258,30 @@ impl Ppu {
                 self.bus_latch = self.bg_fetch_addr((self.dot + 7) % 8 / 2) as u8;
                 self.bus_data = 0;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Ppu {
+    /// Saves what NES save state version 9 added after the cartridge:
+    /// the age of each I/O latch bit (frames since it was driven, capped
+    /// at 255).
+    pub(crate) fn save_v9(&self, w: &mut StateWriter) {
+        for &refresh in &self.io_refresh {
+            w.write_u8(self.frame.saturating_sub(refresh).min(255) as u8);
+        }
+    }
+
+    /// Loads what [`Ppu::save_v9`] saved, after [`Snapshot::load`].
+    /// `None` (older states) takes every I/O latch bit as just driven.
+    pub(crate) fn load_v9(&mut self, r: Option<&mut StateReader<'_>>) -> Result<(), StateError> {
+        let mut ages = [0; 8];
+        if let Some(r) = r {
+            r.read_array_into(&mut ages)?;
+        }
+        for (refresh, age) in self.io_refresh.iter_mut().zip(ages) {
+            *refresh = self.frame.saturating_sub(u64::from(age));
         }
         Ok(())
     }

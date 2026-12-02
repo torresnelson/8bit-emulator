@@ -679,6 +679,50 @@ fn status_low_bits_come_from_io_latch() {
     assert_eq!(ppu.read_register(0, &mut cart), 0xA5);
 }
 
+/// Runs the PPU until `frames` more vblanks have started.
+fn tick_frames(ppu: &mut Ppu, cart: &mut Cartridge, frames: u64) {
+    let target = ppu.frame_count() + frames;
+    while ppu.frame_count() < target {
+        ppu.tick(cart);
+    }
+}
+
+#[test]
+fn io_latch_bits_decay_unless_driven() {
+    // blargg's `ppu_open_bus` readme: bits not refreshed decay to 0;
+    // a `PPUSTATUS` read drives (refreshes) bits 5-7 only.
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(2, 0xFF, &mut cart);
+    tick_frames(&mut ppu, &mut cart, ppu::IO_DECAY_FRAMES);
+    assert_eq!(ppu.read_register(0, &mut cart), 0xFF, "not decayed yet");
+    tick_frames(&mut ppu, &mut cart, 1);
+    // The vblank flag is set: bit 7 driven 1, bits 5-6 driven 0, bits
+    // 0-4 decayed.
+    assert_eq!(ppu.read_register(2, &mut cart), 0x80);
+    // Reads of write-only registers refresh nothing.
+    ppu.write_register(2, 0xFF, &mut cart);
+    tick_frames(&mut ppu, &mut cart, 2);
+    assert_eq!(ppu.read_register(3, &mut cart), 0xFF);
+    let flags = ppu.read_register(2, &mut cart) & 0xE0;
+    tick_frames(&mut ppu, &mut cart, 2);
+    // Bits 0-4 last driven by the write 4 frames ago: decayed.
+    assert_eq!(ppu.read_register(0, &mut cart), flags, "bits 5-7 refreshed");
+}
+
+#[test]
+fn palette_reads_refresh_only_their_six_bits() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x3F01);
+    ppu.write_register(7, 0x3F, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F01);
+    ppu.write_register(2, 0xC0, &mut cart);
+    tick_frames(&mut ppu, &mut cart, 2);
+    assert_eq!(ppu.read_register(7, &mut cart), 0xFF, "bits 6-7 open bus");
+    tick_frames(&mut ppu, &mut cart, 2);
+    // Bits 6-7 last driven by the write 4 frames ago: decayed.
+    assert_eq!(ppu.read_register(0, &mut cart), 0x3F);
+}
+
 #[test]
 fn loopy_register_sequence_from_nesdev_wiki() {
     // NESdev wiki "PPU scrolling", summary example.

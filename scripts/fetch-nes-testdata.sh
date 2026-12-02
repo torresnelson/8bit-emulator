@@ -29,12 +29,14 @@
 #   sprite_overflow
 #             blargg's `sprite_overflow_tests` (5 files) into
 #             testdata/sprite_overflow_tests/.
+#   ppu_open_bus
+#             blargg's `ppu_open_bus.nes` into testdata/ppu_open_bus/.
 #   accuracycoin
 #             100thCoin's AccuracyCoin.nes (MIT, from
 #             github.com/100thCoin/AccuracyCoin) into
 #             testdata/accuracycoin/.
-# With no arguments, fetches all nine. Existing files are kept. The
-# files of the last six targets are checked against SHA-256 sums.
+# With no arguments, fetches all ten. Existing files are kept. The
+# files of the last seven targets are checked against SHA-256 sums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -71,7 +73,7 @@ fetch_checked() {
 }
 
 [ "$#" -eq 0 ] && set -- nestest apu_test mmc3 cpu_interrupts ppu_vbl_nmi \
-  dmc_dma sprite_hit sprite_overflow accuracycoin
+  dmc_dma sprite_hit sprite_overflow ppu_open_bus accuracycoin
 for arg in "$@"; do
   case $arg in
     nestest)
@@ -145,6 +147,10 @@ db3199bc1b0bdc07a316b3ab999d8fd8bb361456d2154e364c132cb06a26a10f  sprdma_and_dmc
 2252ec8fc35932b408f409ef9b6863edf084aa871fc10ad180b0ac4c2468ef8c  3.Timing.nes
 aebf2199344321465ae0d8dcd81f6c528c7f661f31f1814711365b4e573a8263  4.Obscure.nes
 cf994454219696de82794f0b84f2bd63458444d12a1171c85bba8697ab94acb4  5.Emulator.nes"
+      ;;
+    ppu_open_bus)
+      fetch_checked testdata/ppu_open_bus "$url/ppu_open_bus" "\
+d4208a3ff6340532dd0fced7f9d408d5b6585853a0ddc9c1f64ee1722ef08e67  ppu_open_bus.nes"
       ;;
     accuracycoin)
       fetch_checked testdata/accuracycoin "$accuracycoin_url" "\

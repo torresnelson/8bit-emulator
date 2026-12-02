@@ -50,6 +50,7 @@ crates/
     tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
     tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma
     tests/sprite_test.rs   blargg sprite_hit_tests and sprite_overflow_tests runners
+    tests/ppu_open_bus.rs  blargg ppu_open_bus runner (PPU I/O latch decay)
     tests/accuracycoin.rs  AccuracyCoin runner (one test per menu page)
     tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
@@ -269,7 +270,7 @@ wc -l testdata/nestest/nestest.log   # 8991
 Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
 pinned mirror below; it also fetches `apu_test`, `mmc3`,
 `cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma`, `sprite_hit`,
-`sprite_overflow` and `accuracycoin` without arguments). Mirror if those hosts are down:
+`sprite_overflow`, `ppu_open_bus` and `accuracycoin` without arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -594,6 +595,18 @@ scripts/fetch-nes-testdata.sh sprite_hit sprite_overflow
 cargo test --release -p nes-core --test sprite_test -- --nocapture
 ```
 
+blargg's `ppu_open_bus` (same commit, SHA-256 checked) feeds
+`crates/nes-core/tests/ppu_open_bus.rs` and passes: each bit of the
+PPU's I/O latch decays to 0 when nothing drives it for more than 3
+frames, and a register read refreshes only the bits it drives (bits
+5-7 for `PPUSTATUS`, 0-5 for a palette read, none for write-only
+registers).
+
+```sh
+scripts/fetch-nes-testdata.sh ppu_open_bus
+cargo test --release -p nes-core --test ppu_open_bus -- --nocapture
+```
+
 The `dmc_tests` ROMs of that repository are not run: they only play
 sounds for a listener to judge.
 
@@ -607,7 +620,7 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 147 pass and 5 are known
+tests that only print the power-on state): 148 pass and 4 are known
 failures; none needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
@@ -624,7 +637,7 @@ frames, 3.7 s).
 | APU Tests (13) | 9 | 9 | |
 | CPU Behavior 2 (14) | 8 | 8 | |
 | Power On State (15) | 5 DRAW | 5 | |
-| PPU Behavior (16) | 5 | 4 | PPU Register Open Bus (5: no IO bus decay) |
+| PPU Behavior (16) | 5 | 5 | |
 | PPU VBlank Timing (17) | 7 | 7 | |
 | Sprite Evaluation (18) | 8 | 8 | |
 | PPU Misc. (19) | 7 | 3 | Address `$2004` behavior (4), `$2007` read w/ rendering (2), `$2004` and `$2007` Stress Tests (2) |
@@ -757,7 +770,7 @@ Limitations:
   dot after it lands, a fixed stand-in for the hardware's 2-3 dot,
   alignment-dependent delay, and `OAMDATA` reads during rendering only
   return the OAM bus on dots 321-340.
-- Not modeled: PPU open-bus decay (`ppu_open_bus` fails), the power-up
+- Not modeled: the power-up
   register warm-up period, color emphasis bits, writes to
   `OAMDATA`/`PPUDATA` during rendering and PAL timing.
 

@@ -216,7 +216,11 @@ pub struct Ppu {
     /// AccuracyCoin's "Frozen OAM2 Increment" and "Misaligned OAM2
     /// Address" dot counts).
     pipeline_rendering: bool,
-    /// `pipeline_rendering` of the previous dot.
+    /// `pipeline_rendering` of the previous dot. The background fetches
+    /// and shifters see rendering changes through it, one dot after the
+    /// sprite logic: the NESdev wiki ("PPU signals") lists their clock,
+    /// "Handle background", as disabled in forced blank "with a 1-dot
+    /// delay". AccuracyCoin's "BG Serial In" needs this extra dot.
     last_rendering: bool,
     /// OAM row (8 bytes) that the next rendered dot overwrites with row
     /// 0, after rendering was turned off on a rendered line.
@@ -614,8 +618,8 @@ impl Ppu {
         if visible || pre_render {
             self.oam_corruption(dot, rendering);
         }
-        self.last_rendering = rendering;
-        if rendering && (visible || pre_render) {
+        let bg_rendering = core::mem::replace(&mut self.last_rendering, rendering);
+        if bg_rendering && (visible || pre_render) {
             self.background_fetch(dot, pre_render, cart);
         }
         if visible && (1..=256).contains(&dot) {
@@ -695,11 +699,16 @@ impl Ppu {
         table + u16::from(self.nt_latch) * 16 + fine_y
     }
 
+    /// One background shift. The pattern shifters shift in a constant
+    /// 0 (low plane) and 1 (high plane), and the attribute shifters the
+    /// 1-bit attribute latches, which bit 0 of each holds (NESdev wiki,
+    /// "PPU rendering"). A reload replaces the low byte every 8 shifts,
+    /// so the constants only show when toggling rendering skips one.
     fn shift_background(&mut self) {
         self.bg_shift_lo <<= 1;
-        self.bg_shift_hi <<= 1;
-        self.at_shift_lo <<= 1;
-        self.at_shift_hi <<= 1;
+        self.bg_shift_hi = (self.bg_shift_hi << 1) | 1;
+        self.at_shift_lo = (self.at_shift_lo << 1) | (self.at_shift_lo & 1);
+        self.at_shift_hi = (self.at_shift_hi << 1) | (self.at_shift_hi & 1);
     }
 
     fn load_background_shifters(&mut self) {

@@ -1044,6 +1044,51 @@ fn rendering_disabled_shows_backdrop() {
 }
 
 #[test]
+fn skipped_reloads_show_the_shifters_serial_inputs() {
+    // A blank nametable whose attributes all pick palette 3. Turning
+    // rendering off for dots 104-121 skips the reloads at 105, 113 and
+    // 121, leaving 14 shifts between the reloads at 97 and 129, so after
+    // the one at 129 the high byte holds 6 of the constants shifted in:
+    // pattern 0 => low plane, 1 => high plane, and the attribute
+    // latches' palette 3 (NESdev wiki, "PPU rendering"; AccuracyCoin "BG
+    // Serial In").
+    let (mut ppu, mut cart) = render_setup(0);
+    for addr in 0x23C0..0x2400 {
+        ppu.vram_write(addr, 0xFF, &mut cart);
+    }
+    ppu.vram_write(0x3F0E, GREEN, &mut cart);
+    ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+    render(&mut ppu, &mut cart);
+    // The background pipeline sees each write 2 dots after it lands.
+    tick_until(&mut ppu, &mut cart, 10, 102);
+    ppu.write_register(1, 0, &mut cart);
+    tick_until(&mut ppu, &mut cart, 10, 120);
+    ppu.write_register(1, mask::SHOW_BG | mask::BG_LEFT, &mut cart);
+    tick_until(&mut ppu, &mut cart, 11, 0);
+    let line: Vec<u8> = (128..138).map(|x| pixel(&ppu, x, 10)).collect();
+    let mut expected = [BACKDROP; 10];
+    expected[2..8].fill(GREEN);
+    assert_eq!(line, expected);
+}
+
+#[test]
+fn ppumask_reaches_the_background_pipeline_two_dots_late() {
+    // Coarse X increments at dot 8 (the tiles of dots 328 and 336 left
+    // it at 2). A `PPUMASK` write landing on dot 6 stops it, one on dot
+    // 7 does not.
+    let (mut ppu, mut cart) = render_setup(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    render(&mut ppu, &mut cart);
+    for (line, dot, coarse_x) in [(10, 6, 2), (12, 7, 3)] {
+        tick_until(&mut ppu, &mut cart, line, dot);
+        ppu.write_register(1, 0, &mut cart);
+        tick_until(&mut ppu, &mut cart, line, 20);
+        assert_eq!(ppu.vram_addr() & 0x1F, coarse_x, "write on dot {dot}");
+        ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    }
+}
+
+#[test]
 fn background_tile_and_fine_scroll() {
     let (mut ppu, mut cart) = render_setup(0);
     // Tile 1 at column 2, row 3 => pixels x 16-23, y 24-31.

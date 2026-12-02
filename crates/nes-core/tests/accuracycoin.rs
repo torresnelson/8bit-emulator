@@ -428,9 +428,7 @@ const BG_EVAL_PAGE: Page = Page {
     tests: &[
         ("Attributes As Tiles", 0x481, Expect::Pass),
         ("Stale BG Shift Registers", 0x483, Expect::Pass),
-        // Error 2: "Background shift registers should bring in a 1
-        // into bit 0 when shifted."
-        ("BG Serial In", 0x487, Expect::Fail(0x0A)),
+        ("BG Serial In", 0x487, Expect::Pass),
         // Error 2: "A well timed read from $2007 should be able to
         // affect the PPU Address Bus during the background read
         // cadence, reading a bit plane from an unintended address."

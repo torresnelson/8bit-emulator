@@ -1,5 +1,6 @@
 //! Shared runner for blargg's NES test ROMs that report through PRG
-//! RAM, used by `interrupt_test.rs` and `dmc_dma_test.rs`.
+//! RAM, used by `interrupt_test.rs`, `dmc_dma_test.rs` and
+//! `accuracycoin.rs`.
 //!
 //! `$6001-$6003` hold `DE B0 61` once the result is valid, `$6000` is
 //! `$80` while running and the result code when done (0 = passed), and

@@ -48,7 +48,8 @@ crates/
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
-    tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma, AccuracyCoin
+    tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma
+    tests/accuracycoin.rs  AccuracyCoin runner (one test per menu page)
     tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
     examples/nestest.rs    run any .nes in nestest automation mode
@@ -578,28 +579,60 @@ cargo test --release -p nes-core --test dmc_dma_test -- --nocapture
 The `dmc_tests` ROMs of that repository are not run: they only play
 sounds for a listener to judge.
 
-The same runner plays 100thCoin's AccuracyCoin (MIT,
-`github.com/100thCoin/AccuracyCoin`, pinned commit, SHA-256 checked;
-`scripts/fetch-nes-testdata.sh accuracycoin`), whose answer keys were
-measured on an RP2A03G console. It drives the menu with the
-controller to run the "APU Registers and DMA tests" page and reads
-each result byte from RAM: 10 of 10 pass, `Explicit DMA Abort` among
-them (a `$4015` stop takes effect 2 or 3 cycles after the write, and
-one landing on a DMC DMA's halt cycle cuts it to that 1 cycle),
-`DMC DMA Bus Conflicts` (a DMA read while the CPU is halted on
-`$40xx` also reads register `$4000 | (addr & $1F)`) and
-`DMA + $2002 Read` (a `$4015` read clears the frame IRQ flag only
-when the next get cycle starts, which its `SLO $4015,X` parity sync
-relies on). It also runs the "APU Tests" page (13 Right taps): the
-length counter, length table, frame counter IRQ, 4-step and 5-step
-and DMC tests pass (the frame IRQ flag reads as set on cycles 29828
-and 29829 even with IRQs inhibited, without raising an IRQ), and so
-do `Controller Strobing` (a `$4016` write reaches the pads at the
-start of the next put cycle) and `Controller Clocking` (`$05`, the
-NES double-read: back-to-back reads of a port clock the pad once);
-`APU Register Activation` is marked to be skipped, since
-its OAM DMA from page `$40` while executing at `$3FFE` runs the CPU
-into a `JAM` here.
+`crates/nes-core/tests/accuracycoin.rs` plays 100thCoin's
+AccuracyCoin (MIT, `github.com/100thCoin/AccuracyCoin`, pinned commit,
+SHA-256 checked; `scripts/fetch-nes-testdata.sh accuracycoin`), whose
+answer keys were measured on an RP2A03G console. It drives the menu
+with the controller, one `accuracycoin_*` test per menu page: Right
+taps select the page, A on its header runs every test on it, and the
+runner reads each result byte from RAM. Every result is pinned
+exactly (a pass, a pass with a given success code, or a known failure
+with its error code), so a fix or a regression changes a test's
+expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
+tests that only print the power-on state): 127 pass and 25 are known
+failures; none needs to be skipped. The whole runner takes about 4 s
+in release; "PPU VBlank Timing" is the slowest page (about 1430
+frames, 3.7 s).
+
+| Page (index) | Tests | Pass | Known failures (error code) |
+|--------------|-------|------|-----------------------------|
+| CPU Behavior (0) | 9 | 9 | |
+| Addressing mode wraparound (1) | 6 | 6 | |
+| Unofficial SLO, RLA, SRE, RRA, *AX, DCP, ISC (2-8) | 52 | 52 | |
+| Unofficial SH* (9) | 6 | 1 | SHA `$93` and `$9F`, SHS, SHY, SHX (7: wrong target address when RDY goes low 2 cycles before the write) |
+| Unofficial Immediates (10) | 8 | 8 | |
+| CPU Interrupts (11) | 3 | 2 | Interrupt flag latency (A: a branch polls interrupts before its cycle 3) |
+| APU Registers and DMA tests (12) | 10 | 10 | |
+| APU Tests (13) | 9 | 9 | |
+| CPU Behavior 2 (14) | 8 | 8 | |
+| Power On State (15) | 5 DRAW | 5 | |
+| PPU Behavior (16) | 5 | 3 | PPU Register Open Bus (5: no IO bus decay), Palette RAM Quirks (6: greyscale palette reads) |
+| PPU VBlank Timing (17) | 7 | 7 | |
+| Sprite Evaluation (18) | 8 | 3 | `$2002` flag timing (1), Suddenly Resize Sprite (4), Arbitrary Sprite zero (2), Misaligned OAM behavior (1), OAM Corruption (2) |
+| PPU Misc. (19) | 7 | 3 | Address `$2004` behavior (4), `$2007` read w/ rendering (2), `$2004` and `$2007` Stress Tests (2) |
+| Advanced Background Evaluation (20) | 5 | 1 | Stale BG Shift Registers (3), BG Serial In, ALE + Read, Hybrid Addresses (2) |
+| Advanced Sprite Evaluation (21) | 4 | 0 | Sprites On Scanline 0 (2), Stale Sprite Shift Regs (3), Frozen OAM2 Increment (2), Misaligned OAM2 Address (3) |
+
+Notes on the passing DMA and APU pages: `Explicit DMA Abort` needs a
+`$4015` stop to take effect 2 or 3 cycles after the write, and one
+landing on a DMC DMA's halt cycle cuts it to that 1 cycle;
+`DMC DMA Bus Conflicts` a DMA read while the CPU is halted on `$40xx`
+also reading register `$4000 | (addr & $1F)`; `DMA + $2002 Read` a
+`$4015` read clearing the frame IRQ flag only when the next get cycle
+starts; `Implicit DMA Abort` gives `$09` (pre-mid-1990 CPU, the
+default `CpuRevision`) or `$05` with `CpuRevision::LateGOrH`. The frame
+IRQ flag reads as set on cycles 29828 and 29829 even with IRQs
+inhibited; `Controller Strobing` needs a `$4016` write to reach the
+pads at the start of the next put cycle and `Controller Clocking`
+(`$05`) the NES double-read, back-to-back reads of a port clocking the
+pad once. `APU Register Activation` (`$09`) runs an OAM DMA from page
+`$40` while executing at `$3FFE`. "PPU Read Buffer" passes with `$41`,
+success code G (a revision G or earlier PPU).
+
+```sh
+scripts/fetch-nes-testdata.sh accuracycoin
+cargo test --release -p nes-core --test accuracycoin -- --nocapture
+```
 
 Headless rendering, handy for debugging and for recording test hashes:
 

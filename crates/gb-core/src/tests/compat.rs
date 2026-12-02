@@ -144,6 +144,35 @@ fn compatibility_mode_renders_through_palette_ram() {
 }
 
 #[test]
+fn compatibility_mode_blank_background_uses_palette_ram() {
+    let colors = colors(66);
+    let rgb = |i: usize| rgb555_to_rgb888(colors[i]);
+    let mut ppu = Ppu::new(false);
+    ppu.load_compat_palettes(&colors);
+    // LCDC bit 0 clear: BG and window draw color 0, which BGP `$E7`
+    // maps to shade 3 -> BG palette 0 color 3 (SameBoy, Gambatte).
+    ppu.write_register(0xFF47, 0xE7);
+    ppu.write_register(0xFF40, 0x92);
+    solid_tile(&mut ppu, 0x8000, 1, 1);
+    ppu.write_vram(0x9800, 1);
+    render_to_line(&mut ppu, 0);
+    assert_eq!(pixel(&ppu, 0, 0), rgb(8 + 3));
+    assert_eq!(pixel(&ppu, 159, 0), rgb(8 + 3));
+    // A DMG goes through BGP too.
+    let mut dmg = Ppu::new(false);
+    dmg.write_register(0xFF47, 0xE7);
+    dmg.write_register(0xFF40, 0x92);
+    render_to_line(&mut dmg, 0);
+    assert_eq!(pixel(&dmg, 0, 0), DMG_GREEN[3]);
+}
+
+#[test]
+fn compatibility_mode_starts_with_a_white_frame() {
+    let gb = GameBoy::with_model(&titled(0x01, 0x14, b'K'), Model::Cgb).unwrap();
+    assert!(gb.framebuffer().iter().all(|&px| px == 0xFFFFFF));
+}
+
+#[test]
 fn compatibility_palettes_survive_a_state_round_trip() {
     let rom = titled(0x01, 0x14, b'K');
     let mut gb = GameBoy::with_model(&rom, Model::Cgb).unwrap();

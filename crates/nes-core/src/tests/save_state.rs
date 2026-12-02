@@ -110,7 +110,9 @@ fn save_state_replays_identically() {
 }
 
 /// `state` (current version) rewritten in the layout of `version` 1
-/// to 4: version 4 lacked the `$4016` output register (a `u8` after the
+/// to 5: version 5 lacked the internal data bus (a `u8` after the
+/// `$4016` output register; the running machine's equals its open bus,
+/// which older layouts load it from), version 4 lacked the `$4016` output register (a `u8` after the
 /// DMC disable delay; the running machine's is 0, like its OUT0, so
 /// the older layouts' derived value matches), version 3 lacked the DMC disable delay (a `u8` after the
 /// `PPUDATA` flag), version 2 stored DMC stall cycles (a `u32`, always
@@ -123,8 +125,13 @@ fn downgrade(state: &[u8], version: u16) -> Vec<u8> {
     let dmc = cpu_end + 2 + RAM_SIZE + 3;
     assert_eq!(state[dmc..dmc + 4], [0; 4], "nothing pending at the save");
     assert_eq!(state[dmc + 4], 0, "`$4016` register");
+    assert_eq!(state[dmc + 5], state[dmc - 3], "internal bus = open bus");
     let mut old = state.to_vec();
     old[8..10].copy_from_slice(&version.to_le_bytes());
+    old.remove(dmc + 5);
+    if version == 5 {
+        return old;
+    }
     old.remove(dmc + 4);
     if version == 4 {
         return old;
@@ -141,10 +148,10 @@ fn downgrade(state: &[u8], version: u16) -> Vec<u8> {
 }
 
 #[test]
-fn version_1_to_4_states_still_load() {
+fn version_1_to_5_states_still_load() {
     let nes = running_nes();
     let state = nes.save_state();
-    for version in [1, 2, 3, 4] {
+    for version in [1, 2, 3, 4, 5] {
         let mut loaded = Nes::from_ines(&rom()).unwrap();
         loaded.load_state(&downgrade(&state, version)).unwrap();
         // The derived values match what the running machine had.

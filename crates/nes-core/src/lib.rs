@@ -115,8 +115,9 @@ pub const WRITE_DOT: u32 = 1;
 /// whether the last cycle read `PPUDATA`, in place of the DMC stall
 /// cycles, version 4 the DMC's `$4015` disable delay, version 5 the
 /// `$4016` output register (a write reaches the controllers on the next
-/// put cycle); versions 1 to 4 still load.
-pub const SAVE_STATE_VERSION: u16 = 5;
+/// put cycle), version 6 the 2A03's internal data bus (bit 5 of
+/// `$4015` reads); versions 1 to 5 still load.
+pub const SAVE_STATE_VERSION: u16 = 6;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -197,8 +198,16 @@ pub struct NesBus {
     pub ppu: Ppu,
     pub controllers: [Controller; 2],
     pub apu: Apu,
-    /// Last value driven on the data bus, returned for unmapped reads.
+    /// Last value driven on the external data bus, returned for
+    /// unmapped reads. A CPU read of `$4015` leaves it alone: that
+    /// register sits on the 2A03's internal bus only.
     open_bus: u8,
+    /// Last value on the 2A03's internal data bus, the source of bit 5
+    /// of a `$4015` read. Every CPU read and write sets it, `$4015`
+    /// reads included; a DMA read conflicting with `$4015` does not
+    /// (AccuracyCoin's "Internal Data Bus"). Without that conflict its
+    /// bit 5 always equals `open_bus`'s.
+    internal_bus: u8,
     /// Page written to `$4014`: an OAM DMA waits to halt the CPU.
     dma_page: Option<u8>,
     /// The DMC wants a sample byte: a DMC DMA is requested or running.
@@ -252,6 +261,7 @@ impl NesBus {
             controllers: [Controller::new(); 2],
             apu: Apu::new(),
             open_bus: 0,
+            internal_bus: 0,
             dma_page: None,
             dmc_dma: false,
             dma_halt: false,
@@ -298,7 +308,7 @@ impl NesBus {
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)],
             0x2000..=0x3FFF => self.ppu.peek_register(addr),
-            0x4015 => (self.open_bus & 0x20) | self.apu.peek_status(),
+            0x4015 => (self.internal_bus & 0x20) | self.apu.peek_status(),
             0x4000..=0x5FFF => self.open_bus,
             _ => self.cartridge.cpu_read(addr).unwrap_or(self.open_bus),
         }
@@ -405,10 +415,17 @@ impl NesBus {
                 self.ppu.read_register(addr, &mut self.cartridge)
             }
             0x4016 | 0x4017 => self.read_port(addr),
-            0x4015 => (self.open_bus & 0x20) | self.apu.read_status(),
+            0x4015 => (self.internal_bus & 0x20) | self.apu.read_status(),
             _ => self.peek(addr),
         };
-        self.open_bus = value;
+        // `$4015` is read over the internal bus only; the external bus
+        // keeps its value (NESdev wiki, "APU": "the returned value
+        // cannot be seen by the cartridge and so the value does not
+        // affect open bus").
+        if addr != 0x4015 {
+            self.open_bus = value;
+        }
+        self.internal_bus = value;
         value
     }
 
@@ -478,9 +495,13 @@ impl NesBus {
         let last = core::mem::replace(&mut self.dma_last_read, internal);
         match internal {
             0x4015 => {
-                let status = (self.open_bus & 0x20) | self.apu.read_status();
+                let status = (self.internal_bus & 0x20) | self.apu.read_status();
                 if internal != addr {
+                    // The external byte reaches the external bus only:
+                    // the 2A03 reads `$4015` over its internal bus.
+                    let internal_bus = self.internal_bus;
                     self.read_cycle(addr);
+                    self.internal_bus = internal_bus;
                 }
                 status
             }
@@ -497,6 +518,7 @@ impl NesBus {
                     self.read_cycle(addr)
                 };
                 self.open_bus = (bus & 0xE0) | port;
+                self.internal_bus = self.open_bus;
                 self.open_bus
             }
             _ => self.read_cycle(addr),
@@ -549,6 +571,7 @@ impl NesBus {
                 } else {
                     self.sync_ppu(WRITE_DOT);
                     self.open_bus = oam.value;
+                    self.internal_bus = oam.value;
                     self.ppu.write_oam(oam.value);
                 }
                 oam.count += 1;
@@ -568,6 +591,7 @@ impl Bus for NesBus {
     fn write(&mut self, addr: u16, value: u8) {
         self.start_cycle();
         self.open_bus = value;
+        self.internal_bus = value;
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)] = value,
             0x2000..=0x3FFF => {
@@ -676,6 +700,12 @@ impl NesBus {
         } else {
             None
         };
+        // Before version 6 both buses were one latch.
+        self.internal_bus = if version >= 6 {
+            r.read_u8()?
+        } else {
+            self.open_bus
+        };
         ensure(start_delay <= 3, "DMC start delay")?;
         ensure(disable_delay <= 3, "DMC disable delay")?;
         self.dmc_dma = dmc_dma;
@@ -724,6 +754,8 @@ impl Snapshot for NesBus {
         w.write_u8(self.apu.dmc_disable_delay());
         // Version 5.
         w.write_u8(self.out_register);
+        // Version 6.
+        w.write_u8(self.internal_bus);
         self.ppu.save(w);
         self.apu.save(w);
         for pad in &self.controllers {

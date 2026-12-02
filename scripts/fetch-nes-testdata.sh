@@ -18,8 +18,12 @@
 #   ppu_vbl_nmi
 #             blargg's `ppu_vbl_nmi` single ROMs (10 files) into
 #             testdata/ppu_vbl_nmi/.
-# With no arguments, fetches all five. Existing files are kept. The
-# files of the last two targets are checked against SHA-256 sums.
+#   dmc_dma   blargg's `dmc_dma_during_read4` (5 files) and
+#             `sprdma_and_dmc_dma` (2 files) into
+#             testdata/dmc_dma_during_read4/ and
+#             testdata/sprdma_and_dmc_dma/.
+# With no arguments, fetches all six. Existing files are kept. The
+# files of the last three targets are checked against SHA-256 sums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -53,7 +57,8 @@ fetch_checked() {
   (cd "$dir" && sha256sum -c --quiet <<<"$sums")
 }
 
-[ "$#" -eq 0 ] && set -- nestest apu_test mmc3 cpu_interrupts ppu_vbl_nmi
+[ "$#" -eq 0 ] && set -- nestest apu_test mmc3 cpu_interrupts ppu_vbl_nmi \
+  dmc_dma
 for arg in "$@"; do
   case $arg in
     nestest)
@@ -91,6 +96,18 @@ dd98856130078844e3aa4bd95a9be8ab501ea84c089f1d8ad49a1b20af4b3a80  02-vbl_set_tim
 1d2a4093091c8e58a7f99d6a3531bbc6346b52cfc59bcb17ca04c1f2376cf2fc  08-nmi_off_timing.nes
 1ac04283021ddd9294cc74ee709c55e20a350dc4815c15a8a93b3654837e858d  09-even_odd_frames.nes
 7217d2d172ce11ad45c4da40c2f22201cf0eb758bc2cd8dd39d2cf0a7d4ca83e  10-even_odd_timing.nes"
+      ;;
+    dmc_dma)
+      fetch_checked testdata/dmc_dma_during_read4 \
+        "$url/dmc_dma_during_read4" "\
+a2e0fa3f6f155cbe0b8c9517b2f6a57f1fd68f13711c11d6d2fe5676c522d7b2  dma_2007_read.nes
+54c75d491c685fb4cfff281bcf3e199a41e95f6c523e2b0607d67ba039f19f84  dma_2007_write.nes
+c6af72e11c197b449129921a9992db2351d9121bb593b3d0ab71895b646b0ebe  dma_4016_read.nes
+779e6e7db863a7405a3dda8723b8517a23d271e78ce4802970fb0a7d3039ce6b  double_2007_read.nes
+bc5281ca3f12a6d0ac9fe1a5e727ecc3cac5fc6a47f45ac130d644f0dbd522cf  read_write_2007.nes"
+      fetch_checked testdata/sprdma_and_dmc_dma "$url/sprdma_and_dmc_dma" "\
+db3199bc1b0bdc07a316b3ab999d8fd8bb361456d2154e364c132cb06a26a10f  sprdma_and_dmc_dma.nes
+3789f5134b0561b4344e3f4ce08b4d2a416f67435e083917a80d87fdb9d3583c  sprdma_and_dmc_dma_512.nes"
       ;;
     *)
       echo "unknown argument: $arg" >&2

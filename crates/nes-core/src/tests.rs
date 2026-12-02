@@ -1244,7 +1244,7 @@ fn oam_dma_copies_page_from_oamaddr() {
     }
     nes.bus.write(0x2003, 0x10);
     nes.bus.write(0x4014, 0x02);
-    // The copy runs when the current instruction finishes, in Nes::step.
+    // The copy runs when the next instruction reads, in Nes::step.
     assert_eq!(nes.bus.ppu.oam()[0x10], 0x00);
     nes.step().unwrap();
     let oam = nes.bus.ppu.oam();
@@ -1257,25 +1257,80 @@ fn oam_dma_copies_page_from_oamaddr() {
 
 #[test]
 fn oam_dma_stalls_513_or_514_cycles() {
-    // The DMA halts the CPU on the cycle after the write; reads need an
-    // even ("get") cycle, so an even halt cycle costs an alignment cycle.
+    // The DMA halts the CPU on its next read, the following opcode
+    // fetch; reads need an even ("get") cycle, so an even halt cycle
+    // costs an alignment cycle. The stall counts in the step of the
+    // halted instruction.
     let program = [
         0xA9, 0x02, // LDA #$02       cycles 7 -> 9
-        0x8D, 0x14, 0x40, // STA $4014  -> 13, halt on 13: +513
-        0xEA, // NOP                  -> 528
-        0x8D, 0x14, 0x40, // STA $4014  -> 532, halt on 532: +514
+        0x8D, 0x14, 0x40, // STA $4014  -> 13
+        0xEA, // NOP: halt on 13, +513 -> 528
+        0x8D, 0x14, 0x40, // STA $4014  -> 532
+        0xEA, // NOP: halt on 532, +514
     ];
     let mut nes = nes_with(ines(1, 1, 0, 0), &program);
     assert_eq!(nes.step().unwrap(), 2);
-    assert_eq!(nes.step().unwrap(), 4 + 513, "DMA halting on an odd cycle");
-    assert_eq!(nes.cpu.cycles, 13 + 513);
-    assert_eq!(nes.step().unwrap(), 2);
-    assert_eq!(nes.step().unwrap(), 4 + 514, "DMA halting on an even cycle");
-    assert_eq!(nes.cpu.cycles, 532 + 514);
+    assert_eq!(nes.step().unwrap(), 4);
+    assert_eq!(nes.step().unwrap(), 2 + 513, "DMA halting on an odd cycle");
+    assert_eq!(nes.cpu.cycles, 15 + 513);
+    assert_eq!(nes.step().unwrap(), 4);
+    assert_eq!(nes.step().unwrap(), 2 + 514, "DMA halting on an even cycle");
+    assert_eq!(nes.cpu.cycles, 534 + 514);
     // The PPU ran through the stall too.
     let dots = (nes.cpu.cycles * 3) as u32;
     let ppu = &nes.bus.ppu;
     assert_eq!(u32::from(ppu.scanline()) * 341 + u32::from(ppu.dot()), dots);
+}
+
+#[test]
+fn dmc_dma_halts_a_ppudata_read_and_repeats_it() {
+    // Starting the DMC requests its first byte in the second APU cycle
+    // after the `$4015` write (cycle 12, even: 3 cycles later, on 15).
+    // The DMA halts LDX $2007's read on cycle 16 (a get cycle): halt,
+    // dummy on 17, fetch on 18. The halt cycle reads `$2007` too; the
+    // dummy read right after it is ignored by the busy PPU, and the
+    // real read on 19 returns the byte one read later.
+    let program = [
+        0xA9, 0x10, // LDA #$10      cycles 7-8
+        0x8D, 0x15, 0x40, // STA $4015  9-12
+        0xAE, 0x07, 0x20, // LDX $2007  13-16, +3 DMA
+    ];
+    let mut nes = nes_with(ines(1, 1, 0, 0), &program);
+    for (i, value) in [0x11, 0x22, 0x33].into_iter().enumerate() {
+        nes.bus
+            .ppu
+            .vram_write(0x2000 + i as u16, value, &mut nes.bus.cartridge);
+    }
+    nes.bus.write(0x2006, 0x20);
+    nes.bus.write(0x2006, 0x00);
+    assert_eq!(nes.step().unwrap(), 2);
+    assert_eq!(nes.step().unwrap(), 4);
+    assert_eq!(nes.step().unwrap(), 4 + 3);
+    // Reads: halt -> buffer ($00), dummy ignored, real -> $11.
+    assert_eq!(nes.cpu.x, 0x11);
+    assert_eq!(nes.bus.ppu.vram_addr(), 0x2002);
+    assert_eq!(nes.bus.apu.peek_status() & 0x10, 0, "byte fetched");
+}
+
+#[test]
+fn dmc_dma_halt_reads_controllers_once() {
+    // As above with LDA $4016: of the halt and dummy reads, only the
+    // halt cycle's clocks the controller (back-to-back reads of a port
+    // are one read to it), so the real read sees the second button.
+    let program = [
+        0xA9, 0x10, // LDA #$10
+        0x8D, 0x15, 0x40, // STA $4015
+        0xAD, 0x16, 0x40, // LDA $4016
+    ];
+    let mut nes = nes_with(ines(1, 1, 0, 0), &program);
+    nes.set_buttons(0, buttons::B);
+    nes.bus.write(0x4016, 1);
+    nes.bus.write(0x4016, 0);
+    for _ in 0..3 {
+        nes.step().unwrap();
+    }
+    assert_eq!(nes.cpu.a & 1, 1, "B, the second button");
+    assert_eq!(nes.bus.read(0x4016) & 1, 0, "Select, the third");
 }
 
 #[test]

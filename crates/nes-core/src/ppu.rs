@@ -245,6 +245,12 @@ impl Ppu {
         &self.frame_buffer
     }
 
+    /// The I/O bus latch: what the last register access left on the
+    /// PPU's data bus.
+    pub fn io_latch(&self) -> u8 {
+        self.io_latch
+    }
+
     /// Current VRAM address `v`.
     pub fn vram_addr(&self) -> u16 {
         self.v

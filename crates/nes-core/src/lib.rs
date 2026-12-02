@@ -37,6 +37,17 @@
 //! CPU bus access, so its registers are accessed on the right cycle, and
 //! caught up to the CPU cycle count after each step; its IRQ output is
 //! OR-ed into the CPU IRQ line.
+//!
+//! DMA (NESdev wiki, "DMA"; Mesen 2's `NesCpu::ProcessPendingDma`): an
+//! OAM DMA (`$4014`) or a DMC sample fetch halts the CPU on its next
+//! read cycle, inside the instruction ([`Bus::dma_cycle`]); writes are
+//! never halted. The halt cycle and the dummy and alignment cycles that
+//! follow repeat the CPU's pending read, with its side effects (an
+//! extra `$2007` increment, a `$4015` frame IRQ acknowledge, one extra
+//! controller shift). DMA reads take get cycles and OAM writes put
+//! cycles; a DMC fetch takes 4 cycles after a reload and 3 after a
+//! `$4015` start, and wins a get cycle over OAM DMA (2 more cycles in
+//! the middle of one).
 
 #![no_std]
 
@@ -54,7 +65,7 @@ mod tests;
 use alloc::vec::Vec;
 use core::fmt;
 
-pub use apu::{Apu, CPU_CLOCK_NTSC, DEFAULT_SAMPLE_RATE, DMC_STALL_CYCLES};
+pub use apu::{Apu, CPU_CLOCK_NTSC, DEFAULT_SAMPLE_RATE};
 pub use cartridge::{
     CHR_RAM_SIZE, CHR_UNIT, Cartridge, Format, HEADER_SIZE, Header, Mirroring, PRG_RAM_SIZE,
     PRG_UNIT, TRAINER_SIZE,
@@ -80,7 +91,8 @@ pub const DOTS_PER_CPU_CYCLE: u32 = 3;
 /// has an odd number, counting the first cycle after power-on as 7; one
 /// more for an alignment cycle when it is even. DMA reads happen on
 /// "get" cycles, the even-numbered ones here; blargg's `4-irq_and_dma`
-/// pins the parity.
+/// pins the parity, and `sprdma_and_dmc_dma` the DMC's (see
+/// [`Apu`]'s DMC timer).
 pub const OAM_DMA_CYCLES: u32 = 513;
 /// PPU dots of a CPU cycle that run before the CPU samples its IRQ and
 /// NMI inputs on that cycle. Register reads reach the PPU at the start
@@ -98,9 +110,11 @@ pub const IRQ_SAMPLE_DOT: u32 = 1;
 /// dot), 2 also fails `07-nmi_on_timing`.
 pub const WRITE_DOT: u32 = 1;
 /// Layout version of [`Nes::save_state`]; bump it when the layout
-/// changes. Version 2 added the CPU's NMI line level and poll result;
-/// version 1 states still load.
-pub const SAVE_STATE_VERSION: u16 = 2;
+/// changes. Version 2 added the CPU's NMI line level and poll result,
+/// version 3 a pending DMC DMA request, the DMC's start delay and
+/// whether the last cycle read `PPUDATA`, in place of the DMC stall
+/// cycles; version 1 and 2 states still load.
+pub const SAVE_STATE_VERSION: u16 = 3;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -161,6 +175,17 @@ impl From<mos6502::Error> for Error {
     }
 }
 
+/// An OAM DMA in progress: 256 read/write pairs from `page`.
+#[derive(Debug, Clone, Copy)]
+struct OamDma {
+    page: u8,
+    /// Reads plus writes done so far (0-511); odd while a byte read on
+    /// a get cycle waits for its put cycle.
+    count: u16,
+    /// Byte read, written to OAM on the next put cycle.
+    value: u8,
+}
+
 /// The CPU address space: work RAM, PPU, APU, controllers and the
 /// cartridge.
 #[derive(Debug, Clone)]
@@ -172,17 +197,31 @@ pub struct NesBus {
     pub apu: Apu,
     /// Last value driven on the data bus, returned for unmapped reads.
     open_bus: u8,
-    /// Page written to `$4014`, waiting for [`Nes::step`] to run the DMA.
+    /// Page written to `$4014`: an OAM DMA waits to halt the CPU.
     dma_page: Option<u8>,
-    /// CPU cycles stolen by DMC sample fetches, not yet added to the CPU.
-    dmc_stall: u32,
-    /// Bus accesses (CPU cycles) made by the current instruction.
-    accesses: u32,
+    /// The DMC wants a sample byte: a DMC DMA is requested or running.
+    dmc_dma: bool,
+    /// A DMA still needs its halt cycle (Mesen 2's `_needHalt`).
+    dma_halt: bool,
+    /// The DMC DMA still needs its dummy cycle (`_needDummyRead`).
+    dma_dummy: bool,
+    /// The CPU is halted: the DMA unit runs the cycles.
+    dma_active: bool,
+    /// OAM DMA in progress.
+    oam_dma: Option<OamDma>,
+    /// CPU cycles started in the current instruction: its bus accesses
+    /// and the cycles stolen by DMA.
+    cycle: u32,
+    /// CPU cycle counter when the current instruction started; with
+    /// `cycle` it gives the parity of a DMA cycle.
+    step_start: u64,
+    /// CPU cycle of the last `PPUDATA` read that reached the PPU.
+    ppudata_read: Option<u64>,
     /// PPU dots of the current instruction already clocked by
     /// [`NesBus::sync_ppu_to`].
     ppu_synced: u32,
     /// Set while [`Nes::step`] runs a CPU instruction; direct bus accesses
-    /// from outside (tests, debuggers) and OAM DMA never move the PPU.
+    /// from outside (tests, debuggers) never move the PPU or run DMA.
     in_instruction: bool,
 }
 
@@ -196,24 +235,30 @@ impl NesBus {
             apu: Apu::new(),
             open_bus: 0,
             dma_page: None,
-            dmc_stall: 0,
-            accesses: 0,
+            dmc_dma: false,
+            dma_halt: false,
+            dma_dummy: false,
+            dma_active: false,
+            oam_dma: None,
+            cycle: 0,
+            step_start: 0,
+            ppudata_read: None,
             ppu_synced: 0,
             in_instruction: false,
         }
     }
 
-    /// Catches the PPU up to `dot` dots into the current bus access (0
+    /// Catches the PPU up to `dot` dots into the current CPU cycle (0
     /// for reads, [`WRITE_DOT`] for writes), so a PPU register access
     /// lands on the right dot instead of seeing the PPU as of the previous
-    /// instruction's end. The cycles of earlier accesses and of DMC stalls
-    /// so far are clocked; [`Nes::step`] clocks the rest after the
-    /// instruction.
+    /// instruction's end. The earlier cycles of the instruction, DMA
+    /// cycles included, are clocked; [`Nes::step`] clocks the rest after
+    /// the instruction.
     fn sync_ppu(&mut self, dot: u32) {
         if !self.in_instruction {
             return;
         }
-        let target = self.accesses.saturating_sub(1) + self.dmc_stall;
+        let target = self.cycle.saturating_sub(1);
         self.sync_ppu_to(target * DOTS_PER_CPU_CYCLE + dot);
     }
 
@@ -244,34 +289,51 @@ impl NesBus {
         }
     }
 
-    /// Clocks the APU one CPU cycle and serves its DMC sample fetch, if
-    /// any (the fetch stall is collected in `dmc_stall`).
+    /// Clocks the APU one CPU cycle. When the DMC's sample buffer is
+    /// empty and bytes remain, it requests a DMC DMA, which halts the CPU
+    /// on its next read (NESdev wiki, "APU DMC" and "DMA").
     fn tick_apu(&mut self) {
         self.apu.clock();
-        if let Some(addr) = self.apu.dmc_fetch_address() {
-            let value = self.peek(addr);
-            self.apu.dmc_fill(value);
-            self.dmc_stall += DMC_STALL_CYCLES;
+        if !self.dmc_dma && self.apu.dmc_fetch_address().is_some() {
+            self.dmc_dma = true;
+            self.dma_halt = true;
+            self.dma_dummy = true;
         }
     }
 
-    /// Copies page `page` (`$XX00-$XXFF`) to OAM starting at `OAMADDR`.
-    fn oam_dma(&mut self, page: u8) {
-        let base = u16::from(page) << 8;
-        for offset in 0..=0xFF {
-            let value = self.read(base | offset);
-            self.ppu.write_oam(value);
-        }
-    }
-}
-
-impl Bus for NesBus {
-    fn read(&mut self, addr: u16) -> u8 {
+    /// Starts a CPU cycle: the APU is clocked first, like on the 2A03.
+    fn start_cycle(&mut self) {
         self.tick_apu();
-        self.accesses += 1;
+        self.cycle += 1;
+    }
+
+    /// CPU cycles started so far: the number of the next cycle.
+    fn now(&self) -> u64 {
+        self.step_start + u64::from(self.cycle)
+    }
+
+    /// A read on the current cycle, with its side effects.
+    fn read_cycle(&mut self, addr: u16) -> u8 {
         let value = match addr {
+            // A `PPUDATA` read on the cycle right after another one (an
+            // indexed dummy read then the real one, or a DMA repeating a
+            // read) is ignored: the PPU is still busy with the first, so
+            // its I/O latch comes back and nothing advances. Hardware
+            // ignores it or not depending on the CPU-PPU alignment; this
+            // is Mesen 2's 6-dot window, which gives accepted results in
+            // blargg's `double_2007_read` and `dma_2007_read`.
+            0x2000..=0x3FFF
+                if addr & 7 == 7
+                    && self.in_instruction
+                    && self.ppudata_read.is_some_and(|c| c + 2 == self.now()) =>
+            {
+                self.ppu.io_latch()
+            }
             0x2000..=0x3FFF => {
                 self.sync_ppu(0);
+                if addr & 7 == 7 && self.in_instruction {
+                    self.ppudata_read = Some(self.now() - 1);
+                }
                 self.ppu.read_register(addr, &mut self.cartridge)
             }
             // Only bit 0 is driven (standard pads); bits 5-7 are open bus.
@@ -284,9 +346,65 @@ impl Bus for NesBus {
         value
     }
 
+    /// The CPU's read of `addr` repeated on a halt, dummy or alignment
+    /// cycle of a DMA. Every repeat reaches the PPU and `$4015`, but the
+    /// controller ports see back-to-back reads as one (their clock comes
+    /// from the `/OE` edge, which stays low), so only the halt cycle's
+    /// read clocks them (Mesen 2's NES behavior; blargg's
+    /// `dma_4016_read`).
+    fn repeat_read(&mut self, addr: u16, halt: bool) {
+        if halt || !matches!(addr, 0x4016 | 0x4017) {
+            self.read_cycle(addr);
+        }
+    }
+
+    /// One cycle of a running DMA (Mesen 2's `NesCpu::ProcessPendingDma`
+    /// loop). DMA reads need a get cycle (an even CPU cycle here, see
+    /// [`OAM_DMA_CYCLES`]); OAM writes take put cycles. The DMC fetch
+    /// waits for its halt and dummy cycles, which OAM DMA cycles also
+    /// count as, and wins a get cycle over OAM DMA. Other cycles repeat
+    /// the CPU's read.
+    fn run_dma_cycle(&mut self, addr: u16) {
+        let get = (self.step_start + u64::from(self.cycle)) & 1 == 0;
+        let dmc_ready = self.dmc_dma && !self.dma_halt && !self.dma_dummy;
+        // The cycle starts: it serves as the halt or dummy cycle.
+        if self.dma_halt {
+            self.dma_halt = false;
+        } else {
+            self.dma_dummy = false;
+        }
+        self.start_cycle();
+        match self.oam_dma {
+            _ if get && dmc_ready => {
+                let fetch = self.apu.dmc_address();
+                let value = self.read_cycle(fetch);
+                self.apu.dmc_fill(value);
+                self.dmc_dma = false;
+            }
+            Some(mut oam) if get || oam.count & 1 == 1 => {
+                if get {
+                    let src = u16::from(oam.page) << 8 | (oam.count >> 1);
+                    oam.value = self.read_cycle(src);
+                } else {
+                    self.sync_ppu(WRITE_DOT);
+                    self.ppu.write_oam(oam.value);
+                }
+                oam.count += 1;
+                self.oam_dma = (oam.count < 512).then_some(oam);
+            }
+            _ => self.repeat_read(addr, false),
+        }
+    }
+}
+
+impl Bus for NesBus {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.start_cycle();
+        self.read_cycle(addr)
+    }
+
     fn write(&mut self, addr: u16, value: u8) {
-        self.tick_apu();
-        self.accesses += 1;
+        self.start_cycle();
         self.open_bus = value;
         match addr {
             0x0000..=0x1FFF => self.ram[usize::from(addr) & (RAM_SIZE - 1)] = value,
@@ -294,13 +412,25 @@ impl Bus for NesBus {
                 self.sync_ppu(WRITE_DOT);
                 self.ppu.write_register(addr, value, &mut self.cartridge);
             }
-            0x4014 => self.dma_page = Some(value),
+            0x4014 => {
+                self.dma_page = Some(value);
+                self.dma_halt = true;
+            }
             0x4016 => {
                 for pad in &mut self.controllers {
                     pad.write_strobe(value);
                 }
             }
-            0x4000..=0x4013 | 0x4015 | 0x4017 => self.apu.write_register(addr, value),
+            0x4000..=0x4013 | 0x4015 | 0x4017 => {
+                self.apu.write_register(addr, value);
+                // Disabling the DMC drops a request that has not halted
+                // the CPU yet.
+                if self.dmc_dma && !self.dma_active && self.apu.dmc_fetch_address().is_none() {
+                    self.dmc_dma = false;
+                    self.dma_dummy = false;
+                    self.dma_halt = self.dma_page.is_some();
+                }
+            }
             0x4000..=0x5FFF => {}
             _ => self.cartridge.cpu_write(addr, value),
         }
@@ -314,17 +444,96 @@ impl Bus for NesBus {
         if !self.in_instruction {
             return None;
         }
-        let cycle = self.accesses.saturating_sub(1) + self.dmc_stall;
+        let cycle = self.cycle.saturating_sub(1);
         self.sync_ppu_to(cycle * DOTS_PER_CPU_CYCLE + IRQ_SAMPLE_DOT);
         Some(InterruptLines {
             irq: self.cartridge.irq_pending() || self.apu.irq(),
             nmi: self.ppu.nmi_line(),
         })
     }
+
+    /// Runs the DMA cycles before a CPU read, one per call: a pending
+    /// OAM DMA (`$4014`) or DMC DMA halts the CPU on its next read, the
+    /// halt cycle repeating that read, then runs until both are done.
+    fn dma_cycle(&mut self, addr: u16) -> bool {
+        if !self.in_instruction {
+            return false;
+        }
+        if !self.dma_active {
+            if !self.dma_halt {
+                return false;
+            }
+            // The halt cycle.
+            self.dma_active = true;
+            self.dma_halt = false;
+            if let Some(page) = self.dma_page.take() {
+                self.oam_dma = Some(OamDma {
+                    page,
+                    count: 0,
+                    value: 0,
+                });
+            }
+            self.start_cycle();
+            self.repeat_read(addr, true);
+            return true;
+        }
+        if !self.dmc_dma && self.oam_dma.is_none() {
+            self.dma_active = false;
+            return false;
+        }
+        self.run_dma_cycle(addr);
+        true
+    }
+}
+
+impl NesBus {
+    /// [`Snapshot::load`] for a state of layout `version`. Versions 1
+    /// and 2 stored the DMC stall cycles not yet added to the CPU, always
+    /// 0 between steps; their DMC fetches never waited for the CPU.
+    /// `cpu_cycles` is the loaded CPU's cycle counter.
+    fn load_version(
+        &mut self,
+        r: &mut StateReader<'_>,
+        version: u16,
+        cpu_cycles: u64,
+    ) -> Result<(), StateError> {
+        r.read_array_into(&mut self.ram)?;
+        self.open_bus = r.read_u8()?;
+        let dma = r.read_bool()?;
+        let page = r.read_u8()?;
+        self.dma_page = dma.then_some(page);
+        let (dmc_dma, start_delay, ppudata_read) = if version >= 3 {
+            (r.read_bool()?, r.read_u8()?, r.read_bool()?)
+        } else {
+            ensure(r.read_u32()? <= 16, "DMC stall")?;
+            (false, 0, false)
+        };
+        ensure(start_delay <= 3, "DMC start delay")?;
+        self.dmc_dma = dmc_dma;
+        // Between steps a DMA can only be waiting for its halt cycle.
+        self.dma_halt = self.dmc_dma || dma;
+        self.dma_dummy = self.dmc_dma;
+        self.dma_active = false;
+        self.oam_dma = None;
+        self.ppu.load(r)?;
+        self.apu.load(r)?;
+        self.apu.set_dmc_start_delay(start_delay);
+        for pad in &mut self.controllers {
+            pad.load(r)?;
+        }
+        self.cartridge.load(r)?;
+        self.cycle = 0;
+        self.step_start = cpu_cycles;
+        self.ppudata_read = ppudata_read.then(|| cpu_cycles.wrapping_sub(1));
+        self.ppu_synced = 0;
+        self.in_instruction = false;
+        Ok(())
+    }
 }
 
 /// Saves RAM, the bus latches, PPU, APU, controllers and the cartridge
-/// (RAM and mapper). Meant to run between [`Nes::step`] calls; the
+/// (RAM and mapper). Meant to run between [`Nes::step`] calls, when no
+/// DMA is running (one may be waiting to halt the CPU); the
 /// per-instruction PPU catch-up counters are not saved.
 impl Snapshot for NesBus {
     fn save(&self, w: &mut StateWriter) {
@@ -332,7 +541,10 @@ impl Snapshot for NesBus {
         w.write_u8(self.open_bus);
         w.write_bool(self.dma_page.is_some());
         w.write_u8(self.dma_page.unwrap_or(0));
-        w.write_u32(self.dmc_stall);
+        // Version 3.
+        w.write_bool(self.dmc_dma);
+        w.write_u8(self.apu.dmc_start_delay());
+        w.write_bool(self.ppudata_read.is_some_and(|c| c + 1 == self.now()));
         self.ppu.save(w);
         self.apu.save(w);
         for pad in &self.controllers {
@@ -342,23 +554,8 @@ impl Snapshot for NesBus {
     }
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
-        r.read_array_into(&mut self.ram)?;
-        self.open_bus = r.read_u8()?;
-        let dma = r.read_bool()?;
-        let page = r.read_u8()?;
-        self.dma_page = dma.then_some(page);
-        self.dmc_stall = r.read_u32()?;
-        ensure(self.dmc_stall <= 4 * DMC_STALL_CYCLES, "DMC stall")?;
-        self.ppu.load(r)?;
-        self.apu.load(r)?;
-        for pad in &mut self.controllers {
-            pad.load(r)?;
-        }
-        self.cartridge.load(r)?;
-        self.accesses = 0;
-        self.ppu_synced = 0;
-        self.in_instruction = false;
-        Ok(())
+        let cpu_cycles = self.now();
+        self.load_version(r, SAVE_STATE_VERSION, cpu_cycles)
     }
 }
 
@@ -399,46 +596,29 @@ impl Nes {
         self.sync_apu();
     }
 
-    /// Clocks the APU up to the CPU cycle count. DMC fetches stall the
-    /// CPU: their cycles are added to the CPU counter (and the APU runs
-    /// through them too). Returns the stall cycles added.
-    fn sync_apu(&mut self) -> u32 {
-        let mut stall = 0;
-        loop {
-            let pending = core::mem::take(&mut self.bus.dmc_stall);
-            self.cpu.cycles += u64::from(pending);
-            stall += pending;
-            if self.bus.apu.cycles() >= self.cpu.cycles {
-                return stall;
-            }
+    /// Clocks the APU up to the CPU cycle count (the reset sequence's
+    /// cycles do not all access the bus).
+    fn sync_apu(&mut self) {
+        while self.bus.apu.cycles() < self.cpu.cycles {
             self.bus.tick_apu();
         }
     }
 
-    /// Runs one CPU instruction (or interrupt sequence), plus the OAM DMA
-    /// it triggered if any, and catches the PPU and APU up. Returns the
-    /// CPU cycles taken, including DMA stalls.
+    /// Runs one CPU instruction (or interrupt sequence) and catches the
+    /// PPU and APU up. Returns the CPU cycles taken, including the
+    /// cycles DMA stole from it: an OAM DMA (`$4014`) or DMC sample
+    /// fetch halts the CPU on its next read cycle, inside the
+    /// instruction (see [`NesBus`]'s [`Bus::dma_cycle`]).
     pub fn step(&mut self) -> Result<u32, Error> {
         self.bus.cartridge.begin_instruction(self.cpu.cycles);
-        self.bus.accesses = 0;
+        self.bus.cycle = 0;
+        self.bus.step_start = self.cpu.cycles;
         self.bus.ppu_synced = 0;
         self.bus.in_instruction = true;
         let result = self.cpu.step(&mut self.bus);
         self.bus.in_instruction = false;
-        let mut cycles = result?;
-        // The DMA halts the CPU before its next cycle. Whether an
-        // interrupt follows was already polled; one raised during the DMA
-        // is seen by the next instruction's poll (blargg's
-        // `4-irq_and_dma`).
-        if let Some(page) = self.bus.dma_page.take() {
-            // 1 dummy cycle, +1 for alignment when starting on an odd
-            // cycle, then 256 read/write pairs.
-            let stall = OAM_DMA_CYCLES + ((self.cpu.cycles & 1) ^ 1) as u32;
-            self.bus.oam_dma(page);
-            self.cpu.cycles += u64::from(stall);
-            cycles += stall;
-        }
-        cycles += self.sync_apu();
+        let cycles = result?;
+        self.sync_apu();
         self.bus.sync_ppu_to(cycles * DOTS_PER_CPU_CYCLE);
         Ok(cycles)
     }
@@ -530,7 +710,8 @@ impl Nes {
         } else {
             None
         };
-        next.bus.load(&mut r)?;
+        next.bus
+            .load_version(&mut r, header.version, next.cpu.cycles)?;
         r.finish()?;
         // Version 1 polled at the start of each step: the NMI latch
         // and an unmasked IRQ are due, and the NMI line is taken as

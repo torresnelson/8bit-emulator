@@ -50,6 +50,8 @@ enum Expect {
     /// `$01`, or a pass with an alternate behaviour (`n << 2 | 1`).
     Pass,
     /// This exact result byte, a known failure (`code << 2 | 2`).
+    /// Every test passes now; kept to pin the next known failure.
+    #[allow(dead_code)]
     Fail(u8),
     /// This exact result byte, a pass with one particular behaviour.
     Exact(u8),
@@ -347,15 +349,11 @@ const PPU_PAGE: Page = Page {
     tests: &[
         ("CHR ROM is not writable", 0x485, Expect::Pass),
         ("PPU Register Mirroring", 0x404, Expect::Pass),
-        // Error 5: "The PPU IO bus value should decay before 1 second
-        // passes."
-        ("PPU Register Open Bus", 0x44E, Expect::Fail(0x16)),
+        ("PPU Register Open Bus", 0x44E, Expect::Pass),
         // `$41`, success code G: "The Picture Processing Unit behaved
         // like revision G or earlier."
         ("PPU Read Buffer", 0x476, Expect::Exact(0x41)),
-        // Error 6: "With "Greyscale Mode" enabled, the lower four bits
-        // of the value read should all be zero."
-        ("Palette RAM Quirks", 0x47E, Expect::Fail(0x1A)),
+        ("Palette RAM Quirks", 0x47E, Expect::Pass),
     ],
 };
 
@@ -400,23 +398,13 @@ const PPU_MISC_PAGE: Page = Page {
     index: 19,
     tests: &[
         ("t Register Quirks", 0x482, Expect::Pass),
-        // Error 4: "Reads from $2004 during PPU cycles 1 to 64 of a
-        // visible scanline (with rendering enabled) should always read
-        // $FF."
-        ("Address $2004 behavior", 0x45B, Expect::Fail(0x12)),
+        // `$41`, success code G: revision G (or later) behaviour.
+        ("Address $2004 behavior", 0x45B, Expect::Exact(0x41)),
         ("INC $4014", 0x480, Expect::Pass),
         ("Rendering Flag Behavior", 0x486, Expect::Pass),
-        // Error 2: "Reading from $2007 while rendering is enabled
-        // should result in a vertical increment of v."
-        ("$2007 read w/ rendering", 0x48A, Expect::Fail(0x0A)),
-        // Error 2: "Reading from $2004 (with rendering enabled) should
-        // read from the "OAM Buffer" used during OAM Evaluation." (the
-        // case where OAMADDR overflows).
-        ("$2004 Stress Test", 0x48C, Expect::Fail(0x0A)),
-        // Error 2: "Reading from $2007 should set up the PPU Read
-        // Buffer two ppu cycles after the CPU Read ends", from the
-        // background or sprite fetch of that cycle while rendering.
-        ("$2007 Stress Test", 0x48E, Expect::Fail(0x0A)),
+        ("$2007 read w/ rendering", 0x48A, Expect::Pass),
+        ("$2004 Stress Test", 0x48C, Expect::Pass),
+        ("$2007 Stress Test", 0x48E, Expect::Pass),
     ],
 };
 

@@ -679,6 +679,50 @@ fn status_low_bits_come_from_io_latch() {
     assert_eq!(ppu.read_register(0, &mut cart), 0xA5);
 }
 
+/// Runs the PPU until `frames` more vblanks have started.
+fn tick_frames(ppu: &mut Ppu, cart: &mut Cartridge, frames: u64) {
+    let target = ppu.frame_count() + frames;
+    while ppu.frame_count() < target {
+        ppu.tick(cart);
+    }
+}
+
+#[test]
+fn io_latch_bits_decay_unless_driven() {
+    // blargg's `ppu_open_bus` readme: bits not refreshed decay to 0;
+    // a `PPUSTATUS` read drives (refreshes) bits 5-7 only.
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(2, 0xFF, &mut cart);
+    tick_frames(&mut ppu, &mut cart, ppu::IO_DECAY_FRAMES);
+    assert_eq!(ppu.read_register(0, &mut cart), 0xFF, "not decayed yet");
+    tick_frames(&mut ppu, &mut cart, 1);
+    // The vblank flag is set: bit 7 driven 1, bits 5-6 driven 0, bits
+    // 0-4 decayed.
+    assert_eq!(ppu.read_register(2, &mut cart), 0x80);
+    // Reads of write-only registers refresh nothing.
+    ppu.write_register(2, 0xFF, &mut cart);
+    tick_frames(&mut ppu, &mut cart, 2);
+    assert_eq!(ppu.read_register(3, &mut cart), 0xFF);
+    let flags = ppu.read_register(2, &mut cart) & 0xE0;
+    tick_frames(&mut ppu, &mut cart, 2);
+    // Bits 0-4 last driven by the write 4 frames ago: decayed.
+    assert_eq!(ppu.read_register(0, &mut cart), flags, "bits 5-7 refreshed");
+}
+
+#[test]
+fn palette_reads_refresh_only_their_six_bits() {
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x3F01);
+    ppu.write_register(7, 0x3F, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F01);
+    ppu.write_register(2, 0xC0, &mut cart);
+    tick_frames(&mut ppu, &mut cart, 2);
+    assert_eq!(ppu.read_register(7, &mut cart), 0xFF, "bits 6-7 open bus");
+    tick_frames(&mut ppu, &mut cart, 2);
+    // Bits 6-7 last driven by the write 4 frames ago: decayed.
+    assert_eq!(ppu.read_register(0, &mut cart), 0x3F);
+}
+
 #[test]
 fn loopy_register_sequence_from_nesdev_wiki() {
     // NESdev wiki "PPU scrolling", summary example.
@@ -753,6 +797,128 @@ fn ppudata_palette_reads_are_immediate_and_fill_buffer_from_nametable() {
     assert_eq!(ppu.read_register(7, &mut cart), 0x2C);
     // The buffer now holds the nametable byte under the palette ($2F05).
     assert_eq!(ppu.peek_register(7), 0x77);
+}
+
+#[test]
+fn greyscale_masks_palette_reads_but_not_writes() {
+    // AccuracyCoin "Palette RAM Quirks" errors 6 and 7: $5A stored at
+    // $3F1C reads $10 with greyscale on; $16 written with greyscale on
+    // reads back $16 with it off.
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x3F1C);
+    ppu.write_register(7, 0x5A, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F1C);
+    ppu.write_register(1, mask::GRAYSCALE, &mut cart);
+    assert_eq!(ppu.read_register(7, &mut cart), 0x10);
+    ppu.write_register(7, 0x16, &mut cart);
+    ppu.write_register(1, 0, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F1D);
+    assert_eq!(ppu.read_register(7, &mut cart), 0x16);
+}
+
+#[test]
+fn ppudata_access_while_rendering_increments_coarse_x_and_y() {
+    // NESdev wiki "PPU scrolling": a `PPUDATA` access on a rendered line
+    // does a coarse X and a Y increment instead of +1/+32. AccuracyCoin
+    // "$2007 read w/ rendering" sees it as v += $1001.
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    ppu.write_register(0, ctrl::INCREMENT_32, &mut cart);
+    tick_until(&mut ppu, &mut cart, 5, 100);
+    let v = ppu.vram_addr();
+    assert_eq!(v & 0x73E0, 0x5000, "fine Y 5, coarse Y 0");
+    assert!(v & 0x1F < 31);
+    ppu.write_register(7, 0, &mut cart);
+    assert_eq!(ppu.vram_addr(), v + 0x1001);
+    // In vblank the usual increment applies.
+    tick_until(&mut ppu, &mut cart, 245, 0);
+    let v = ppu.vram_addr();
+    ppu.read_register(7, &mut cart);
+    assert_eq!(ppu.vram_addr(), (v + 32) & 0x7FFF);
+}
+
+#[test]
+fn ppudata_read_while_rendering_fills_buffer_from_a_later_fetch() {
+    // AccuracyCoin "$2007 Stress Test": the buffer is filled on the
+    // read's /RD strobe, 5 dots after it lands, with the byte the
+    // rendering fetch of that dot reads; `v` increments then.
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x2000);
+    for i in 0..0x400 {
+        ppu.write_register(7, if i < 0x3C0 { 0x11 } else { 0xAB }, &mut cart);
+    }
+    set_addr(&mut ppu, &mut cart, 0x2000);
+    ppu.read_register(7, &mut cart);
+    assert_eq!(ppu.peek_register(7), 0x11);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    // Dot 98 reads a nametable byte, dot 100 an attribute byte.
+    tick_until(&mut ppu, &mut cart, 6, 95);
+    assert_eq!(ppu.read_register(7, &mut cart), 0x11, "the old buffer");
+    for _ in 0..5 {
+        ppu.tick(&mut cart);
+        assert_eq!(ppu.peek_register(7), 0x11);
+    }
+    let v = ppu.vram_addr();
+    ppu.tick(&mut cart);
+    assert_eq!(ppu.peek_register(7), 0xAB, "dot 100's attribute read");
+    assert_eq!(ppu.vram_addr(), v + 0x1001);
+}
+
+/// A PPU with sprites on, OAM all `$F0` (off screen) but sprite 0 at
+/// Y 4, tile `$12`, attributes `$01`, X `$34`.
+fn ppu_with_one_sprite() -> (Ppu, Cartridge) {
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(3, 0, &mut cart);
+    for i in 0..256 {
+        let value = [0x04, 0x12, 0x01, 0x34].get(i).copied().unwrap_or(0xF0);
+        ppu.write_register(4, value, &mut cart);
+    }
+    ppu.write_register(1, mask::SHOW_SPRITES, &mut cart);
+    (ppu, cart)
+}
+
+#[test]
+fn oamdata_reads_while_rendering_follow_sprite_evaluation() {
+    // NESdev wiki "PPU sprite evaluation" and AccuracyCoin "$2004
+    // Stress Test". `dot()` is the next dot to run: a read sees the
+    // state the previous dot left.
+    let (mut ppu, mut cart) = ppu_with_one_sprite();
+    tick_until(&mut ppu, &mut cart, 5, 2);
+    assert_eq!(ppu.read_register(4, &mut cart), 0xFF, "secondary OAM clear");
+    tick_until(&mut ppu, &mut cart, 5, 66);
+    assert_eq!(ppu.read_register(4, &mut cart), 0x04, "dot 65 read Y");
+    tick_until(&mut ppu, &mut cart, 5, 70);
+    assert_eq!(ppu.read_register(4, &mut cart), 0x01, "attributes");
+    tick_until(&mut ppu, &mut cart, 5, 74);
+    assert_eq!(ppu.read_register(4, &mut cart), 0xF0, "sprite 1's Y");
+    // Sprite loading reads Y, tile, attributes, then X 5 times.
+    tick_until(&mut ppu, &mut cart, 5, 258);
+    let mut loaded = Vec::new();
+    for _ in 0..9 {
+        loaded.push(ppu.read_register(4, &mut cart));
+        ppu.tick(&mut cart);
+    }
+    assert_eq!(
+        loaded,
+        [0x04, 0x12, 0x01, 0x34, 0x34, 0x34, 0x34, 0x34, 0xF0]
+    );
+    assert_eq!(ppu.oam_addr(), 0, "OAMADDR is 0 on dots 257-320");
+    // Outside rendering, the byte at OAMADDR.
+    tick_until(&mut ppu, &mut cart, 245, 0);
+    assert_eq!(ppu.read_register(4, &mut cart), 0x04);
+}
+
+#[test]
+fn oamdata_writes_while_rendering_only_bump_oamaddr() {
+    // NESdev wiki "PPU registers": the write is dropped and OAMADDR
+    // bumped by 4; AccuracyCoin "Address $2004 behavior" test A: its
+    // low 2 bits are cleared.
+    let (mut ppu, mut cart) = ppu_with_one_sprite();
+    tick_until(&mut ppu, &mut cart, PRE_RENDER_SCANLINE, 330);
+    ppu.write_register(3, 1, &mut cart);
+    ppu.write_register(4, 0x99, &mut cart);
+    assert_eq!(ppu.oam_addr(), 4);
+    assert!(!ppu.oam().contains(&0x99));
 }
 
 #[test]
@@ -1248,10 +1414,12 @@ fn sprite_flips() {
     // Tile 3: only the top-left pixel set.
     cart.chr_write(48, 0x80);
     hide_sprites(&mut ppu, &mut cart);
-    ppu.write_register(1, SHOW_ALL, &mut cart);
     let cases = [(0x00, 0, 0), (0x40, 7, 0), (0x80, 0, 7), (0xC0, 7, 7)];
     for (attr, dx, dy) in cases {
+        // OAM writes on a rendered line are dropped: write first (the
+        // later frames stop in vblank).
         set_sprite(&mut ppu, &mut cart, 0, [39, 3, attr, 40]);
+        ppu.write_register(1, SHOW_ALL, &mut cart);
         render(&mut ppu, &mut cart);
         for y in 40..48 {
             for x in 40..48 {

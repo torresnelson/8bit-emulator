@@ -529,8 +529,10 @@ included or linked here.
 
 MMC3 test ROMs: blargg's `mmc3_test_2` (from christopherpow/nes-test-roms)
 feed `crates/nes-core/tests/mmc3_test.rs`, which skips when they are
-missing. Tests 1, 2, 3, 5 and 6 (as NES 2.0 submapper 4) pass;
-`4-scanline_timing` needs CPU-cycle-exact PPU sync and is a known failure.
+missing. All six pass (`6-MMC3_alt` as NES 2.0 submapper 4), including
+`4-scanline_timing`, which checks the IRQ against `$2002` to the PPU
+dot: the bus samples the IRQ line one dot into each CPU cycle and the
+CPU polls it on an instruction's penultimate cycle.
 
 ```sh
 scripts/fetch-nes-testdata.sh mmc3     # into testdata/mmc3_test_2/

@@ -585,6 +585,10 @@ fn mapper_irq_reaches_the_cpu() {
         nes.step().unwrap();
     }
     assert_eq!(nes.cpu.registers().pc, 0x8006);
+    // The STA raises IRQ on its last (write) cycle, after the CPU polled
+    // interrupts on its penultimate cycle, so the NOP runs first.
+    assert_eq!(nes.step().unwrap(), 2, "NOP");
+    assert_eq!(nes.cpu.registers().pc, 0x8007);
     assert_eq!(nes.step().unwrap(), 7, "IRQ sequence");
     assert_eq!(nes.cpu.registers().pc, 0x9000);
 }

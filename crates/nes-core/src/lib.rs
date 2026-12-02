@@ -25,12 +25,16 @@
 //! | `$8000-$FFFF` | PRG ROM and mapper registers                    |
 //!
 //! Timing: [`Nes::step`] runs one CPU instruction, then catches the PPU up
-//! by 3 dots per CPU cycle and forwards a pending NMI and the mapper's
-//! IRQ line to the CPU, which services them before the next instruction.
+//! by 3 dots per CPU cycle and forwards a pending NMI and the IRQ line
+//! to the CPU, which services them before the next instruction.
 //! The CPU makes one bus access per cycle, so before an access to a PPU
 //! register the bus first catches the PPU up to the start of that
 //! access's cycle; a `BIT $2002` therefore sees a vblank flag set during
-//! its first three cycles, before the NMI is taken. The APU is
+//! its first three cycles, before the NMI is taken. After every access
+//! the PPU is caught up one more dot ([`IRQ_SAMPLE_DOT`]) and the IRQ
+//! line (mapper or APU) is sampled; like the 6502, which polls
+//! interrupts on an instruction's penultimate cycle, an IRQ follows the
+//! instruction only if it was asserted by that cycle's sample. The APU is
 //! clocked once per CPU bus access, so its registers are accessed on the
 //! right cycle, and caught up to the CPU cycle count after each step; its
 //! IRQ output is OR-ed into the CPU IRQ line.
@@ -76,6 +80,14 @@ pub const DOTS_PER_CPU_CYCLE: u32 = 3;
 /// CPU cycles an OAM DMA stalls the CPU when it starts on an even cycle;
 /// one more when it starts on an odd cycle.
 pub const OAM_DMA_CYCLES: u32 = 513;
+/// PPU dots of a CPU cycle that run before the CPU samples its IRQ input
+/// on that cycle. Register accesses reach the PPU at the start of their
+/// cycle (dot 0), so the IRQ line is sampled one dot later than a read
+/// would see the PPU; Mesen 2 has the same one-dot gap between its read
+/// (5 of 12 master clocks into the cycle) and its end-of-cycle IRQ
+/// sample (11 of 12). blargg's `mmc3_test_2/4-scanline_timing` pins
+/// this to the dot: 0 or 2 fail it.
+pub const IRQ_SAMPLE_DOT: u32 = 1;
 /// Layout version of [`Nes::save_state`]; bump it when the layout
 /// changes.
 pub const SAVE_STATE_VERSION: u16 = 1;
@@ -156,12 +168,18 @@ pub struct NesBus {
     dmc_stall: u32,
     /// Bus accesses (CPU cycles) made by the current instruction.
     accesses: u32,
-    /// CPU cycles of the current instruction already clocked into the PPU
-    /// by [`NesBus::sync_ppu`].
+    /// PPU dots of the current instruction already clocked by
+    /// [`NesBus::sync_ppu_to`].
     ppu_synced: u32,
     /// Set while [`Nes::step`] runs a CPU instruction; direct bus accesses
     /// from outside (tests, debuggers) and OAM DMA never move the PPU.
     in_instruction: bool,
+    /// IRQ line (mapper or APU) as sampled on the current instruction's
+    /// second-to-last and last bus cycles so far (see
+    /// [`IRQ_SAMPLE_DOT`]). The CPU polls interrupts on an instruction's
+    /// penultimate cycle, so once the instruction ends `irq_samples[0]`
+    /// decides whether an IRQ follows it.
+    irq_samples: [bool; 2],
 }
 
 impl NesBus {
@@ -178,6 +196,7 @@ impl NesBus {
             accesses: 0,
             ppu_synced: 0,
             in_instruction: false,
+            irq_samples: [false; 2],
         }
     }
 
@@ -191,10 +210,28 @@ impl NesBus {
             return;
         }
         let target = self.accesses.saturating_sub(1) + self.dmc_stall;
-        if target > self.ppu_synced {
-            self.clock_ppu(target - self.ppu_synced);
-            self.ppu_synced = target;
+        self.sync_ppu_to(target * DOTS_PER_CPU_CYCLE);
+    }
+
+    /// Clocks the PPU up to `dots` dots into the current instruction.
+    fn sync_ppu_to(&mut self, dots: u32) {
+        while self.ppu_synced < dots {
+            self.ppu.tick(&mut self.cartridge);
+            self.ppu_synced += 1;
         }
+    }
+
+    /// Samples the IRQ line for the current bus cycle, after catching the
+    /// PPU up to [`IRQ_SAMPLE_DOT`] of the cycle (a mapper IRQ comes from
+    /// PPU A12, so it can rise mid-instruction).
+    fn sample_irq(&mut self) {
+        if !self.in_instruction {
+            return;
+        }
+        let cycle = self.accesses.saturating_sub(1) + self.dmc_stall;
+        self.sync_ppu_to(cycle * DOTS_PER_CPU_CYCLE + IRQ_SAMPLE_DOT);
+        let irq = self.cartridge.irq_pending() || self.apu.irq();
+        self.irq_samples = [self.irq_samples[1], irq];
     }
 
     /// Reads without side effects (for debuggers and trace formatting).
@@ -253,6 +290,7 @@ impl Bus for NesBus {
             _ => self.peek(addr),
         };
         self.open_bus = value;
+        self.sample_irq();
         value
     }
 
@@ -276,6 +314,7 @@ impl Bus for NesBus {
             0x4000..=0x5FFF => {}
             _ => self.cartridge.cpu_write(addr, value),
         }
+        self.sample_irq();
     }
 }
 
@@ -314,6 +353,7 @@ impl Snapshot for NesBus {
         self.accesses = 0;
         self.ppu_synced = 0;
         self.in_instruction = false;
+        self.irq_samples = [false; 2];
         Ok(())
     }
 }
@@ -382,6 +422,10 @@ impl Nes {
         let result = self.cpu.step(&mut self.bus);
         self.bus.in_instruction = false;
         let mut cycles = result?;
+        // The CPU polls the IRQ line on an instruction's penultimate
+        // cycle, so an IRQ raised later waits for the next instruction.
+        // After an OAM DMA the line is taken as it is once the DMA ends.
+        let mut irq = Some(self.bus.irq_samples[0]);
         if let Some(page) = self.bus.dma_page.take() {
             // 1 dummy cycle, +1 for alignment when starting on an odd
             // cycle, then 256 read/write pairs.
@@ -389,15 +433,15 @@ impl Nes {
             self.bus.oam_dma(page);
             self.cpu.cycles += u64::from(stall);
             cycles += stall;
+            irq = None;
         }
         cycles += self.sync_apu();
-        self.bus
-            .clock_ppu(cycles.saturating_sub(self.bus.ppu_synced));
+        self.bus.sync_ppu_to(cycles * DOTS_PER_CPU_CYCLE);
         if self.bus.ppu.take_nmi() {
             self.cpu.trigger_nmi();
         }
-        self.cpu
-            .set_irq(self.bus.cartridge.irq_pending() || self.bus.apu.irq());
+        let irq = irq.unwrap_or_else(|| self.bus.cartridge.irq_pending() || self.bus.apu.irq());
+        self.cpu.set_irq(irq);
         Ok(cycles)
     }
 

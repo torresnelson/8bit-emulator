@@ -13,11 +13,11 @@
 //! Expected results: 1, 2, 3 and 5 pass with the default Sharp ("new")
 //! IRQ behavior. `6-MMC3_alt` checks the NEC MMC3A ("old") behavior, so
 //! it runs with its header patched to NES 2.0 submapper 4, and passes.
-//! `4-scanline_timing` checks the IRQ to the exact PPU dot and is a known
-//! failure (#2, IRQ a few dots early): `Nes::step` runs whole
-//! instructions before catching the PPU up, so `$2002` reads and the IRQ
-//! line are only accurate to an instruction, not a CPU cycle. The runner
-//! fails if a known failure starts passing, so the list stays current.
+//! `4-scanline_timing` checks the IRQ to the exact PPU dot (relative to
+//! the `$2002` read that first sees vblank) and passes: it needs the IRQ
+//! polled on the instruction's penultimate cycle, one dot into that
+//! cycle (`nes_core::IRQ_SAMPLE_DOT`). The runner fails if an expected
+//! failure starts passing, so the list stays current.
 
 use std::fs;
 use std::path::PathBuf;
@@ -90,7 +90,7 @@ fn mmc3_test_2() {
         ("1-clocking", true),
         ("2-details", true),
         ("3-A12_clocking", true),
-        ("4-scanline_timing", false),
+        ("4-scanline_timing", true),
         ("5-MMC3", true),
         ("6-MMC3_alt", true),
     ];

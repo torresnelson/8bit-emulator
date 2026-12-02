@@ -65,7 +65,7 @@ mod tests;
 use alloc::vec::Vec;
 use core::fmt;
 
-pub use apu::{Apu, CPU_CLOCK_NTSC, DEFAULT_SAMPLE_RATE};
+pub use apu::{Apu, CPU_CLOCK_NTSC, CpuRevision, DEFAULT_SAMPLE_RATE};
 pub use cartridge::{
     CHR_RAM_SIZE, CHR_UNIT, Cartridge, Format, HEADER_SIZE, Header, Mirroring, PRG_RAM_SIZE,
     PRG_UNIT, TRAINER_SIZE,
@@ -564,8 +564,15 @@ impl NesBus {
                 let fetch = self.apu.dmc_address();
                 let value = self.dma_read(fetch, addr);
                 self.apu.dmc_fill(value);
-                self.dmc_dma = false;
                 self.dmc_abort = false;
+                // A late CPU's extra reload DMA (see `CpuRevision`)
+                // follows this one at once: halt, dummy, alignment and
+                // read, 4 cycles.
+                self.dmc_dma = self.apu.dmc_fetch_address().is_some();
+                if self.dmc_dma {
+                    self.dma_halt = true;
+                    self.dma_dummy = true;
+                }
             }
             Some(mut oam) if get || oam.count & 1 == 1 => {
                 if get {
@@ -858,6 +865,18 @@ impl Nes {
     /// `out`.
     pub fn take_audio(&mut self, out: &mut Vec<f32>) {
         self.bus.apu.take_samples(out);
+    }
+
+    /// Sets the CPU revision (default [`CpuRevision::EarlyG`]). It is a
+    /// hardware setting like the audio rate: [`Nes::load_state`] keeps
+    /// it.
+    pub fn set_cpu_revision(&mut self, revision: CpuRevision) {
+        self.bus.apu.set_cpu_revision(revision);
+    }
+
+    /// The CPU revision set by [`Nes::set_cpu_revision`].
+    pub fn cpu_revision(&self) -> CpuRevision {
+        self.bus.apu.cpu_revision()
     }
 
     /// Sets the audio output rate in Hz (default [`DEFAULT_SAMPLE_RATE`]);

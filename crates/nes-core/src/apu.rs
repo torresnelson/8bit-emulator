@@ -713,6 +713,9 @@ pub struct Apu {
     five_step: bool,
     irq_inhibit: bool,
     frame_irq: bool,
+    /// A `$4015` read saw `frame_irq`: the flag clears at the start of
+    /// the next get cycle, while the IRQ output drops at once.
+    frame_irq_read: bool,
     /// CPU cycles since the frame counter was last reset.
     frame_cycle: u32,
     /// Value written to `$4017`, applied when `frame_delay` runs out.
@@ -743,6 +746,7 @@ impl Apu {
             five_step: false,
             irq_inhibit: false,
             frame_irq: false,
+            frame_irq_read: false,
             frame_cycle: 0,
             frame_pending: 0,
             frame_delay: 0,
@@ -761,6 +765,7 @@ impl Apu {
         self.dmc.start_delay = 0;
         self.dmc.disable_delay = 0;
         self.frame_irq = false;
+        self.frame_irq_read = false;
         self.write_register(0x4017, self.frame_last_write);
         self.triangle.step = 0;
         self.dmc.level &= 1;
@@ -773,7 +778,7 @@ impl Apu {
 
     /// Level of the APU's IRQ output (frame counter or DMC).
     pub fn irq(&self) -> bool {
-        self.frame_irq || self.dmc.irq
+        (self.frame_irq && !self.frame_irq_read) || self.dmc.irq
     }
 
     /// Output sample rate in Hz. The frontend may nudge it slightly to
@@ -813,10 +818,15 @@ impl Apu {
     }
 
     /// `$4015` read: length counter and DMC status, IRQ flags. Clears the
-    /// frame IRQ flag (not the DMC one).
+    /// frame IRQ flag (not the DMC one): the IRQ output drops at once,
+    /// but the flag itself only clears when the next get cycle starts,
+    /// so a read on the cycle after a get cycle still sees it set, and
+    /// one after a put cycle does not (AccuracyCoin's "Frame Counter
+    /// IRQ" tests 6 and 7, and its `SLO $4015,X` parity sync; Mesen 2's
+    /// `_irqFlagClearClock`). The flag setting again cancels the clear.
     pub fn read_status(&mut self) -> u8 {
         let status = self.peek_status();
-        self.frame_irq = false;
+        self.frame_irq_read = self.frame_irq;
         status
     }
 
@@ -842,6 +852,7 @@ impl Apu {
                 self.irq_inhibit = value & 0x40 != 0;
                 if self.irq_inhibit {
                     self.frame_irq = false;
+                    self.frame_irq_read = false;
                 }
                 // The reset takes effect 3 CPU cycles after a write on an
                 // APU cycle (even CPU cycle), 4 after one between them.
@@ -915,6 +926,7 @@ impl Apu {
     fn set_frame_irq(&mut self) {
         if !self.irq_inhibit {
             self.frame_irq = true;
+            self.frame_irq_read = false;
         }
     }
 
@@ -960,6 +972,12 @@ impl Apu {
     /// Advances one CPU cycle.
     pub fn clock(&mut self) {
         self.cycles += 1;
+        // A get cycle starts (an odd count, see `Dmc::set_enabled`): a
+        // frame IRQ flag read by `$4015` clears.
+        if self.cycles & 1 == 1 && self.frame_irq_read {
+            self.frame_irq = false;
+            self.frame_irq_read = false;
+        }
         self.clock_frame_counter();
         if self.cycles & 1 == 0 {
             self.pulse[0].clock_timer();
@@ -1175,7 +1193,10 @@ impl Snapshot for Apu {
         w.write_u64(self.cycles);
         w.write_bool(self.five_step);
         w.write_bool(self.irq_inhibit);
-        w.write_bool(self.frame_irq);
+        // A read flag waiting to clear is saved as clear: states are
+        // taken between instructions, and the next one cannot read
+        // `$4015` before the clear (its first cycle fetches the opcode).
+        w.write_bool(self.frame_irq && !self.frame_irq_read);
         w.write_u32(self.frame_cycle);
         w.write_u8(self.frame_pending);
         w.write_u8(self.frame_delay);
@@ -1200,6 +1221,7 @@ impl Snapshot for Apu {
         self.five_step = r.read_bool()?;
         self.irq_inhibit = r.read_bool()?;
         self.frame_irq = r.read_bool()?;
+        self.frame_irq_read = false;
         self.frame_cycle = r.read_u32()?;
         ensure(self.frame_cycle <= FRAME_5_STEP_END, "APU frame counter")?;
         self.frame_pending = r.read_u8()?;

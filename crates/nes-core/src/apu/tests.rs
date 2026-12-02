@@ -272,7 +272,7 @@ fn four_step_mode_sets_frame_irq() {
     apu.clock();
     assert!(apu.irq());
     assert_eq!(apu.read_status() & 0x40, 0x40);
-    assert_eq!(apu.peek_status() & 0x40, 0, "reading $4015 clears it");
+    assert!(!apu.irq(), "reading $4015 drops the IRQ output");
     // Set again on the next two cycles.
     apu.clock();
     assert!(apu.irq());
@@ -285,6 +285,42 @@ fn four_step_mode_sets_frame_irq() {
     assert!(!apu.irq());
     apu.clock();
     assert!(apu.irq());
+}
+
+/// The frame IRQ flag seen by a `$4015` read one cycle after another
+/// read, the first on a get cycle (an odd count) or a put cycle.
+fn frame_irq_after_read(first_on_get: bool) -> bool {
+    let mut apu = apu();
+    clock(&mut apu, FRAME_4_STEP_END + 10 + u32::from(first_on_get));
+    assert_eq!(apu.cycles() & 1 == 1, first_on_get);
+    assert_eq!(apu.read_status() & 0x40, 0x40);
+    assert!(!apu.irq(), "the IRQ output drops at once");
+    apu.clock();
+    let flag = apu.read_status() & 0x40 != 0;
+    apu.clock();
+    assert_eq!(apu.read_status() & 0x40, 0, "cleared by the next get cycle");
+    assert!(!apu.irq());
+    flag
+}
+
+#[test]
+fn frame_irq_flag_clears_when_the_next_get_cycle_starts() {
+    // AccuracyCoin's "Frame Counter IRQ" tests 6 and 7 and the
+    // `SLO $4015,X` parity sync of its "DMA + $2002 Read".
+    assert!(!frame_irq_after_read(false), "put -> get clears it");
+    assert!(frame_irq_after_read(true), "get -> put keeps it");
+}
+
+#[test]
+fn frame_irq_setting_again_cancels_a_pending_clear() {
+    let mut apu = apu();
+    clock(&mut apu, FRAME_STEP_4 + 1);
+    assert_eq!(apu.cycles() & 1, 1);
+    apu.read_status();
+    apu.clock(); // put cycle: the flag sets again
+    apu.clock(); // get cycle: no clear left to apply
+    assert!(apu.irq());
+    assert_eq!(apu.peek_status() & 0x40, 0x40);
 }
 
 #[test]
@@ -371,6 +407,7 @@ fn status_write_clears_dmc_irq_and_read_keeps_it() {
     apu.dmc.irq = true;
     apu.frame_irq = true;
     assert_eq!(apu.read_status() & 0xC0, 0xC0);
+    clock(&mut apu, 1); // the next get cycle clears the frame flag
     assert_eq!(apu.read_status() & 0xC0, 0x80);
     apu.write_register(0x4015, 0x00);
     assert!(!apu.irq());

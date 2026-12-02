@@ -74,8 +74,11 @@ pub const POST_BOOT_CGB_COUNTER: u16 = 0x1E9C;
 /// The CGB's internal DIV counter at `$0100` for a DMG cartridge
 /// (compatibility mode, DIV = `$26`), fitted to Mooneye
 /// `boot_div-cgbABCDE`: the only counter value in M-cycle steps that
-/// passes it (the AGB's one M-cycle later then passes `boot_div-A`). The boot ROM's palette lookup takes longer for Nintendo
-/// titles, which this does not model.
+/// passes it (the AGB's one M-cycle later then passes `boot_div-A`).
+/// It holds for Mooneye's header (licensee `"ZZ"`, palette triplet
+/// 28). Other triplets and the logo tilemap rewrite move it with the
+/// PPU (`compat_boot_mcycles`); the longer header lookup for Nintendo
+/// titles before the LCD is on is not modelled.
 pub const POST_BOOT_CGB_COMPAT_COUNTER: u16 = 0x2674;
 /// How much later the CGB0 boot ROM ends, in counter steps (131
 /// M-cycles), fitted to Mooneye `boot_div-cgb0` (DMG cartridge). CGB
@@ -109,10 +112,44 @@ const POST_BOOT_SGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 4 * 35;
 /// `$84` one M-cycle later (mode 3 -> mode 0 on line 0, with SCX 0, 2,
 /// 3 and 5) around the 1160th; this is the only offset within lines
 /// 143-145 that passes all of them. It equals Gambatte's
-/// `setPostBiosState` (`videoCycles = 144 * 456 + 164`). The
-/// compatibility-mode boot ends about 500 M-cycles later, but no test
-/// pins down its PPU, so it stays at power-on (line 0, dot 3).
+/// `setPostBiosState` (`videoCycles = 144 * 456 + 164`). A DMG
+/// cartridge (compatibility mode) adds [`compat_boot_mcycles`].
 const POST_BOOT_CGB_PPU_DOTS: u32 = 144 * DOTS_PER_LINE + 164;
+/// M-cycles the CGB boot ROM's compatibility-mode tail runs past its
+/// CGB-mode tail, for palette triplet 0 and no logo tilemap rewrite.
+///
+/// Counted on ISSOtm's `gb-bootroms` `src/cgb.asm` (commit e10154ee,
+/// a disassembly that rebuilds the dump byte for byte). Both modes
+/// leave the last `WaitVBlank` (in `SetupCompatibility`) the same way;
+/// from the M-cycle its `bit 0, [hl]` sees the VBlank flag to the
+/// `$0100` fetch, the CGB-mode tail takes 36 M-cycles and the DMG one
+/// `317 + 8 * N`, `N` the palette triplet (`AddPalTripletOffset` loops
+/// N times, then 16 OBJ and 8 BG palette bytes and two misses in the
+/// `LogoTilemapChecksums` loop): `317 - 36 = 281`.
+///
+/// The polling phase moves too: the `WaitVBlank` loop reads IF every
+/// 6 M-cycles, a frame is 17556 M-cycles (a multiple of 6), and since
+/// the LCD went on only the compatibility mode runs `PickDMGPalette`
+/// (80 M-cycles with no button pressed) in each of the 68 animation
+/// steps: `68 * 80 = 5440`, 4 mod 6, so the last poll lands 4 M-cycles
+/// later or 2 earlier. The two DIV values Mooneye and Gambatte verify
+/// on hardware settle it: `POST_BOOT_CGB_COMPAT_COUNTER -
+/// POST_BOOT_CGB_COUNTER` is `$7D8` T-cycles = 502 M-cycles = `-1`
+/// (Mooneye's licensee `$33`/`"ZZ"` vs Gambatte's `$00`, before the
+/// LCD is on) `+ 505` (`281 + 8 * 28` for Mooneye's triplet 28) `- 2`.
+/// So `281 - 2 = 279`; the default triplet 28 gives 503 M-cycles,
+/// line 148 dot 352 (`144 * 456 + 164 + 4 * 503 = 148 * 456 + 352`).
+const POST_BOOT_CGB_COMPAT_MCYCLES: u32 = 279;
+/// [`compat_boot_mcycles`] for Mooneye's header, which
+/// [`POST_BOOT_CGB_COMPAT_COUNTER`] is fitted to: triplet 28.
+const POST_BOOT_CGB_COMPAT_DEFAULT_MCYCLES: u32 = POST_BOOT_CGB_COMPAT_MCYCLES + 8 * 28;
+/// M-cycles `WriteLogoTilemap` and the `LogoTilemapChecksums` loop it
+/// corrupts (it returns with C = `$0C`, so 11 more passes) add for
+/// title checksum `$58` (first entry) and `$43` (second entry): 247 for
+/// the function, 3 for the taken `call z`, then 1 + 3 + 109 for the
+/// loop instead of 19 for two misses, plus 10 for the `$43` entry's
+/// first, missed pass: 350 and 360 (ISSOtm's `src/cgb.asm`).
+const POST_BOOT_CGB_LOGO_MAP_MCYCLES: [(u8, u32); 2] = [(0x58, 350), (0x43, 360)];
 /// M-cycles the AGB boot ROM runs after the CGB one would hand over:
 /// its extra `INC B` (Pan Docs "Power Up Sequence"). Mooneye's
 /// `boot_div-A` reads DIV one M-cycle earlier than `boot_div-cgbABCDE`
@@ -166,11 +203,33 @@ fn compat_colors(cartridge: &Cartridge, buttons: u8) -> [u16; 12] {
     crate::compat::boot_colors(cartridge.rom(), buttons)
 }
 
-/// The internal DIV counter the boot ROM of `model` leaves at `$0100`.
-fn post_boot_counter(model: Model, cartridge: &Cartridge) -> u16 {
+/// M-cycles a CGB-family boot ROM runs after the last VBlank for a
+/// DMG cartridge beyond those for a CGB cartridge
+/// ([`POST_BOOT_CGB_COMPAT_MCYCLES`]): 8 per palette triplet index
+/// (the one `buttons` select, else the title's) plus the logo tilemap
+/// rewrite for title checksums `$58` and `$43`.
+fn compat_boot_mcycles(cartridge: &Cartridge, buttons: u8) -> u32 {
+    let rom = cartridge.rom();
+    let triplet = u32::from(crate::compat::boot_entry(rom, buttons) & 0x1F);
+    let id = crate::system::compat_b(rom);
+    let logo_map = POST_BOOT_CGB_LOGO_MAP_MCYCLES
+        .iter()
+        .find(|&&(c, _)| c == id)
+        .map_or(0, |&(_, m)| m);
+    POST_BOOT_CGB_COMPAT_MCYCLES + 8 * triplet + logo_map
+}
+
+/// The internal DIV counter the boot ROM of `model` leaves at `$0100`
+/// with `buttons` held from power-on.
+fn post_boot_counter(model: Model, cartridge: &Cartridge, buttons: u8) -> u16 {
     let cgb_counter = || {
         if cartridge.header().cgb == CgbSupport::DmgOnly {
+            // Both stay below `$400` M-cycles, so `4 *` fits a `u16`.
+            let tail = compat_boot_mcycles(cartridge, buttons) as u16;
+            let default = POST_BOOT_CGB_COMPAT_DEFAULT_MCYCLES as u16;
             POST_BOOT_CGB_COMPAT_COUNTER
+                .wrapping_add(4 * tail)
+                .wrapping_sub(4 * default)
         } else {
             POST_BOOT_CGB_COUNTER
         }
@@ -183,7 +242,9 @@ fn post_boot_counter(model: Model, cartridge: &Cartridge) -> u16 {
         }
         Model::Cgb => cgb_counter(),
         Model::Cgb0 => cgb_counter() + POST_BOOT_CGB0_EXTRA,
-        Model::Agb => post_boot_counter(Model::Cgb, cartridge) + 4 * AGB_BOOT_EXTRA_MCYCLES,
+        Model::Agb => {
+            post_boot_counter(Model::Cgb, cartridge, buttons) + 4 * AGB_BOOT_EXTRA_MCYCLES
+        }
     }
 }
 
@@ -317,13 +378,18 @@ impl GbBus {
     /// masks and other setups boot as with no input.
     pub fn with_model_and_boot_buttons(cartridge: Cartridge, model: Model, buttons: u8) -> Self {
         let cgb_mode = model.is_cgb() && cartridge.header().cgb != CgbSupport::DmgOnly;
-        let counter = post_boot_counter(model, &cartridge);
+        let counter = post_boot_counter(model, &cartridge, buttons);
         let mut ppu = Ppu::new(cgb_mode);
         // `Ppu::new` starts at line 0 dot 3 (power-on); each boot ROM
         // leaves the PPU elsewhere in the frame. The CGB0 gets the
-        // CGB's position: its later hand-over (`POST_BOOT_CGB0_EXTRA`)
-        // may come before the LCD is turned on, and no test tells.
-        let cgb_dots = if cgb_mode { POST_BOOT_CGB_PPU_DOTS } else { 0 };
+        // CGB's position: the code it runs longer
+        // (`POST_BOOT_CGB0_EXTRA`, no wave RAM init and a nested logo
+        // copy) all runs before the LCD is turned on.
+        let cgb_dots = if cgb_mode {
+            POST_BOOT_CGB_PPU_DOTS
+        } else {
+            POST_BOOT_CGB_PPU_DOTS + 4 * compat_boot_mcycles(&cartridge, buttons)
+        };
         let ppu_dots = match model {
             Model::Dmg0 => POST_BOOT_DMG0_PPU_DOTS,
             Model::Sgb | Model::Sgb2 => {

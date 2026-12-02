@@ -991,8 +991,15 @@ body {
     calc(var(--spk) * 0.15) calc(var(--spk) * 0.15) 0 var(--plastic-light);
 }
 
+/* Portrait: the corner grille sits in the lower right of the shell,
+   right of START at the left of the bottom right cell, as on a real
+   upright handheld. That cell is half the shell, so --side-w is the
+   column width; the same --spk-fit then gives the full size on phones
+   for every machine (the diamond's column ends above the bottom row).
+   The grille below A/B is not used. */
 @media (orientation: portrait) {
-  .speaker, .speaker-low { display: none; }
+  .console { --side-w: calc((var(--inner-w) - var(--pad)) / 2); }
+  .speaker-low { display: none; }
 }
 
 .hint {

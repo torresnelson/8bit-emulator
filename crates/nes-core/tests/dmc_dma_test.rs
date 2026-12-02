@@ -126,12 +126,12 @@ fn dmc_dma_during_read4() {
             ),
             (
                 "double_2007_read",
-                // Accepted: 85CFD627 (second line 22 44 55 66 77),
-                // F018C287 (22 33 44 55 66), 440EF923 (02 44 55 66 77)
-                // or E52F41A5 (32 44 55 66 77). The PPU counts both
-                // reads of `LDA $20F7,X`'s dummy-then-real `$2007`
-                // pair, one CPU cycle apart.
-                Err("22 33 44 55 66\n33 44 55 66 77\nD84F6815"),
+                Ok(&[
+                    "22 33 44 55 66\n22 44 55 66 77\n85CFD627",
+                    "22 33 44 55 66\n22 33 44 55 66\nF018C287",
+                    "22 33 44 55 66\n02 44 55 66 77\n440EF923",
+                    "22 33 44 55 66\n32 44 55 66 77\nE52F41A5",
+                ]),
             ),
             (
                 "read_write_2007",

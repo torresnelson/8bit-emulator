@@ -560,14 +560,14 @@ cargo test --release -p nes-core --test interrupt_test -- --nocapture
 
 DMA timing ROMs (blargg, same commit, SHA-256 checked) feed
 `crates/nes-core/tests/dmc_dma_test.rs`, with the same expected-outcome
-lists. The `dmc_dma_during_read4` ROMs only print to the screen, which
-the runner reads from the nametable; `dma_2007_read` and
-`double_2007_read` print just a CRC, checked against the accepted
-values in their sources:
+lists; all of them pass. The `dmc_dma_during_read4` ROMs only print to
+the screen, which the runner reads from the nametable; `dma_2007_read`
+and `double_2007_read` print just a CRC, checked against the accepted
+values in their sources (`159A7A8F` and `F018C287` here):
 
 | Suite | ROMs | Result | What it needs |
 |-------|------|--------|---------------|
-| `dmc_dma_during_read4` | `dma_2007_read`, `dma_2007_write`, `dma_4016_read`, `double_2007_read`, `read_write_2007` | 4 / 5 | DMC DMA halting the CPU on a read inside the instruction (writes delay it), the halt and dummy cycles repeating the read (`$2007` increments, one extra controller shift); `double_2007_read` fails (CRC `D84F6815`): the PPU counts both reads of a back-to-back `$2007` pair |
+| `dmc_dma_during_read4` | `dma_2007_read`, `dma_2007_write`, `dma_4016_read`, `double_2007_read`, `read_write_2007` | 5 / 5 | DMC DMA halting the CPU on a read inside the instruction (writes delay it), the halt and dummy cycles repeating the read (`$2007` increments, one extra controller shift), a `$2007` read on the cycle right after another one ignored (Mesen 2's window; `double_2007_read` and `read_write_2007` test the CPU's dummy reads, no DMC) |
 | `sprdma_and_dmc_dma` | `sprdma_and_dmc_dma`, `sprdma_and_dmc_dma_512` | 2 / 2 | DMC and OAM DMA in one get/put cycle stream: a DMC fetch wins a get cycle (+2 in the middle of an OAM DMA, +1 or +3 at its end), 4-cycle reloads, 3-cycle starts after `$4015` |
 
 ```sh

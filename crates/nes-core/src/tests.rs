@@ -1287,8 +1287,9 @@ fn dmc_dma_halts_a_ppudata_read_and_repeats_it() {
     // Starting the DMC requests its first byte in the second APU cycle
     // after the `$4015` write (cycle 12, even: 3 cycles later, on 15).
     // The DMA halts LDX $2007's read on cycle 16 (a get cycle): halt,
-    // dummy on 17, fetch on 18. The halt and dummy cycles read `$2007`
-    // too, so the real read returns the byte two reads later.
+    // dummy on 17, fetch on 18. The halt cycle reads `$2007` too; the
+    // dummy read right after it is ignored by the busy PPU, and the
+    // real read on 19 returns the byte one read later.
     let program = [
         0xA9, 0x10, // LDA #$10      cycles 7-8
         0x8D, 0x15, 0x40, // STA $4015  9-12
@@ -1305,9 +1306,9 @@ fn dmc_dma_halts_a_ppudata_read_and_repeats_it() {
     assert_eq!(nes.step().unwrap(), 2);
     assert_eq!(nes.step().unwrap(), 4);
     assert_eq!(nes.step().unwrap(), 4 + 3);
-    // Reads: halt -> buffer ($00), dummy -> $11, real -> $22.
-    assert_eq!(nes.cpu.x, 0x22);
-    assert_eq!(nes.bus.ppu.vram_addr(), 0x2003);
+    // Reads: halt -> buffer ($00), dummy ignored, real -> $11.
+    assert_eq!(nes.cpu.x, 0x11);
+    assert_eq!(nes.bus.ppu.vram_addr(), 0x2002);
     assert_eq!(nes.bus.apu.peek_status() & 0x10, 0, "byte fetched");
 }
 

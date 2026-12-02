@@ -594,10 +594,10 @@ relies on). It also runs the "APU Tests" page (13 Right taps): the
 length counter, length table, frame counter IRQ, 4-step and 5-step
 and DMC tests pass (the frame IRQ flag reads as set on cycles 29828
 and 29829 even with IRQs inhibited, without raising an IRQ), and so
-does `Controller Strobing` (a `$4016` write reaches the pads at the
-start of the next put cycle); `Controller Clocking` reports
-the Famicom double-read (`$09`), which the ROM counts as a failure
-for an NES; `APU Register Activation` is marked to be skipped, since
+do `Controller Strobing` (a `$4016` write reaches the pads at the
+start of the next put cycle) and `Controller Clocking` (`$05`, the
+NES double-read: back-to-back reads of a port clock the pad once);
+`APU Register Activation` is marked to be skipped, since
 its OAM DMA from page `$40` while executing at `$3FFE` runs the CPU
 into a `JAM` here.
 

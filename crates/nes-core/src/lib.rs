@@ -222,6 +222,11 @@ pub struct NesBus {
     /// halted CPU read (Mesen 2's `prevReadAddress`): a controller port
     /// read right after another one is no new read to it.
     dma_last_read: u16,
+    /// Controller port (`$4016` or `$4017`) and CPU cycle of the last
+    /// read of a port, including DMA repeats that did not clock it: a
+    /// port read on the next cycle is part of the same read to the
+    /// controller (see [`NesBus::read_port`]).
+    port_read: Option<(u16, u64)>,
     /// CPU cycles started in the current instruction: its bus accesses
     /// and the cycles stolen by DMA.
     cycle: u32,
@@ -256,6 +261,7 @@ impl NesBus {
             oam_dma: None,
             out_register: 0,
             dma_last_read: 0,
+            port_read: None,
             cycle: 0,
             step_start: 0,
             ppudata_read: None,
@@ -398,14 +404,38 @@ impl NesBus {
                 }
                 self.ppu.read_register(addr, &mut self.cartridge)
             }
-            // Only bit 0 is driven (standard pads); bits 5-7 are open bus.
-            0x4016 => (self.open_bus & 0xE0) | self.controllers[0].read(),
-            0x4017 => (self.open_bus & 0xE0) | self.controllers[1].read(),
+            0x4016 | 0x4017 => self.read_port(addr),
             0x4015 => (self.open_bus & 0x20) | self.apu.read_status(),
             _ => self.peek(addr),
         };
         self.open_bus = value;
         value
+    }
+
+    /// Marks the current cycle as a read of controller port `addr`;
+    /// returns whether the previous cycle read it too.
+    fn mark_port_read(&mut self, addr: u16) -> bool {
+        let cycle = self.now().wrapping_sub(1);
+        let last = self.port_read.replace((addr, cycle));
+        last == Some((addr, cycle.wrapping_sub(1)))
+    }
+
+    /// A CPU read of controller port `addr` (`$4016` or `$4017`). Only
+    /// bit 0 is driven (standard pads); bits 5-7 are open bus. The
+    /// pad's clock is the port's `/OE` line, which stays low across
+    /// back-to-back reads of the same port (an indexed dummy read then
+    /// the real one, `LDA $4016,X` crossing a page or `SLO $4016,X`),
+    /// so the pad shifts once at the end and every read of the run
+    /// sees the same bit (NESdev wiki, "DMA": "controllers only see a
+    /// single read for each contiguous set of reads of a joypad
+    /// register", confirmed on the NES-001 and AV Famicom; the RF
+    /// Famicom clocks on every read). AccuracyCoin's "Controller
+    /// Clocking" counts the RF Famicom's behavior as a failure.
+    fn read_port(&mut self, addr: u16) -> u8 {
+        if self.mark_port_read(addr) {
+            return self.open_bus;
+        }
+        (self.open_bus & 0xE0) | self.controllers[usize::from(addr & 1)].read()
     }
 
     /// The CPU's read of `addr` repeated on a halt, dummy or alignment
@@ -417,6 +447,8 @@ impl NesBus {
     fn repeat_read(&mut self, addr: u16, halt: bool) {
         if halt || !matches!(addr, 0x4016 | 0x4017) {
             self.read_cycle(addr);
+        } else {
+            self.mark_port_read(addr);
         }
     }
 
@@ -453,6 +485,7 @@ impl NesBus {
                 status
             }
             0x4016 | 0x4017 => {
+                self.mark_port_read(internal);
                 let port = if last == internal {
                     self.open_bus & 0x1F
                 } else {
@@ -658,6 +691,8 @@ impl NesBus {
         self.ppudata_read = ppudata_read.then(|| cpu_cycles.wrapping_sub(1));
         self.ppu_synced = 0;
         self.in_instruction = false;
+        // Not saved: a step never starts with a read of a port.
+        self.port_read = None;
         Ok(())
     }
 }

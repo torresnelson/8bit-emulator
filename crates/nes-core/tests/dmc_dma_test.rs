@@ -176,6 +176,7 @@ enum Expect {
     /// `$01`, or a pass with an alternate behaviour (`n << 2 | 1`).
     Pass,
     /// This exact result byte, a known failure.
+    #[allow(dead_code, reason = "no page has a known failure right now")]
     Fail(u8),
     /// Marked to be skipped before the page runs (its result stays
     /// `$FF`): the test stops the emulated CPU, which would end the
@@ -236,10 +237,9 @@ const ACCURACYCOIN_APU_PAGE: AccuracyCoinPage = AccuracyCoinPage {
         // put cycle, so `DEC $4016` starting on a put cycle never
         // strobes them (error 4).
         ("Controller Strobing", 0x45F, Expect::Pass),
-        // `$09`, success code 2, "$4016 Double-Read like Famicom": two
-        // back-to-back `$4016` reads clock the controller twice, which
-        // the ROM asks to count as a failure for an NES.
-        ("Controller Clocking", 0x47A, Expect::Fail(0x09)),
+        // Passes with `$05`, success code 1, "$4016 Double-Read like
+        // NES": back-to-back reads of a port clock the pad once.
+        ("Controller Clocking", 0x47A, Expect::Pass),
     ],
 };
 

@@ -39,9 +39,9 @@ workspace; there is no Python code or pytest here.
   checked) feed `tests/interrupt_test.rs`;
   `testdata/dmc_dma_during_read4/*.nes` and
   `testdata/sprdma_and_dmc_dma/*.nes` (`fetch-nes-testdata.sh
-  dmc_dma`, SHA-256 checked) and `testdata/accuracycoin/AccuracyCoin.nes`
-  (`fetch-nes-testdata.sh accuracycoin`, SHA-256 checked) feed
-  `tests/dmc_dma_test.rs`.
+  dmc_dma`, SHA-256 checked) feed `tests/dmc_dma_test.rs`;
+  `testdata/accuracycoin/AccuracyCoin.nes` (`fetch-nes-testdata.sh
+  accuracycoin`, SHA-256 checked) feeds `tests/accuracycoin.rs`.
 - 6502 suites (README "6502 test suites"), fetched by
   `scripts/fetch-6502-testdata.sh`: `testdata/klaus/` (Klaus Dormann
   functional test and the assembled decimal test, `decimal` target needs
@@ -129,7 +129,8 @@ workspace; there is no Python code or pytest here.
 | NES save states | `cargo test -p nes-core save_state -- --nocapture` (unit tests plus `tests/save_state.rs` with the NES data present) |
 | blargg mmc3_test_2 (MMC3) | `cargo test -p nes-core --test mmc3_test -- --nocapture` (ROMs in `testdata/mmc3_test_2/`, see README) |
 | blargg cpu_interrupts_v2 + ppu_vbl_nmi | `cargo test --release -p nes-core --test interrupt_test -- --nocapture` (about 2.5 s release) |
-| blargg dmc_dma_during_read4 + sprdma_and_dmc_dma, AccuracyCoin DMA and APU pages | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
+| blargg dmc_dma_during_read4 + sprdma_and_dmc_dma | `cargo test --release -p nes-core --test dmc_dma_test -- --nocapture` (about 2 s release) |
+| AccuracyCoin (one test per menu page, `accuracycoin_*`) | `cargo test --release -p nes-core --test accuracycoin -- --nocapture` (one page: append its test name, for example `accuracycoin_dma_tests`) |
 | NES headless render test | `cargo test -p nes-core --test render -- --nocapture` |
 | NES screenshot / frame hash | `cargo run --release -p nes-core --example nes-screenshot -- <rom.nes> <frames> <out.ppm> [start@61-63]` |
 | nes-web unit tests | `cargo test -p nes-web` |
@@ -169,7 +170,7 @@ case weekly and when `crates/mos6502` changes.
 |---------------|-----------|
 | `crates/chip8-core/**` | `cargo test -p chip8-core`, then the full suite |
 | `crates/chip8-frontend/**` | `cargo clippy -p chip8-frontend --all-targets -- -D warnings` |
-| `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest, and `interrupt_test` and `dmc_dma_test` for interrupt, timing or DMA changes), then the full suite |
+| `crates/mos6502/**` | `cargo test -p mos6502` with the 6502 suite data present (`SST_LIMIT=0` for CPU semantics changes), then `cargo test -p nes-core` (nestest, and `interrupt_test`, `dmc_dma_test` and `accuracycoin` for interrupt, timing or DMA changes), then the full suite |
 | `crates/wdc65816/**` | `cargo test -p wdc65816` with the 65816 data present (`SST_LIMIT=0` for CPU semantics changes), then the full suite |
 | `scripts/fetch-6502-testdata.sh` | `bash scripts/fetch-6502-testdata.sh klaus a9`, then `cargo test -p mos6502 -- --nocapture` |
 | `crates/sm83/**` | `cargo test -p sm83` with the SM83 suite data present (`--nocapture` to see the counts), then the full suite |
@@ -180,7 +181,7 @@ case weekly and when `crates/mos6502` changes.
 | `crates/spc700/**` | `cargo test -p spc700` with `testdata/spc700/v1` present (all 256,000 cases), then the full suite |
 | `crates/nes-core/**` | `cargo test -p nes-core` with nestest data present, then the full suite |
 | `crates/nes-core/src/apu.rs`, `src/apu/` | `cargo test -p nes-core apu::` and `--test apu_test` with the data present, then the full suite |
-| DMA in `crates/nes-core/src/lib.rs` (`NesBus::dma_cycle`), the DMC reader | `cargo test --release -p nes-core --test dmc_dma_test --test interrupt_test -- --nocapture` with the data present (`sprdma_and_dmc_dma` pins the get/put parity, `dma_4016_read` the repeated reads), then the full suite |
+| DMA in `crates/nes-core/src/lib.rs` (`NesBus::dma_cycle`), the DMC reader | `cargo test --release -p nes-core --test dmc_dma_test --test accuracycoin --test interrupt_test -- --nocapture` with the data present (`sprdma_and_dmc_dma` pins the get/put parity, `dma_4016_read` the repeated reads), then the full suite |
 | `scripts/fetch-apu-testdata.sh`, `scripts/fetch-nes-testdata.sh` | `bash scripts/fetch-nes-testdata.sh`, then `REQUIRE_TESTDATA=1 cargo test -p nes-core -- --nocapture` |
 | `scripts/fetch-65816-testdata.sh`, `scripts/fetch-spc700-testdata.sh` | run the script into a scratch copy of `scripts/` (see the CI suite job), then the CI suite job command; a pinned revision change refreshes the CI cache |
 | `crates/nes-core/src/mapper/**`, `crates/nes-core/src/cartridge.rs` | `cargo test -p nes-core mapper` plus `uxrom`, `cnrom`, `m227` (or the new board's name), then `cargo test -p nes-core` (nestest and render hashes must stay unchanged) |

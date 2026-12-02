@@ -48,7 +48,8 @@ crates/
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
-    tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma, AccuracyCoin
+    tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma
+    tests/accuracycoin.rs  AccuracyCoin runner (one test per menu page)
     tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
     examples/nestest.rs    run any .nes in nestest automation mode
@@ -578,7 +579,7 @@ cargo test --release -p nes-core --test dmc_dma_test -- --nocapture
 The `dmc_tests` ROMs of that repository are not run: they only play
 sounds for a listener to judge.
 
-The same runner plays 100thCoin's AccuracyCoin (MIT,
+`crates/nes-core/tests/accuracycoin.rs` plays 100thCoin's AccuracyCoin (MIT,
 `github.com/100thCoin/AccuracyCoin`, pinned commit, SHA-256 checked;
 `scripts/fetch-nes-testdata.sh accuracycoin`), whose answer keys were
 measured on an RP2A03G console. It drives the menu with the
@@ -600,6 +601,11 @@ NES double-read: back-to-back reads of a port clock the pad once);
 `APU Register Activation` is marked to be skipped, since
 its OAM DMA from page `$40` while executing at `$3FFE` runs the CPU
 into a `JAM` here.
+
+```sh
+scripts/fetch-nes-testdata.sh accuracycoin
+cargo test --release -p nes-core --test accuracycoin -- --nocapture
+```
 
 Headless rendering, handy for debugging and for recording test hashes:
 

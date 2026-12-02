@@ -1282,6 +1282,23 @@ fn oam_dma_copies_page_from_oamaddr() {
 }
 
 #[test]
+fn oam_dma_writes_fill_the_ppu_io_latch() {
+    // Each OAM DMA put cycle is a `$2004` write on the bus (NESdev
+    // wiki, "PPU registers": "Writing any value to any PPU port ...
+    // will fill this latch"), so the latch ends with the last byte
+    // copied and write-only registers read back as it.
+    let mut nes = nes_with(ines(1, 1, 0, 0), &[0xEA]);
+    for i in 0..256 {
+        nes.bus.ram[0x200 + i] = 0x80 | i as u8 >> 1;
+    }
+    nes.bus.write(0x2002, 0x00);
+    nes.bus.write(0x4014, 0x02);
+    nes.step().unwrap();
+    assert_eq!(nes.bus.ppu.io_latch(), 0xFF);
+    assert_eq!(nes.bus.read(0x2000), 0xFF);
+}
+
+#[test]
 fn oam_dma_stalls_513_or_514_cycles() {
     // The DMA halts the CPU on its next read, the following opcode
     // fetch; reads need an even ("get") cycle, so an even halt cycle

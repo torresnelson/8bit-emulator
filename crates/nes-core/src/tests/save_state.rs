@@ -131,9 +131,12 @@ fn ppu_sprite_state(nes: &Nes) -> core::ops::Range<usize> {
 const V9_PPU_SIZE: usize = 8 + 2;
 /// Bytes of PPU state version 10 added after it.
 const V10_PPU_SIZE: usize = 1;
+/// Bytes of PPU state version 11 added after it.
+const V11_PPU_SIZE: usize = 1;
 
 /// `state` (current version) rewritten in the layout of `version` 1
-/// to 9: version 9 lacked the PPU's skipped dot flag (a bool at the
+/// to 10: version 10 lacked the `PPUDATA` write delay (a `u8` at the
+/// end; nothing is pending in the running machine), version 9 lacked the PPU's skipped dot flag (a bool at the
 /// end, which older layouts load as clear), version 8 lacked the PPU state at the end (the ages of the
 /// I/O latch bits, a waiting `PPUDATA` read: older layouts load it as
 /// zeros), version 7 lacked
@@ -158,9 +161,13 @@ fn downgrade(state: &[u8], sprites: core::ops::Range<usize>, version: u16) -> Ve
     assert_eq!(state[dmc..dmc + 4], [0; 4], "nothing pending at the save");
     assert_eq!(state[dmc + 4], 0, "`$4016` register");
     assert_eq!(state[dmc + 5], state[dmc - 3], "internal bus = open bus");
-    assert!(version < 10);
+    assert!(version < 11);
     let mut old = state.to_vec();
     old[8..10].copy_from_slice(&version.to_le_bytes());
+    old.truncate(old.len() - V11_PPU_SIZE);
+    if version == 10 {
+        return old;
+    }
     old.truncate(old.len() - V10_PPU_SIZE);
     if version == 9 {
         return old;
@@ -199,19 +206,22 @@ fn downgrade(state: &[u8], sprites: core::ops::Range<usize>, version: u16) -> Ve
 }
 
 #[test]
-fn version_1_to_9_states_still_load() {
+fn version_1_to_10_states_still_load() {
     let nes = running_nes();
     let state = nes.save_state();
     let sprites = ppu_sprite_state(&nes);
-    // Older layouts load the version 9 and 10 PPU state at the end as
-    // zeros (version 9 only the version 10 state); before version 8 they cannot know the address bus latches (the
+    // Older layouts load the version 9 to 11 PPU state at the end as
+    // zeros (version 9 only the version 10 and 11 state, version 10
+    // only the version 11 state); before version 8 they cannot know the address bus latches (the
     // 2 bytes before it), before version 7 the sprite evaluation
     // state: compare the rest.
-    let v10 = state.len() - V10_PPU_SIZE;
+    let v11 = state.len() - V11_PPU_SIZE;
+    let v10 = v11 - V10_PPU_SIZE;
     let v9 = v10 - V9_PPU_SIZE;
     let known = |s: &[u8], version: u16| {
         let end = match version {
-            9.. => v10,
+            10.. => v11,
+            9 => v10,
             8 => v9,
             _ => v9 - 2,
         };
@@ -221,7 +231,7 @@ fn version_1_to_9_states_still_load() {
             [&s[..sprites.start], &s[sprites.end..end]].concat()
         }
     };
-    for version in [1, 2, 3, 4, 5, 6, 7, 8, 9] {
+    for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
         let mut loaded = Nes::from_ines(&rom()).unwrap();
         loaded
             .load_state(&downgrade(&state, sprites.clone(), version))
@@ -235,7 +245,11 @@ fn version_1_to_9_states_still_load() {
             known(&state, version),
             "version {version}"
         );
-        let zeros = if version >= 9 { v10 } else { v9 };
+        let zeros = match version {
+            10.. => v11,
+            9 => v10,
+            _ => v9,
+        };
         assert!(saved[zeros..].iter().all(|&b| b == 0), "version {version}");
     }
 }

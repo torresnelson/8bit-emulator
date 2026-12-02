@@ -828,13 +828,56 @@ fn ppudata_access_while_rendering_increments_coarse_x_and_y() {
     let v = ppu.vram_addr();
     assert_eq!(v & 0x73E0, 0x5000, "fine Y 5, coarse Y 0");
     assert!(v & 0x1F < 31);
-    ppu.write_register(7, 0, &mut cart);
-    assert_eq!(ppu.vram_addr(), v + 0x1001);
+    ppu.read_register(7, &mut cart);
+    for _ in 0..6 {
+        ppu.tick(&mut cart);
+    }
+    // Dot 104 also incremented coarse X.
+    assert_eq!(ppu.vram_addr(), v + 0x1002);
     // In vblank the usual increment applies.
     tick_until(&mut ppu, &mut cart, 245, 0);
     let v = ppu.vram_addr();
     ppu.read_register(7, &mut cart);
     assert_eq!(ppu.vram_addr(), (v + 32) & 0x7FFF);
+}
+
+#[test]
+fn ppudata_write_while_rendering_increments_v_on_its_tstep() {
+    // The write's state machine steps the tile counters (TSTEP) on t4
+    // after the CPU cycle ends, the dot a read strobes /RD on
+    // (AccuracyCoin's `$2007 write` timeline, the Breaking NES PPU
+    // simulator): 5 dots after the write lands. Dots 97-101 do no
+    // coarse X increment of their own.
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    tick_until(&mut ppu, &mut cart, 5, 97);
+    let v = ppu.vram_addr();
+    ppu.write_register(7, 0x55, &mut cart);
+    for _ in 0..4 {
+        ppu.tick(&mut cart);
+        assert_eq!(ppu.vram_addr(), v);
+    }
+    ppu.tick(&mut cart);
+    assert_eq!(ppu.vram_addr(), v + 0x1001);
+}
+
+#[test]
+fn ppudata_writes_while_rendering_each_increment_v() {
+    // An RMW instruction writes `PPUDATA` twice, 3 dots apart: the first
+    // write's increment is not lost to the second's.
+    let (mut ppu, mut cart) = ppu_with(0);
+    ppu.write_register(1, mask::SHOW_BG, &mut cart);
+    tick_until(&mut ppu, &mut cart, 5, 97);
+    let v = ppu.vram_addr();
+    ppu.write_register(7, 0x55, &mut cart);
+    tick_until(&mut ppu, &mut cart, 5, 100);
+    ppu.write_register(7, 0x56, &mut cart);
+    assert_eq!(ppu.vram_addr(), v + 0x1001);
+    for _ in 0..5 {
+        ppu.tick(&mut cart);
+    }
+    // Dot 104 also incremented coarse X.
+    assert_eq!(ppu.vram_addr(), v + 0x2003);
 }
 
 #[test]

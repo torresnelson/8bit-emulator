@@ -418,6 +418,16 @@ impl Ppu {
         self.mask & (mask::SHOW_BG | mask::SHOW_SPRITES) != 0
     }
 
+    /// Mask applied to palette entries as drawn and as read through
+    /// `PPUDATA`: greyscale keeps only the brightness bits.
+    fn palette_mask(&self) -> u8 {
+        if self.mask & mask::GRAYSCALE != 0 {
+            0x30
+        } else {
+            0x3F
+        }
+    }
+
     // ---- CPU-facing registers ----
 
     /// Reads register `$2000 + (reg & 7)` with its side effects.
@@ -459,11 +469,15 @@ impl Ppu {
             4 => self.oam_data(),
             // PPUDATA: buffered below the palette; palette reads are
             // immediate and refill the buffer from the nametable below.
+            // Greyscale applies to palette reads too: "the value is
+            // returned after it is modified by greyscale mode, which
+            // clears the bottom 4 bits if enabled" (NESdev wiki, "PPU
+            // registers").
             7 => {
                 let addr = self.v & 0x3FFF;
                 let value = if addr >= 0x3F00 {
                     self.read_buffer = self.fetch(addr - 0x1000, cart);
-                    (self.vram_read(addr, cart) & 0x3F) | (self.io_latch & 0xC0)
+                    (self.vram_read(addr, cart) & self.palette_mask()) | (self.io_latch & 0xC0)
                 } else {
                     let buffered = self.read_buffer;
                     self.read_buffer = self.fetch(addr, cart);
@@ -1174,11 +1188,9 @@ impl Ppu {
             _ if sprite_attr & 0x20 == 0 => 0x10 | ((sprite_attr & 3) << 2) | sprite,
             _ => (bg_palette << 2) | bg,
         };
-        let mut color = self.palette[Self::palette_index(u16::from(palette_addr))];
-        if self.mask & mask::GRAYSCALE != 0 {
-            color &= 0x30;
-        }
-        self.frame_buffer[usize::from(self.scanline) * SCREEN_WIDTH + x] = color & 0x3F;
+        let color = self.palette[Self::palette_index(u16::from(palette_addr))];
+        self.frame_buffer[usize::from(self.scanline) * SCREEN_WIDTH + x] =
+            color & self.palette_mask();
     }
 }
 

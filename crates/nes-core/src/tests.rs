@@ -756,6 +756,23 @@ fn ppudata_palette_reads_are_immediate_and_fill_buffer_from_nametable() {
 }
 
 #[test]
+fn greyscale_masks_palette_reads_but_not_writes() {
+    // AccuracyCoin "Palette RAM Quirks" errors 6 and 7: $5A stored at
+    // $3F1C reads $10 with greyscale on; $16 written with greyscale on
+    // reads back $16 with it off.
+    let (mut ppu, mut cart) = ppu_with(0);
+    set_addr(&mut ppu, &mut cart, 0x3F1C);
+    ppu.write_register(7, 0x5A, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F1C);
+    ppu.write_register(1, mask::GRAYSCALE, &mut cart);
+    assert_eq!(ppu.read_register(7, &mut cart), 0x10);
+    ppu.write_register(7, 0x16, &mut cart);
+    ppu.write_register(1, 0, &mut cart);
+    set_addr(&mut ppu, &mut cart, 0x3F1D);
+    assert_eq!(ppu.read_register(7, &mut cart), 0x16);
+}
+
+#[test]
 fn ppudata_increment_32() {
     let (mut ppu, mut cart) = ppu_with(0);
     ppu.write_register(0, ctrl::INCREMENT_32, &mut cart);

@@ -353,9 +353,7 @@ const PPU_PAGE: Page = Page {
         // `$41`, success code G: "The Picture Processing Unit behaved
         // like revision G or earlier."
         ("PPU Read Buffer", 0x476, Expect::Exact(0x41)),
-        // Error 6: "With "Greyscale Mode" enabled, the lower four bits
-        // of the value read should all be zero."
-        ("Palette RAM Quirks", 0x47E, Expect::Fail(0x1A)),
+        ("Palette RAM Quirks", 0x47E, Expect::Pass),
     ],
 };
 

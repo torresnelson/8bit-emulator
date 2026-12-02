@@ -1,4 +1,4 @@
-//! 100thCoin's AccuracyCoin runner, one test per menu page.
+//! 100thCoin's AccuracyCoin runner: every menu page of the ROM.
 //!
 //! Data (not committed, see README): `AccuracyCoin.nes` (MIT, from
 //! `github.com/100thCoin/AccuracyCoin`, pinned commit, SHA-256
@@ -379,6 +379,108 @@ const PPU_VBLANK_PAGE: Page = Page {
     ],
 };
 
+/// "Sprite Evaluation" (`Suite_SpriteZeroHits`; the reasons quote the
+/// ROM's README).
+const SPRITE_PAGE: Page = Page {
+    name: "Sprite Evaluation",
+    index: 18,
+    tests: &[
+        ("Sprite overflow behavior", 0x459, Expect::Pass),
+        ("Sprite 0 Hit behavior", 0x457, Expect::Pass),
+        // Error 1: "The flags were not cleared on the correct ppu
+        // cycle."
+        ("$2002 flag timing", 0x48D, Expect::Fail(0x06)),
+        // Error 4: "Writing to $2000 to disable 16 pixel tall sprites
+        // at the beginning of HBlank should properly prevent an
+        // otherwise in-range 16 pixel tall sprite from extending into
+        // the current scanline."
+        ("Suddenly Resize Sprite", 0x489, Expect::Fail(0x12)),
+        ("Misaligned OAM DMA", 0x494, Expect::Pass),
+        // Error 2: "The first processed sprite of a scanline should be
+        // treated as "sprite zero"."
+        ("Arbitrary Sprite zero", 0x458, Expect::Fail(0x0A)),
+        // Error 1: "Misaligned OAM should be able to trigger a sprite
+        // zero hit."
+        ("Misaligned OAM behavior", 0x45A, Expect::Fail(0x06)),
+        // Error 2: "OAM Corruption should "corrupt" a row in OAM by
+        // copying the 8 values from row 0 to another row."
+        ("OAM Corruption", 0x47B, Expect::Fail(0x0A)),
+    ],
+};
+
+/// "PPU Misc." (the reasons quote the ROM's README).
+const PPU_MISC_PAGE: Page = Page {
+    name: "PPU Misc.",
+    index: 19,
+    tests: &[
+        ("t Register Quirks", 0x482, Expect::Pass),
+        // Error 4: "Reads from $2004 during PPU cycles 1 to 64 of a
+        // visible scanline (with rendering enabled) should always read
+        // $FF."
+        ("Address $2004 behavior", 0x45B, Expect::Fail(0x12)),
+        ("INC $4014", 0x480, Expect::Pass),
+        ("Rendering Flag Behavior", 0x486, Expect::Pass),
+        // Error 2: "Reading from $2007 while rendering is enabled
+        // should result in a vertical increment of v."
+        ("$2007 read w/ rendering", 0x48A, Expect::Fail(0x0A)),
+        // Error 2: "Reading from $2004 (with rendering enabled) should
+        // read from the "OAM Buffer" used during OAM Evaluation." (the
+        // case where OAMADDR overflows).
+        ("$2004 Stress Test", 0x48C, Expect::Fail(0x0A)),
+        // Error 2: "Reading from $2007 should set up the PPU Read
+        // Buffer two ppu cycles after the CPU Read ends", from the
+        // background or sprite fetch of that cycle while rendering.
+        ("$2007 Stress Test", 0x48E, Expect::Fail(0x0A)),
+    ],
+};
+
+/// "Advanced Background Evaluation" (the reasons quote the ROM's
+/// README).
+const BG_EVAL_PAGE: Page = Page {
+    name: "Advanced Background Evaluation",
+    index: 20,
+    tests: &[
+        ("Attributes As Tiles", 0x481, Expect::Pass),
+        // Error 3: "The background shift registers should not be
+        // clocked during H-Blank or F-Blank."
+        ("Stale BG Shift Registers", 0x483, Expect::Fail(0x0E)),
+        // Error 2: "Background shift registers should bring in a 1
+        // into bit 0 when shifted."
+        ("BG Serial In", 0x487, Expect::Fail(0x0A)),
+        // Error 2: "A well timed read from $2007 should be able to
+        // affect the PPU Address Bus during the background read
+        // cadence, reading a bit plane from an unintended address."
+        ("ALE + Read", 0x491, Expect::Fail(0x0A)),
+        // Error 2: "A well timed to $2006 should be able to affect the
+        // PPU Address Bus during the background read cadence,
+        // performing a nametable fetch from an unintended address."
+        ("Hybrid Addresses", 0x492, Expect::Fail(0x0A)),
+    ],
+};
+
+/// "Advanced Sprite Evaluation" (the reasons quote the ROM's README).
+const SPRITE_EVAL_PAGE: Page = Page {
+    name: "Advanced Sprite Evaluation",
+    index: 21,
+    tests: &[
+        // Error 2: "A sprite should be able to be drawn at Y=0 via the
+        // pre-render scanline's sprite fetch with stale secondary OAM
+        // data."
+        ("Sprites On Scanline 0", 0x484, Expect::Fail(0x0A)),
+        // Error 3: "The sprite shift registers should not be clocked
+        // during F-Blank or H-Blank."
+        ("Stale Sprite Shift Regs", 0x48F, Expect::Fail(0x0E)),
+        // Error 2: "If the "OAM2 Overflowed Flag" is raised, the OAM2
+        // Address cannot be incremented."
+        ("Frozen OAM2 Increment", 0x493, Expect::Fail(0x0A)),
+        // Error 3: "If rendering is disabled temporarily during sprite
+        // fetch and quickly re-enabled, then the OAM2 Address did not
+        // increment while rendering was disabled", so a `$2004` read
+        // on dots 321-340 reads another OAM2 address.
+        ("Misaligned OAM2 Address", 0x495, Expect::Fail(0x0E)),
+    ],
+};
+
 fn run_frames(nes: &mut Nes, frames: u32) -> Result<(), String> {
     for _ in 0..frames {
         nes.run_frame().map_err(|e| e.to_string())?;
@@ -630,4 +732,29 @@ fn accuracycoin_ppu_tests() {
 #[test]
 fn accuracycoin_ppu_vblank_tests() {
     check_page(&PPU_VBLANK_PAGE);
+}
+
+/// "Sprite Evaluation": overflow, sprite 0 hit, OAM DMA and OAM.
+#[test]
+fn accuracycoin_sprite_tests() {
+    check_page(&SPRITE_PAGE);
+}
+
+/// "PPU Misc.": `t`, `$2004`, `INC $4014`, rendering flags and the
+/// `$2004` and `$2007` stress tests.
+#[test]
+fn accuracycoin_ppu_misc_tests() {
+    check_page(&PPU_MISC_PAGE);
+}
+
+/// "Advanced Background Evaluation".
+#[test]
+fn accuracycoin_bg_eval_tests() {
+    check_page(&BG_EVAL_PAGE);
+}
+
+/// "Advanced Sprite Evaluation".
+#[test]
+fn accuracycoin_sprite_eval_tests() {
+    check_page(&SPRITE_EVAL_PAGE);
 }

@@ -217,15 +217,13 @@ const SH_PAGE: Page = Page {
     name: "Unofficial Instructions: SH*",
     index: 9,
     tests: &[
-        // The four store tests fail with error 7: "If the RDY line goes
-        // low 2 cycles before the write cycle, the target address of
-        // the instruction was not correct." (a DMA halting the CPU
-        // there).
-        ("$93 SHA (ind),Y", 0x446, Expect::Fail(0x1E)),
-        ("$9F SHA abs,Y", 0x447, Expect::Fail(0x1E)),
-        ("$9B SHS abs,Y", 0x448, Expect::Fail(0x1E)),
-        ("$9C SHY abs,X", 0x449, Expect::Fail(0x1E)),
-        ("$9E SHX abs,Y", 0x44A, Expect::Fail(0x1E)),
+        // `$05`, success code 1: "The Address-Bus-High-Byte-Corruption
+        // performed a bitwise AND upon ABH with both X and A."
+        ("$93 SHA (ind),Y", 0x446, Expect::Exact(0x05)),
+        ("$9F SHA abs,Y", 0x447, Expect::Exact(0x05)),
+        ("$9B SHS abs,Y", 0x448, Expect::Exact(0x05)),
+        ("$9C SHY abs,X", 0x449, Expect::Pass),
+        ("$9E SHX abs,Y", 0x44A, Expect::Pass),
         ("$BB LAE abs,Y", 0x44B, Expect::Pass),
     ],
 };

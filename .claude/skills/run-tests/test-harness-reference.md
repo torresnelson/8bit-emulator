@@ -261,9 +261,9 @@ into a failure).
   `ppu_vbl_nmi` ROMs, with the same exact expected-result list (an
   expected failure records its code and full text). `accuracycoin`
   runs all 22 AccuracyCoin menu pages (23 tests with the DMA page on
-  the late CPU revision, about 4 s release): 127 of 152 results pass
-  and 25 known failures are pinned by exact result byte (SH* stores,
-  interrupt flag latency, PPU open bus decay, greyscale palette
+  the late CPU revision, about 4 s release): 132 of 152 results pass
+  and 20 known failures are pinned by exact result byte (interrupt
+  flag latency, PPU open bus decay, greyscale palette
   reads, and most of the sprite, PPU misc and advanced evaluation
   pages; README "AccuracyCoin" table), none skipped. With the data present,
   `nestest_matches_golden_log` matches all 8991 lines (registers, cycles

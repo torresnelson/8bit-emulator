@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Fetch third-party NES test ROMs into the gitignored testdata/ folder.
 # Nothing here runs during `cargo test`; the runners in
-# crates/nes-core/tests/ skip when the data is missing. All files come
+# crates/nes-core/tests/ skip when the data is missing. Most files come
 # from christopherpow/nes-test-roms, pinned to one commit so CI caches
-# stay stable. See README "NES CPU: nestest" and "Audio (APU)".
+# stay stable (AccuracyCoin comes from its own repository, also
+# pinned). See README "NES CPU: nestest" and "Audio (APU)".
 #
 # Usage: scripts/fetch-nes-testdata.sh [TARGET...]
 #   nestest   kevtris' nestest.nes and Nintendulator's golden log
@@ -22,13 +23,19 @@
 #             `sprdma_and_dmc_dma` (2 files) into
 #             testdata/dmc_dma_during_read4/ and
 #             testdata/sprdma_and_dmc_dma/.
-# With no arguments, fetches all six. Existing files are kept. The
-# files of the last three targets are checked against SHA-256 sums.
+#   accuracycoin
+#             100thCoin's AccuracyCoin.nes (MIT, from
+#             github.com/100thCoin/AccuracyCoin) into
+#             testdata/accuracycoin/.
+# With no arguments, fetches all seven. Existing files are kept. The
+# files of the last four targets are checked against SHA-256 sums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 rev=95d8f621ae55cee0d09b91519a8989ae0e64753b
 url=https://raw.githubusercontent.com/christopherpow/nes-test-roms/$rev
+accuracycoin_rev=fa5e13463e497626cc3c460662f9d56a08d75603
+accuracycoin_url=https://raw.githubusercontent.com/100thCoin/AccuracyCoin/$accuracycoin_rev
 
 # fetch_all DIR URL FILE...: downloads URL/FILE to DIR/FILE, skipping
 # existing files.
@@ -58,7 +65,7 @@ fetch_checked() {
 }
 
 [ "$#" -eq 0 ] && set -- nestest apu_test mmc3 cpu_interrupts ppu_vbl_nmi \
-  dmc_dma
+  dmc_dma accuracycoin
 for arg in "$@"; do
   case $arg in
     nestest)
@@ -108,6 +115,10 @@ bc5281ca3f12a6d0ac9fe1a5e727ecc3cac5fc6a47f45ac130d644f0dbd522cf  read_write_200
       fetch_checked testdata/sprdma_and_dmc_dma "$url/sprdma_and_dmc_dma" "\
 db3199bc1b0bdc07a316b3ab999d8fd8bb361456d2154e364c132cb06a26a10f  sprdma_and_dmc_dma.nes
 3789f5134b0561b4344e3f4ce08b4d2a416f67435e083917a80d87fdb9d3583c  sprdma_and_dmc_dma_512.nes"
+      ;;
+    accuracycoin)
+      fetch_checked testdata/accuracycoin "$accuracycoin_url" "\
+76081aeafa8e0df857eb7cace90a826cb562282aabed3b42123d5b8bd9a9d622  AccuracyCoin.nes"
       ;;
     *)
       echo "unknown argument: $arg" >&2

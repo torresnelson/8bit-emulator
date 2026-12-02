@@ -48,7 +48,7 @@ crates/
     tests/apu_test.rs      blargg apu_test runner ($6000 status protocol)
     tests/mmc3_test.rs     blargg mmc3_test_2 runner (MMC3 IRQ counter)
     tests/interrupt_test.rs blargg cpu_interrupts_v2 and ppu_vbl_nmi runners
-    tests/dmc_dma_test.rs  blargg dmc_dma_during_read4 and sprdma_and_dmc_dma runners
+    tests/dmc_dma_test.rs  DMA runners: blargg dmc_dma_during_read4, sprdma_and_dmc_dma, AccuracyCoin
     tests/blargg/mod.rs    shared blargg runner ($6000 protocol, screen text)
     tests/save_state.rs    save-state replay on nestest, mmc3 and apu_test ROMs
     examples/nestest.rs    run any .nes in nestest automation mode
@@ -266,7 +266,7 @@ wc -l testdata/nestest/nestest.log   # 8991
 
 Or run `scripts/fetch-nes-testdata.sh nestest` (the same files from the
 pinned mirror below; it also fetches `apu_test`, `mmc3`,
-`cpu_interrupts`, `ppu_vbl_nmi` and `dmc_dma` without arguments). Mirror if those hosts are down:
+`cpu_interrupts`, `ppu_vbl_nmi`, `dmc_dma` and `accuracycoin` without arguments). Mirror if those hosts are down:
 `https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/other/`
 (same file names).
 
@@ -577,6 +577,15 @@ cargo test --release -p nes-core --test dmc_dma_test -- --nocapture
 
 The `dmc_tests` ROMs of that repository are not run: they only play
 sounds for a listener to judge.
+
+The same runner plays 100thCoin's AccuracyCoin (MIT,
+`github.com/100thCoin/AccuracyCoin`, pinned commit, SHA-256 checked;
+`scripts/fetch-nes-testdata.sh accuracycoin`), whose answer keys were
+measured on an RP2A03G console. It drives the menu with the
+controller to run the "APU Registers and DMA tests" page and reads
+each result byte from RAM: 6 of 10 pass. The failures, kept as
+expected outcomes, are `DMA + $2002 Read`, `DMC DMA Bus Conflicts`,
+`Explicit DMA Abort` and `Implicit DMA Abort`, all with error 2.
 
 Headless rendering, handy for debugging and for recording test hashes:
 

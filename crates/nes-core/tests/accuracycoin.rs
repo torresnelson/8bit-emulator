@@ -249,9 +249,7 @@ const INTERRUPTS_PAGE: Page = Page {
     name: "CPU Interrupts",
     index: 11,
     tests: &[
-        // Error A: "Branch instructions should not poll for interrupts
-        // before cycle 3."
-        ("Interrupt flag latency", 0x461, Expect::Fail(0x2A)),
+        ("Interrupt flag latency", 0x461, Expect::Pass),
         ("NMI Overlap BRK", 0x462, Expect::Pass),
         ("NMI Overlap IRQ", 0x463, Expect::Pass),
     ],

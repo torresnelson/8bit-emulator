@@ -589,7 +589,7 @@ runner reads each result byte from RAM. Every result is pinned
 exactly (a pass, a pass with a given success code, or a known failure
 with its error code), so a fix or a regression changes a test's
 expectation. All 22 pages run, 152 tests (147 tests plus 5 "DRAW"
-tests that only print the power-on state): 132 pass and 20 are known
+tests that only print the power-on state): 133 pass and 19 are known
 failures; none needs to be skipped. The whole runner takes about 4 s
 in release; "PPU VBlank Timing" is the slowest page (about 1430
 frames, 3.7 s).
@@ -601,7 +601,7 @@ frames, 3.7 s).
 | Unofficial SLO, RLA, SRE, RRA, *AX, DCP, ISC (2-8) | 52 | 52 | |
 | Unofficial SH* (9) | 6 | 6 | |
 | Unofficial Immediates (10) | 8 | 8 | |
-| CPU Interrupts (11) | 3 | 2 | Interrupt flag latency (A: a branch polls interrupts before its cycle 3) |
+| CPU Interrupts (11) | 3 | 3 | |
 | APU Registers and DMA tests (12) | 10 | 10 | |
 | APU Tests (13) | 9 | 9 | |
 | CPU Behavior 2 (14) | 8 | 8 | |

@@ -34,8 +34,8 @@
 //!   follows an instruction only if it was requested by the end of the
 //!   instruction's second-to-last cycle. So `CLI`, `SEI` and `PLP`
 //!   change the IRQ mask one instruction late while `RTI` does not, a
-//!   taken branch that stays in its page does not poll on its last
-//!   cycle, an NMI that arrives while `BRK` or an IRQ pushes the
+//!   taken branch polls before its second cycle and, across a page,
+//!   before its fixup cycle, but never before its third, an NMI that arrives while `BRK` or an IRQ pushes the
 //!   return address takes over the vector, and an interrupt sequence
 //!   does not poll, so a handler's first instruction always runs;
 //! - DMA that halts the CPU on read cycles ([`Bus::dma_cycle`]): the
@@ -910,20 +910,28 @@ impl Cpu {
     /// extra cycle is a dummy read: first of the next opcode, then of the
     /// target with the unfixed high byte.
     ///
-    /// A taken branch does not poll interrupts on its third cycle: a
-    /// request that first shows up on the operand fetch waits for the
-    /// next instruction, unless the page-cross cycle polls it (blargg's
-    /// `5-branch_delays_irq`; Mesen does the same).
+    /// Branches poll interrupts before their second cycle (the operand
+    /// fetch) and, when taken across a page, again before the fixup
+    /// cycle, never before the third cycle (NESdev wiki, "CPU
+    /// interrupts"). So a request that first shows up on the operand
+    /// fetch, or on DMA cycles halting the third cycle, waits for the
+    /// next instruction unless the page-cross poll sees it (blargg's
+    /// `5-branch_delays_irq`, AccuracyCoin's "Interrupt flag latency"
+    /// errors A and B), and a request seen by the first poll is kept
+    /// even if it is gone by the second (error E).
     fn branch(&mut self, bus: &mut impl Bus, taken: bool, target: u16, crossed: bool) -> u32 {
         if !taken {
             return 0;
         }
-        if self.polls[1] && !self.polls[0] {
-            self.polls[1] = false;
-        }
+        // The poll before the operand fetch (after any DMA cycles
+        // halting it).
+        let first = self.polls[0];
         self.read(bus, self.pc);
         if crossed {
             self.read(bus, (self.pc & 0xFF00) | (target & 0x00FF));
+            self.polls[0] |= first;
+        } else {
+            self.polls[0] = first;
         }
         self.pc = target;
         if crossed { 2 } else { 1 }

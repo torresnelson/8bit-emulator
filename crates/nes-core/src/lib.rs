@@ -213,6 +213,10 @@ pub struct NesBus {
     dma_active: bool,
     /// OAM DMA in progress.
     oam_dma: Option<OamDma>,
+    /// Internal register the last DMA cycle read, starting at the
+    /// halted CPU read (Mesen 2's `prevReadAddress`): a controller port
+    /// read right after another one is no new read to it.
+    dma_last_read: u16,
     /// CPU cycles started in the current instruction: its bus accesses
     /// and the cycles stolen by DMA.
     cycle: u32,
@@ -245,6 +249,7 @@ impl NesBus {
             dmc_abort: false,
             dma_active: false,
             oam_dma: None,
+            dma_last_read: 0,
             cycle: 0,
             step_start: 0,
             ppudata_read: None,
@@ -387,6 +392,56 @@ impl NesBus {
         }
     }
 
+    /// A DMA read of `addr` while the CPU is halted on a read of
+    /// `cpu_addr`. The 2A03 selects its internal registers
+    /// (`$4000-$401F`) from bits 15-5 of the CPU's address but bits 4-0
+    /// of the address it drives, the DMA's during a DMA (NESdev wiki,
+    /// "DMA", register conflicts). So while the CPU is not halted on
+    /// `$40xx` the registers never answer and a DMA read of them sees
+    /// open bus. While it is, the DMA's read also reads register
+    /// `$4000 | (addr & $1F)` (AccuracyCoin's "DMC DMA Bus Conflicts"):
+    /// - `$4015`: its side effects happen (the frame IRQ flag clears)
+    ///   and the DMA gets its value, but a `$4015` read drives only the
+    ///   internal bus, so the external read's byte stays on the bus;
+    /// - `$4016`, `$4017`: the port's driven bits 0-4 replace the
+    ///   external byte's, bits 5-7 stay. The port is clocked unless the
+    ///   previous read was of it too (see [`NesBus::repeat_read`]); it
+    ///   then keeps driving the bits on the bus.
+    fn dma_read(&mut self, addr: u16, cpu_addr: u16) -> u8 {
+        if cpu_addr & 0xFFE0 != 0x4000 {
+            if addr & 0xFFE0 == 0x4000 {
+                return self.open_bus;
+            }
+            return self.read_cycle(addr);
+        }
+        let internal = 0x4000 | (addr & 0x1F);
+        let last = core::mem::replace(&mut self.dma_last_read, internal);
+        match internal {
+            0x4015 => {
+                let status = (self.open_bus & 0x20) | self.apu.read_status();
+                if internal != addr {
+                    self.read_cycle(addr);
+                }
+                status
+            }
+            0x4016 | 0x4017 => {
+                let port = if last == internal {
+                    self.open_bus & 0x1F
+                } else {
+                    self.controllers[usize::from(internal & 1)].read()
+                };
+                let bus = if internal == addr {
+                    self.open_bus
+                } else {
+                    self.read_cycle(addr)
+                };
+                self.open_bus = (bus & 0xE0) | port;
+                self.open_bus
+            }
+            _ => self.read_cycle(addr),
+        }
+    }
+
     /// One cycle of a running DMA (Mesen 2's `NesCpu::ProcessPendingDma`
     /// loop). DMA reads need a get cycle (an even CPU cycle here, see
     /// [`OAM_DMA_CYCLES`]); OAM writes take put cycles. The DMC fetch
@@ -413,7 +468,7 @@ impl NesBus {
         match self.oam_dma {
             _ if get && dmc_ready => {
                 let fetch = self.apu.dmc_address();
-                let value = self.read_cycle(fetch);
+                let value = self.dma_read(fetch, addr);
                 self.apu.dmc_fill(value);
                 self.dmc_dma = false;
                 self.dmc_abort = false;
@@ -421,7 +476,7 @@ impl NesBus {
             Some(mut oam) if get || oam.count & 1 == 1 => {
                 if get {
                     let src = u16::from(oam.page) << 8 | (oam.count >> 1);
-                    oam.value = self.read_cycle(src);
+                    oam.value = self.dma_read(src, addr);
                 } else {
                     self.sync_ppu(WRITE_DOT);
                     self.ppu.write_oam(oam.value);
@@ -503,6 +558,7 @@ impl Bus for NesBus {
                     value: 0,
                 });
             }
+            self.dma_last_read = addr;
             self.start_cycle();
             // A DMC DMA aborted on its halt cycle leaves just that cycle;
             // the controller ports skip its read, as the CPU's read

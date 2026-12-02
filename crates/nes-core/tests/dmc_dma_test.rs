@@ -179,9 +179,7 @@ const ACCURACYCOIN_DMA_TESTS: [(&str, u16, Option<u8>); 10] = [
     ("DMA + $2007 Write", 0x44F, None),
     ("DMA + $4015 Read", 0x45D, None),
     ("DMA + $4016 Read", 0x45E, None),
-    // Error 2: "The DMC DMA did not correctly emulate the bus
-    // conflict with the APU registers."
-    ("DMC DMA Bus Conflicts", 0x46B, Some(0x0A)),
+    ("DMC DMA Bus Conflicts", 0x46B, None),
     ("DMC DMA + OAM DMA", 0x477, None),
     ("Explicit DMA Abort", 0x479, None),
     // Passes with `$09`, "Implicit Abort Behavior 2" (a CPU from

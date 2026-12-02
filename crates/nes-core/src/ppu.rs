@@ -124,6 +124,16 @@ const V_DELAY: u8 = 3;
 /// ("ALE" on 227); here that read lands on dot 224.
 const PPUDATA_RD_DELAY: u8 = 6;
 
+/// Dots from a `PPUDATA` write landing while rendering until `v`
+/// increments. The write's state machine runs ALE on t2 and /WR on
+/// t3.5-t4.5, counted from the end of the CPU cycle (AccuracyCoin
+/// fa5e134, `$2007 write` timeline; lidnariq's Visual 2C02 timing on
+/// the NESdev forum), and the tile counters step (TSTEP) on t4, half a
+/// dot after /WR starts (Breaking NES PPU simulator, `vram_ctrl.cpp`),
+/// the same dot a read's /RD strobe uses. A write lands one dot later
+/// than a read ([`crate::WRITE_DOT`]), so on the fifth dot.
+const PPUDATA_WR_DELAY: u8 = 5;
+
 /// One of the 8 sprite output units: pattern shift registers (already
 /// flipped horizontally if needed), attribute latch and X down-counter.
 ///
@@ -171,6 +181,9 @@ pub struct Ppu {
     v_delay: u8,
     /// Dots left until a `PPUDATA` read's /RD strobe (0: none).
     ppudata_rd_delay: u8,
+    /// Dots left until a `PPUDATA` write made while rendering increments
+    /// `v` (0: none).
+    ppudata_wr_delay: u8,
     /// The octal latch holding the low 8 bits of the PPU address while
     /// AD0-AD7 carry data: set on a fetch's ALE dot, used on its read dot.
     bus_latch: u8,
@@ -301,6 +314,7 @@ impl Ppu {
             data_bus: 0,
             v_delay: 0,
             ppudata_rd_delay: 0,
+            ppudata_wr_delay: 0,
             bus_latch: 0,
             bus_data: 0,
             io_latch: 0,
@@ -525,6 +539,7 @@ impl Ppu {
             // registers").
             7 => {
                 let addr = self.v & 0x3FFF;
+                self.finish_ppudata_write(cart);
                 self.finish_buffer_fill(cart);
                 self.ppudata_rd_delay = PPUDATA_RD_DELAY;
                 if addr < 0x3F00 && self.rendering_active() {
@@ -631,10 +646,29 @@ impl Ppu {
                 }
                 self.w = !self.w;
             }
+            // PPUDATA. While rendering `v` increments on the write's
+            // TSTEP, [`PPUDATA_WR_DELAY`] dots later. Where the data goes
+            // then is not known: not to `v`, which is not on the bus,
+            // but the fetch address and the byte on AD0-AD7 are
+            // unverified (Mesen 2 writes the address's low byte, "not
+            // confirmed"), so the write still goes to `v` at once.
             _ => {
+                self.finish_ppudata_write(cart);
                 self.vram_write(self.v & 0x3FFF, value, cart);
-                self.increment_v_on_bus(cart);
+                if self.rendering_active() {
+                    self.ppudata_wr_delay = PPUDATA_WR_DELAY;
+                } else {
+                    self.increment_v_on_bus(cart);
+                }
             }
+        }
+    }
+
+    /// Increments `v` for a `PPUDATA` write still waiting for it, before
+    /// another `PPUDATA` access.
+    fn finish_ppudata_write(&mut self, cart: &mut Cartridge) {
+        if core::mem::take(&mut self.ppudata_wr_delay) > 0 {
+            self.increment_v_on_bus(cart);
         }
     }
 
@@ -742,6 +776,8 @@ impl Ppu {
         }
         let ppudata_rd = self.ppudata_rd_delay == 1;
         self.ppudata_rd_delay = self.ppudata_rd_delay.saturating_sub(1);
+        let ppudata_wr = self.ppudata_wr_delay == 1;
+        self.ppudata_wr_delay = self.ppudata_wr_delay.saturating_sub(1);
         if pre_render && dot == 1 {
             self.status &= !(status::VBLANK | status::SPRITE_ZERO_HIT | status::SPRITE_OVERFLOW);
         }
@@ -772,6 +808,9 @@ impl Ppu {
         }
         if ppudata_rd {
             self.finish_buffer_fill(cart);
+        }
+        if ppudata_wr {
+            self.increment_v_on_bus(cart);
         }
 
         self.advance();
@@ -1409,6 +1448,25 @@ impl Ppu {
             None => false,
         };
         Ok(())
+    }
+
+    /// Saves what NES save state version 11 added after version 10's
+    /// state: the dots until a `PPUDATA` write's `v` increment.
+    pub(crate) fn save_v11(&self, w: &mut StateWriter) {
+        w.write_u8(self.ppudata_wr_delay);
+    }
+
+    /// Loads what [`Ppu::save_v11`] saved; `None` for an older state,
+    /// whose writes incremented `v` at once.
+    pub(crate) fn load_v11(&mut self, r: Option<&mut StateReader<'_>>) -> Result<(), StateError> {
+        self.ppudata_wr_delay = match r {
+            Some(r) => r.read_u8()?,
+            None => 0,
+        };
+        ensure(
+            self.ppudata_wr_delay <= PPUDATA_WR_DELAY,
+            "PPUDATA write delay",
+        )
     }
 }
 

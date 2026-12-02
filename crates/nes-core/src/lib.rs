@@ -121,9 +121,10 @@ pub const WRITE_DOT: u32 = 1;
 /// the PPU's pending `PPUADDR` and `PPUDATA` effects and address bus
 /// latches, version 9 the age of each bit of the PPU's I/O latch (it
 /// decays) and a `PPUDATA` read waiting for its /RD strobe, version 10
-/// whether the PPU skipped the pre-render line's last dot this frame;
-/// versions 1 to 9 still load.
-pub const SAVE_STATE_VERSION: u16 = 10;
+/// whether the PPU skipped the pre-render line's last dot this frame,
+/// version 11 a `PPUDATA` write waiting to increment `v`; versions 1
+/// to 10 still load.
+pub const SAVE_STATE_VERSION: u16 = 11;
 
 /// Errors from loading or running a ROM. The core never panics on bad ROM
 /// data.
@@ -748,6 +749,8 @@ impl NesBus {
             .load_v9(if version >= 9 { Some(r) } else { None })?;
         self.ppu
             .load_v10(if version >= 10 { Some(r) } else { None })?;
+        self.ppu
+            .load_v11(if version >= 11 { Some(r) } else { None })?;
         self.cycle = 0;
         self.step_start = cpu_cycles;
         self.ppudata_read = ppudata_read.then(|| cpu_cycles.wrapping_sub(1));
@@ -791,6 +794,8 @@ impl Snapshot for NesBus {
         self.ppu.save_v9(w);
         // Version 10.
         self.ppu.save_v10(w);
+        // Version 11.
+        self.ppu.save_v11(w);
     }
 
     fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {

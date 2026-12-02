@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use super::*;
 
+mod ppu_sprites;
 mod save_state;
 
 /// Builds an iNES image. PRG bank `n` is filled with byte `n + 1`, CHR

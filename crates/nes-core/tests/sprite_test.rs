@@ -103,12 +103,8 @@ fn sprite_overflow_tests() {
         &[
             ("1.Basics", 1),
             ("2.Details", 1),
-            // 5: the flag is "Set ... too late for first scanline"
-            // (evaluation runs at once on dot 257).
-            ("3.Timing", 5),
-            // 2: "Checks that second byte of sprite #10 is treated as
-            // its Y" (the buggy overflow scan is not modeled).
-            ("4.Obscure", 2),
+            ("3.Timing", 1),
+            ("4.Obscure", 1),
             ("5.Emulator", 1),
         ],
     );

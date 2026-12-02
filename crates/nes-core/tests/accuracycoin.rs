@@ -386,18 +386,10 @@ const SPRITE_PAGE: Page = Page {
         // Error 1: "The flags were not cleared on the correct ppu
         // cycle."
         ("$2002 flag timing", 0x48D, Expect::Fail(0x06)),
-        // Error 4: "Writing to $2000 to disable 16 pixel tall sprites
-        // at the beginning of HBlank should properly prevent an
-        // otherwise in-range 16 pixel tall sprite from extending into
-        // the current scanline."
-        ("Suddenly Resize Sprite", 0x489, Expect::Fail(0x12)),
+        ("Suddenly Resize Sprite", 0x489, Expect::Pass),
         ("Misaligned OAM DMA", 0x494, Expect::Pass),
-        // Error 2: "The first processed sprite of a scanline should be
-        // treated as "sprite zero"."
-        ("Arbitrary Sprite zero", 0x458, Expect::Fail(0x0A)),
-        // Error 1: "Misaligned OAM should be able to trigger a sprite
-        // zero hit."
-        ("Misaligned OAM behavior", 0x45A, Expect::Fail(0x06)),
+        ("Arbitrary Sprite zero", 0x458, Expect::Pass),
+        ("Misaligned OAM behavior", 0x45A, Expect::Pass),
         // Error 2: "OAM Corruption should "corrupt" a row in OAM by
         // copying the 8 values from row 0 to another row."
         ("OAM Corruption", 0x47B, Expect::Fail(0x0A)),
@@ -437,9 +429,7 @@ const BG_EVAL_PAGE: Page = Page {
     index: 20,
     tests: &[
         ("Attributes As Tiles", 0x481, Expect::Pass),
-        // Error 3: "The background shift registers should not be
-        // clocked during H-Blank or F-Blank."
-        ("Stale BG Shift Registers", 0x483, Expect::Fail(0x0E)),
+        ("Stale BG Shift Registers", 0x483, Expect::Pass),
         // Error 2: "Background shift registers should bring in a 1
         // into bit 0 when shifted."
         ("BG Serial In", 0x487, Expect::Fail(0x0A)),
@@ -459,21 +449,20 @@ const SPRITE_EVAL_PAGE: Page = Page {
     name: "Advanced Sprite Evaluation",
     index: 21,
     tests: &[
-        // Error 2: "A sprite should be able to be drawn at Y=0 via the
-        // pre-render scanline's sprite fetch with stale secondary OAM
-        // data."
-        ("Sprites On Scanline 0", 0x484, Expect::Fail(0x0A)),
-        // Error 3: "The sprite shift registers should not be clocked
-        // during F-Blank or H-Blank."
-        ("Stale Sprite Shift Regs", 0x48F, Expect::Fail(0x0E)),
+        // Success code 2 (`$09`): the RGB PPU behaviour, no stray
+        // pixel at x 0 after the odd frame's skipped dot (composite
+        // PPUs give `$05`).
+        ("Sprites On Scanline 0", 0x484, Expect::Exact(0x09)),
+        ("Stale Sprite Shift Regs", 0x48F, Expect::Pass),
         // Error 2: "If the "OAM2 Overflowed Flag" is raised, the OAM2
         // Address cannot be incremented."
         ("Frozen OAM2 Increment", 0x493, Expect::Fail(0x0A)),
-        // Error 3: "If rendering is disabled temporarily during sprite
-        // fetch and quickly re-enabled, then the OAM2 Address did not
-        // increment while rendering was disabled", so a `$2004` read
-        // on dots 321-340 reads another OAM2 address.
-        ("Misaligned OAM2 Address", 0x495, Expect::Fail(0x0E)),
+        // Error 4 (README error 3): "If rendering is disabled
+        // temporarily during sprite fetch and quickly re-enabled, then
+        // the OAM2 Address did not increment while rendering was
+        // disabled", so a `$2004` read on dots 321-340 reads another
+        // OAM2 address.
+        ("Misaligned OAM2 Address", 0x495, Expect::Fail(0x12)),
     ],
 };
 

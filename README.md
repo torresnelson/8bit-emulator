@@ -587,7 +587,7 @@ exact expected-result list:
 | Suite | ROMs | Result |
 |-------|------|--------|
 | `sprite_hit_tests_2005.10.05` | `01.basics` to `11.edge_timing` | 11 / 11 |
-| `sprite_overflow_tests` | `1.Basics` to `5.Emulator` | 3 / 5 (`3.Timing` 5, `4.Obscure` 2) |
+| `sprite_overflow_tests` | `1.Basics` to `5.Emulator` | 5 / 5 |
 
 ```sh
 scripts/fetch-nes-testdata.sh sprite_hit sprite_overflow
@@ -626,10 +626,10 @@ frames, 3.7 s).
 | Power On State (15) | 5 DRAW | 5 | |
 | PPU Behavior (16) | 5 | 3 | PPU Register Open Bus (5: no IO bus decay), Palette RAM Quirks (6: greyscale palette reads) |
 | PPU VBlank Timing (17) | 7 | 7 | |
-| Sprite Evaluation (18) | 8 | 3 | `$2002` flag timing (1), Suddenly Resize Sprite (4), Arbitrary Sprite zero (2), Misaligned OAM behavior (1), OAM Corruption (2) |
+| Sprite Evaluation (18) | 8 | 6 | `$2002` flag timing (1), OAM Corruption (2) |
 | PPU Misc. (19) | 7 | 3 | Address `$2004` behavior (4), `$2007` read w/ rendering (2), `$2004` and `$2007` Stress Tests (2) |
-| Advanced Background Evaluation (20) | 5 | 1 | Stale BG Shift Registers (3), BG Serial In, ALE + Read, Hybrid Addresses (2) |
-| Advanced Sprite Evaluation (21) | 4 | 0 | Sprites On Scanline 0 (2), Stale Sprite Shift Regs (3), Frozen OAM2 Increment (2), Misaligned OAM2 Address (3) |
+| Advanced Background Evaluation (20) | 5 | 2 | BG Serial In, ALE + Read, Hybrid Addresses (2) |
+| Advanced Sprite Evaluation (21) | 4 | 2 | Frozen OAM2 Increment (2), Misaligned OAM2 Address (4) |
 
 Notes on the passing DMA and APU pages: `Explicit DMA Abort` needs a
 `$4015` stop to take effect 2 or 3 cycles after the write, and one
@@ -645,7 +645,10 @@ pads at the start of the next put cycle and `Controller Clocking`
 (`$05`) the NES double-read, back-to-back reads of a port clocking the
 pad once. `APU Register Activation` (`$09`) runs an OAM DMA from page
 `$40` while executing at `$3FFE`. "PPU Read Buffer" passes with `$41`,
-success code G (a revision G or earlier PPU).
+success code G (a revision G or earlier PPU). The sprite pages need
+the dot-by-dot sprite pipeline (`ppu.rs`); "Sprites On Scanline 0"
+gives `$09`, the RGB PPU result (no stray pixel at x 0 after the odd
+frame's skipped dot, which composite PPUs draw).
 
 ```sh
 scripts/fetch-nes-testdata.sh accuracycoin
@@ -749,9 +752,10 @@ Limitations:
   `cpu_interrupts_v2` and `ppu_vbl_nmi` pass. The older
   `vbl_nmi_timing` ROMs were not re-checked, and mid-scanline
   `PPUMASK` effects can be a few pixels off (`scanline.nes`).
-- Sprite evaluation happens at once on dot 257 instead of over dots 65-256,
-  and the sprite overflow flag does not reproduce the hardware's buggy
-  diagonal OAM scan.
+- Sprites are evaluated and fetched dot by dot (including the buggy
+  diagonal overflow scan), but `PPUMASK` takes effect at once rather
+  than after the hardware's 2-3 dot delay, and `OAMDATA` reads during
+  rendering only return the OAM bus on dots 321-340.
 - Not modeled: PPU open-bus decay (`ppu_open_bus` fails), the power-up
   register warm-up period, color emphasis bits, writes to
   `OAMDATA`/`PPUDATA` during rendering and PAL timing.

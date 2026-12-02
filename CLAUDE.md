@@ -81,6 +81,9 @@ the full suite.
   Keep README edits to your own section to avoid merge conflicts.
 - The `emu-rust` agent and the repo skills in `.claude/skills/` hold the
   domain guidance (CPU cores, test ROMs, trace debugging, new systems).
+  `emu-rust` can hand research to the `emu-investigator` agent
+  (cited, cross-checked facts on hardware, test ROMs and reference
+  emulators; it never edits the repo).
   The `nes-frontend` agent owns `crates/nes-frontend`, `crates/nes-web`,
   `web/` and the Pages deploy (skills `nes-desktop-frontend`,
   `nes-web-frontend`, `frontend-verify`).

@@ -48,8 +48,6 @@ enum Expect {
     /// `$01`, or a pass with an alternate behaviour (`n << 2 | 1`).
     Pass,
     /// This exact result byte, a known failure (`code << 2 | 2`).
-    /// No test that runs fails today; kept for the next known failure.
-    #[allow(dead_code)]
     Fail(u8),
     /// This exact result byte, a pass with one particular behaviour.
     Exact(u8),
@@ -86,6 +84,176 @@ const CPU_PAGE: Page = Page {
         ("Dummy write cycles", 0x407, Expect::Pass),
         ("Open Bus", 0x408, Expect::Pass),
         ("All NOP instructions", 0x47D, Expect::Pass),
+    ],
+};
+
+/// "Addressing mode wraparound" (`Suite_CPUInstructions`).
+const ADDRESSING_PAGE: Page = Page {
+    name: "Addressing mode wraparound",
+    index: 1,
+    tests: &[
+        ("Absolute Indexed", 0x46E, Expect::Pass),
+        ("Zero Page Indexed", 0x46F, Expect::Pass),
+        ("Indirect", 0x470, Expect::Pass),
+        ("Indirect, X", 0x471, Expect::Pass),
+        ("Indirect, Y", 0x472, Expect::Pass),
+        ("Relative", 0x473, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: SLO".
+const SLO_PAGE: Page = Page {
+    name: "Unofficial Instructions: SLO",
+    index: 2,
+    tests: &[
+        ("$03 SLO (ind,X)", 0x409, Expect::Pass),
+        ("$07 SLO zp", 0x40A, Expect::Pass),
+        ("$0F SLO abs", 0x40B, Expect::Pass),
+        ("$13 SLO (ind),Y", 0x40C, Expect::Pass),
+        ("$17 SLO zp,X", 0x40D, Expect::Pass),
+        ("$1B SLO abs,Y", 0x40E, Expect::Pass),
+        ("$1F SLO abs,X", 0x40F, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: RLA".
+const RLA_PAGE: Page = Page {
+    name: "Unofficial Instructions: RLA",
+    index: 3,
+    tests: &[
+        ("$23 RLA (ind,X)", 0x419, Expect::Pass),
+        ("$27 RLA zp", 0x41A, Expect::Pass),
+        ("$2F RLA abs", 0x41B, Expect::Pass),
+        ("$33 RLA (ind),Y", 0x41C, Expect::Pass),
+        ("$37 RLA zp,X", 0x41D, Expect::Pass),
+        ("$3B RLA abs,Y", 0x41E, Expect::Pass),
+        ("$3F RLA abs,X", 0x41F, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: SRE" (`$47` reports at `$47F`: the ROM
+/// needs `$421` to stay `$00`).
+const SRE_PAGE: Page = Page {
+    name: "Unofficial Instructions: SRE",
+    index: 4,
+    tests: &[
+        ("$43 SRE (ind,X)", 0x420, Expect::Pass),
+        ("$47 SRE zp", 0x47F, Expect::Pass),
+        ("$4F SRE abs", 0x422, Expect::Pass),
+        ("$53 SRE (ind),Y", 0x423, Expect::Pass),
+        ("$57 SRE zp,X", 0x424, Expect::Pass),
+        ("$5B SRE abs,Y", 0x425, Expect::Pass),
+        ("$5F SRE abs,X", 0x426, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: RRA".
+const RRA_PAGE: Page = Page {
+    name: "Unofficial Instructions: RRA",
+    index: 5,
+    tests: &[
+        ("$63 RRA (ind,X)", 0x427, Expect::Pass),
+        ("$67 RRA zp", 0x428, Expect::Pass),
+        ("$6F RRA abs", 0x429, Expect::Pass),
+        ("$73 RRA (ind),Y", 0x42A, Expect::Pass),
+        ("$77 RRA zp,X", 0x42B, Expect::Pass),
+        ("$7B RRA abs,Y", 0x42C, Expect::Pass),
+        ("$7F RRA abs,X", 0x42D, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: *AX" (SAX and LAX).
+const AX_PAGE: Page = Page {
+    name: "Unofficial Instructions: *AX",
+    index: 6,
+    tests: &[
+        ("$83 SAX (ind,X)", 0x42E, Expect::Pass),
+        ("$87 SAX zp", 0x42F, Expect::Pass),
+        ("$8F SAX abs", 0x430, Expect::Pass),
+        ("$97 SAX zp,Y", 0x431, Expect::Pass),
+        ("$A3 LAX (ind,X)", 0x432, Expect::Pass),
+        ("$A7 LAX zp", 0x433, Expect::Pass),
+        ("$AF LAX abs", 0x434, Expect::Pass),
+        ("$B3 LAX (ind),Y", 0x435, Expect::Pass),
+        ("$B7 LAX zp,Y", 0x436, Expect::Pass),
+        ("$BF LAX abs,Y", 0x437, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: DCP".
+const DCP_PAGE: Page = Page {
+    name: "Unofficial Instructions: DCP",
+    index: 7,
+    tests: &[
+        ("$C3 DCP (ind,X)", 0x438, Expect::Pass),
+        ("$C7 DCP zp", 0x439, Expect::Pass),
+        ("$CF DCP abs", 0x43A, Expect::Pass),
+        ("$D3 DCP (ind),Y", 0x43B, Expect::Pass),
+        ("$D7 DCP zp,X", 0x43C, Expect::Pass),
+        ("$DB DCP abs,Y", 0x43D, Expect::Pass),
+        ("$DF DCP abs,X", 0x43E, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: ISC".
+const ISC_PAGE: Page = Page {
+    name: "Unofficial Instructions: ISC",
+    index: 8,
+    tests: &[
+        ("$E3 ISC (ind,X)", 0x43F, Expect::Pass),
+        ("$E7 ISC zp", 0x440, Expect::Pass),
+        ("$EF ISC abs", 0x441, Expect::Pass),
+        ("$F3 ISC (ind),Y", 0x442, Expect::Pass),
+        ("$F7 ISC zp,X", 0x443, Expect::Pass),
+        ("$FB ISC abs,Y", 0x444, Expect::Pass),
+        ("$FF ISC abs,X", 0x445, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Instructions: SH*" (SHA, SHS, SHY, SHX and LAE).
+const SH_PAGE: Page = Page {
+    name: "Unofficial Instructions: SH*",
+    index: 9,
+    tests: &[
+        // The four store tests fail with error 7: "If the RDY line goes
+        // low 2 cycles before the write cycle, the target address of
+        // the instruction was not correct." (a DMA halting the CPU
+        // there).
+        ("$93 SHA (ind),Y", 0x446, Expect::Fail(0x1E)),
+        ("$9F SHA abs,Y", 0x447, Expect::Fail(0x1E)),
+        ("$9B SHS abs,Y", 0x448, Expect::Fail(0x1E)),
+        ("$9C SHY abs,X", 0x449, Expect::Fail(0x1E)),
+        ("$9E SHX abs,Y", 0x44A, Expect::Fail(0x1E)),
+        ("$BB LAE abs,Y", 0x44B, Expect::Pass),
+    ],
+};
+
+/// "Unofficial Immediates".
+const IMMEDIATES_PAGE: Page = Page {
+    name: "Unofficial Immediates",
+    index: 10,
+    tests: &[
+        ("$0B ANC #imm", 0x410, Expect::Pass),
+        ("$2B ANC #imm", 0x411, Expect::Pass),
+        ("$4B ASR #imm", 0x412, Expect::Pass),
+        ("$6B ARR #imm", 0x413, Expect::Pass),
+        ("$8B ANE #imm", 0x414, Expect::Pass),
+        ("$AB LXA #imm", 0x415, Expect::Pass),
+        ("$CB AXS #imm", 0x416, Expect::Pass),
+        ("$EB SBC #imm", 0x417, Expect::Pass),
+    ],
+};
+
+/// "CPU Interrupts".
+const INTERRUPTS_PAGE: Page = Page {
+    name: "CPU Interrupts",
+    index: 11,
+    tests: &[
+        // Error A: "Branch instructions should not poll for interrupts
+        // before cycle 3."
+        ("Interrupt flag latency", 0x461, Expect::Fail(0x2A)),
+        ("NMI Overlap BRK", 0x462, Expect::Pass),
+        ("NMI Overlap IRQ", 0x463, Expect::Pass),
     ],
 };
 
@@ -291,6 +459,73 @@ fn check_page_on(page: &Page, revision: CpuRevision, changed: &[(&str, Expect)])
 #[test]
 fn accuracycoin_cpu_tests() {
     check_page(&CPU_PAGE);
+}
+
+/// "Addressing mode wraparound": page and zero-page wraps of every
+/// addressing mode.
+#[test]
+fn accuracycoin_addressing_tests() {
+    check_page(&ADDRESSING_PAGE);
+}
+
+/// "Unofficial Instructions: SLO".
+#[test]
+fn accuracycoin_slo_tests() {
+    check_page(&SLO_PAGE);
+}
+
+/// "Unofficial Instructions: RLA".
+#[test]
+fn accuracycoin_rla_tests() {
+    check_page(&RLA_PAGE);
+}
+
+/// "Unofficial Instructions: SRE".
+#[test]
+fn accuracycoin_sre_tests() {
+    check_page(&SRE_PAGE);
+}
+
+/// "Unofficial Instructions: RRA".
+#[test]
+fn accuracycoin_rra_tests() {
+    check_page(&RRA_PAGE);
+}
+
+/// "Unofficial Instructions: *AX" (SAX and LAX).
+#[test]
+fn accuracycoin_ax_tests() {
+    check_page(&AX_PAGE);
+}
+
+/// "Unofficial Instructions: DCP".
+#[test]
+fn accuracycoin_dcp_tests() {
+    check_page(&DCP_PAGE);
+}
+
+/// "Unofficial Instructions: ISC".
+#[test]
+fn accuracycoin_isc_tests() {
+    check_page(&ISC_PAGE);
+}
+
+/// "Unofficial Instructions: SH*" (SHA, SHS, SHY, SHX and LAE).
+#[test]
+fn accuracycoin_sh_tests() {
+    check_page(&SH_PAGE);
+}
+
+/// "Unofficial Immediates" (ANC, ASR, ARR, ANE, LXA, AXS, `$EB` SBC).
+#[test]
+fn accuracycoin_immediate_tests() {
+    check_page(&IMMEDIATES_PAGE);
+}
+
+/// "CPU Interrupts": `I` flag latency and NMI hijacking BRK and IRQ.
+#[test]
+fn accuracycoin_interrupt_tests() {
+    check_page(&INTERRUPTS_PAGE);
 }
 
 /// "APU Registers and DMA tests".

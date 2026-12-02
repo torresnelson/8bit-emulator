@@ -340,6 +340,7 @@ impl GbBus {
         ppu.take_hblank();
         if model.is_cgb() && !cgb_mode {
             ppu.load_compat_palettes(&compat_colors(&cartridge, buttons));
+            ppu.blank_frame();
         }
         load_boot_vram(&mut ppu, model, &cartridge);
         let mut joypad = Joypad::new();

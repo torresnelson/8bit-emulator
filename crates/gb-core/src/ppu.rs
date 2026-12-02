@@ -106,6 +106,9 @@ const MODE2_ARM_DOT: u32 = DOTS_PER_LINE - 2;
 /// [`MODE2_ARM_DOT`] for the LCD-on line 0.
 const LCD_ON_MODE2_ARM_DOT: u32 = LCD_ON_LINE_DOTS - 2;
 
+/// The CGB's LCD-off color.
+const WHITE: u32 = 0xFFFFFF;
+
 /// Classic green DMG shades, lightest first.
 pub const DMG_GREEN: [u32; 4] = [0xE0F8D0, 0x88C070, 0x346856, 0x081820];
 /// Neutral grey shades, lightest first.
@@ -302,7 +305,7 @@ impl Ppu {
             window_line: 0,
             wy_triggered: false,
             off_dots: 0,
-            frame: vec![DMG_GREEN[0]; SCREEN_WIDTH * SCREEN_HEIGHT],
+            frame: vec![if cgb { WHITE } else { DMG_GREEN[0] }; SCREEN_WIDTH * SCREEN_HEIGHT],
             frame_ready: false,
             frame_count: 0,
             dmg_shades: DMG_GREEN,
@@ -665,9 +668,17 @@ impl Ppu {
         }
     }
 
+    /// Fills the frame with the LCD-off color, for a frame shown
+    /// before the first line is drawn (a CGB in compatibility mode
+    /// after [`Ppu::load_compat_palettes`]).
+    pub(crate) fn blank_frame(&mut self) {
+        let blank = self.blank_color();
+        self.frame.fill(blank);
+    }
+
     fn blank_color(&self) -> u32 {
         if self.cgb || self.compat {
-            0xFFFFFF
+            WHITE
         } else {
             self.dmg_shades[0]
         }
@@ -975,7 +986,11 @@ impl Ppu {
 
         for x in 0..SCREEN_WIDTH {
             if !bg_on {
-                row[x] = self.dmg_shades[0];
+                // Blank BG and window: color 0 still goes through BGP,
+                // and in compatibility mode through BG palette 0
+                // (SameBoy `render_pixel_if_possible`; Gambatte
+                // `bgPalette[0]`).
+                row[x] = self.dmg_color(self.bgp, 0, &self.bg_palette, 0);
                 continue;
             }
             let (map, px, py) = if window_on && x + 7 >= usize::from(self.wx) {

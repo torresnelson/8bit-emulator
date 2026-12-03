@@ -87,6 +87,9 @@ the full suite.
   The `nes-frontend` agent owns `crates/nes-frontend`, `crates/nes-web`,
   `web/` and the Pages deploy (skills `nes-desktop-frontend`,
   `nes-web-frontend`, `frontend-verify`).
+  The `game-designer` agent designs original games for the emulated
+  systems (pitch, GDD, systems, levels, narrative, UI and feel,
+  playtests; skills `game-*`) and hands code to the engineering agents.
 
 ## ai.skillz
 
